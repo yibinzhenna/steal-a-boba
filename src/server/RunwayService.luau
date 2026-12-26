@@ -32,6 +32,7 @@ type BonkCheck = {
 type Zone = {
 	id: string,
 	pads: { BasePart },
+	spawnPads: Instance?,
 	floor: CFrame?,
 	size: Vector3?,
 }
@@ -68,6 +69,7 @@ local players: Players
 local zones: { Zone } = {}
 local pickups: { [string]: Pickup } = {}
 local carriedVisuals: { [Player]: CarriedVisual } = {}
+local carriedOrigins: { [Player]: { zone: Zone, pad: BasePart?, cframe: CFrame } } = {}
 local lockedUntil: { [Player]: number } = {}
 local bats: { [Player]: Tool } = {}
 local lastBonkAt: { [Player]: number } = {}
@@ -405,14 +407,18 @@ local function spawnPickup(
 	return true
 end
 
-local function zonePopulation(zone: Zone): (number, Pickup?)
+local function zonePopulation(zone: Zone): (number, Pickup?, Pickup?)
 	local count = 0
 	local replacement: Pickup?
+	local oldestDropped: Pickup?
 	for _, pickup in pickups do
 		if pickup.zone ~= zone then
 			continue
 		end
 		count += 1
+		if not pickup.pad and (not oldestDropped or pickup.serial < oldestDropped.serial) then
+			oldestDropped = pickup
+		end
 		if
 			not replacement
 			or (pickup.pad and not replacement.pad)
@@ -421,7 +427,25 @@ local function zonePopulation(zone: Zone): (number, Pickup?)
 			replacement = pickup
 		end
 	end
-	return count, replacement
+	return count, replacement, oldestDropped
+end
+
+local function isUsablePad(zone: Zone, pad: BasePart): boolean
+	local spawnPads = zone.spawnPads
+	return pad.Parent ~= nil and spawnPads ~= nil and spawnPads.Parent ~= nil and pad:IsDescendantOf(spawnPads)
+end
+
+local function pickupOnPad(pad: BasePart): Pickup?
+	for _, pickup in pickups do
+		if pickup.pad == pad then
+			return pickup
+		end
+	end
+	return nil
+end
+
+local function padTop(pad: BasePart): CFrame
+	return pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0)
 end
 
 local function fillZones(isRushHour: boolean)
@@ -432,19 +456,10 @@ local function fillZones(isRushHour: boolean)
 			if count >= cap then
 				break
 			end
-			local occupied = false
-			for _, pickup in pickups do
-				if pickup.pad == pad then
-					occupied = true
-					break
-				end
-			end
-			if not occupied then
+			if isUsablePad(zone, pad) and not pickupOnPad(pad) then
 				local boba = RunwayService.pickBoba(zone.id, isRushHour, math.random)
 				local mutation = RunwayService.pickMutation(isRushHour, math.random)
-				if
-					boba and spawnPickup(zone, boba.id, mutation.id, pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0), pad)
-				then
+				if boba and spawnPickup(zone, boba.id, mutation.id, padTop(pad), pad) then
 					count += 1
 				end
 			end
@@ -477,6 +492,7 @@ local function attachBoba(model: Model, mount: BasePart)
 end
 
 function RunwayService.clearCarriedVisual(player: Player)
+	carriedOrigins[player] = nil
 	local visual = carriedVisuals[player]
 	if visual then
 		visual.model:Destroy()
@@ -532,6 +548,7 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 		pickup.claimed = false
 		return
 	end
+	carriedOrigins[player] = { zone = pickup.zone, pad = pickup.pad, cframe = pickup.model:GetPivot() }
 	removePickup(pickup)
 	local head = character:FindFirstChild("Head")
 	attachBoba(model, if head and head:IsA("BasePart") then head else root)
@@ -584,6 +601,26 @@ local DROP_MESSAGES = {
 	death = "You dropped your Boba when you fell.",
 }
 
+local function returnTarget(zone: Zone, originPad: BasePart?): (BasePart?, Pickup?)
+	if originPad and table.find(zone.pads, originPad) and isUsablePad(zone, originPad) then
+		return originPad, pickupOnPad(originPad)
+	end
+	local firstOccupiedPad: BasePart?
+	local firstOccupant: Pickup?
+	for _, pad in zone.pads do
+		if isUsablePad(zone, pad) then
+			local occupant = pickupOnPad(pad)
+			if not occupant then
+				return pad, nil
+			end
+			if not firstOccupiedPad then
+				firstOccupiedPad, firstOccupant = pad, occupant
+			end
+		end
+	end
+	return firstOccupiedPad, firstOccupant
+end
+
 function RunwayService.dropCarriedBoba(
 	player: Player,
 	reason: string,
@@ -603,12 +640,23 @@ function RunwayService.dropCarriedBoba(
 		elseif root then root.Position
 		elseif visual then visual.model:GetPivot().Position
 		else Vector3.new(0, 0, playerState.getSafeZoneZ(map))
-	local zone, frame = dropSpot(position)
-	if zone and frame then
-		local count, oldest = zonePopulation(zone)
+	local origin = carriedOrigins[player]
+	if reason == "barista" and origin then
+		local zone = origin.zone
+		local pad, occupant = returnTarget(zone, origin.pad)
+		local count, oldest, oldestDropped = zonePopulation(zone)
 		local cap = math.clamp(#zone.pads, 1, MAX_ZONE_PICKUPS)
-		-- When full, free space for the drop by recycling a pad pickup first.
-		spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, if count >= cap then oldest else nil)
+		local replacement = occupant or (if count >= cap then oldestDropped or oldest else nil)
+		local frame = if pad then padTop(pad) else origin.cframe
+		spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, pad, replacement)
+	else
+		local zone, frame = dropSpot(position)
+		if zone and frame then
+			local count, oldest = zonePopulation(zone)
+			local cap = math.clamp(#zone.pads, 1, MAX_ZONE_PICKUPS)
+			-- When full, free space for the drop by recycling a pad pickup first.
+			spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, if count >= cap then oldest else nil)
+		end
 	end
 
 	RunwayService.clearCarriedVisual(player)
@@ -766,6 +814,7 @@ end
 
 function RunwayService.removePlayer(player: Player)
 	RunwayService.dropCarriedBoba(player, "leave")
+	carriedOrigins[player] = nil
 	clearBat(player)
 	lockedUntil[player] = nil
 	lastBonkAt[player] = nil
@@ -803,7 +852,7 @@ function RunwayService.init(
 			end
 		end
 		local floor, size = RunwayService.getFloorBounds(zone:FindFirstChild("Floor"))
-		table.insert(zones, { id = entry.id, pads = pads, floor = floor, size = size })
+		table.insert(zones, { id = entry.id, pads = pads, spawnPads = spawnPads, floor = floor, size = size })
 	end
 
 	local cycleStartedAt = os.clock()
