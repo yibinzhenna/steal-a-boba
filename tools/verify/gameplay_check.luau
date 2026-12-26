@@ -84,6 +84,9 @@ roblox.implementMethod("BasePart", "CanSetNetworkOwnership", function()
 	return false
 end)
 roblox.implementMethod("Humanoid", "MoveTo", function() end)
+roblox.implementMethod("Humanoid", "ChangeState", function(humanoid: Humanoid, state: Enum.HumanoidStateType)
+	humanoid:SetAttribute("LastState", state.Name)
+end)
 roblox.implementMethod("Model", "GetPivot", function(model: Model)
 	return if model.PrimaryPart then model.PrimaryPart.CFrame * model.PrimaryPart.PivotOffset else model.WorldPivot
 end)
@@ -577,13 +580,14 @@ local function checkSnapshotIncome(snapshot: any, tier: number, label: string)
 	reject(#snapshot.pedestals > 0 and snapshot.cashPerSecond == 0, label .. " never zeros occupied pedestal income")
 end
 
-local function pickupInZone(id: string?): any
+local function pickupInZone(id: string?, originZoneId: string?): any
+	local targetZoneId = originZoneId or zoneId
 	for _, pickup in activeBobas:GetChildren() do
-		if pickup:GetAttribute("ZoneId") == zoneId and (not id or pickup:GetAttribute("PickupId") == id) then
+		if pickup:GetAttribute("ZoneId") == targetZoneId and (not id or pickup:GetAttribute("PickupId") == id) then
 			return pickup
 		end
 	end
-	error("Expected pickup in " .. zoneId)
+	error("Expected pickup in " .. targetZoneId)
 end
 
 expect(
@@ -905,8 +909,8 @@ local emptyTarget: { [string]: any } = table.clone(bonk)
 emptyTarget.targetCarrying = false
 reject(Runway.canBonk(emptyTarget), "bat target has no Boba")
 
-local function grabFromRunway(who: any)
-	local available = pickupInZone()
+local function grabFromRunway(who: any, originZoneId: string?)
+	local available = pickupInZone(nil, originZoneId)
 	movePlayer(who, available:GetPivot().Position + Vector3.new(0, 2, 0))
 	Runway.grab(who, available:GetAttribute("PickupId"))
 	expect(State.getState(who).carrying, "Player grabs runway pickup by ID")
@@ -945,21 +949,52 @@ reject(live.carrying, "bonked player is locked out of re-grabbing")
 
 local position = Vector3.new(0, 0, boundary + 3)
 local zone = { id = zoneId, position = position, minZ = boundary, maxZ = boundary + 48 }
-local carrier =
-	{ player = player, position = position + Vector3.new(0, 3, 0), carrying = true, originZoneId = catalog.Zones[2].id }
-expect(
-	Barista.decideTarget(zone, { carrier }, boundary) == carrier,
-	"Barista follows geometry over carried Boba origin"
-)
+local zone2Id = catalog.Zones[2].id
+local carrier = { player = player, position = position, carrying = true, originZoneId = zone2Id :: string? }
+reject(Barista.decideTarget(zone, { carrier }, boundary), "Zone 1 ignores a Zone 2 Boba carrier inside Zone 1")
+carrier.originZoneId = zoneId
 carrier.carrying = false
 reject(Barista.decideTarget(zone, { carrier }, boundary), "Barista ignores a player without a Boba")
 carrier.carrying = true
 carrier.position = Vector3.new(0, 3, boundary + 49)
-reject(Barista.decideTarget(zone, { carrier }, boundary), "Barista disengages outside its zone")
+expect(Barista.decideTarget(zone, { carrier }, boundary) == carrier, "Barista pursues its own Boba outside its zone")
 carrier.position = Vector3.new(0, 3, boundary)
 reject(Barista.decideTarget(zone, { carrier }, boundary), "Barista disengages at the Safe Zone line")
+carrier.originZoneId = nil
+carrier.position = Vector3.new(0, 3, boundary + 48)
+expect(
+	Barista.decideTarget(zone, { carrier }, boundary) == carrier,
+	"Unknown origin uses the inclusive upper floor bound"
+)
+carrier.position = Vector3.new(0, 3, boundary + 49)
+reject(Barista.decideTarget(zone, { carrier }, boundary), "Unknown origin outside the floor bounds is ignored")
+carrier.position = position
+reject(
+	Barista.decideTarget({ id = zoneId, position = position }, { carrier }, boundary),
+	"Barista without floor bounds ignores unknown origins"
+)
 reject(Barista.canContactBonk(5.01, 10), "Barista out of contact range")
 reject(Barista.canContactBonk(5, 10, 9), "Barista cooldown")
+
+do
+	for _, offset in
+		{
+			Vector3.zero,
+			Vector3.new(12, 0, -100),
+			Vector3.new(-12, 0, 100),
+			Vector3.new(3e38, 0, -3e38),
+			Vector3.new(-3e38, 0, 3e38),
+		}
+	do
+		local velocity = Barista.knockbackVelocity(-offset, offset)
+		local horizontalSpeed = math.sqrt(velocity.X ^ 2 + velocity.Z ^ 2)
+		expect(
+			velocity.Z < 0 and velocity.Y == 18 and math.abs(horizontalSpeed - 37) < 0.001,
+			"Knockback is finite with controlled speed toward the Safe Zone"
+		)
+		expect(math.sign(velocity.X) == math.sign(offset.X), "Knockback lateral direction follows the hit offset")
+	end
+end
 
 tick(2)
 grabFromRunway(player)
@@ -1001,7 +1036,7 @@ expect(
 	"Rigged Barista shows the alert and speeds up during a chase"
 )
 do
-	local fallback = activeBaristas[catalog.Zones[2].id]
+	local fallback = activeBaristas[zone2Id]
 	local aggro = assert(fallback:FindFirstChild("AggroAlert", true))
 	local sleep = assert(fallback:FindFirstChild("SleepAlert", true))
 	local home = fallback:GetPivot()
@@ -1009,30 +1044,56 @@ do
 	local chaseTarget = home.Position + Vector3.new(18, 0, 0)
 	movePlayer(player, chaseTarget)
 	heartbeat:Fire(0.2)
+	reject(aggro.Enabled or not sleep.Enabled, "Zone 2 sleeps when a Zone 1 Boba enters Zone 2")
+	expect(alert.Enabled and not sleepAlert.Enabled, "Zone 1 keeps chasing its Boba into Zone 2")
+
+	local safePosition = Vector3.new(0, 2, boundary)
+	movePlayer(player, safePosition)
+	heartbeat:Fire(0.2)
+	expect(live.carrying, "Crossing the Safe Zone line prevents a Barista hit")
+	expect(rigIsSleeping(), "Crossing SafeZoneZ puts the rigged Barista back to sleep")
+
+	grabFromRunway(rival, zone2Id)
+	expect(catalog.getBoba(State.getState(rival).carrying.bobaId).zoneId == zone2Id, "Rival steals a Zone 2 Boba")
+	movePlayer(rival, chaseTarget)
+	heartbeat:Fire(0.2)
 	expect(
 		aggro.Enabled
 			and not sleep.Enabled
 			and math.abs((fallback:GetPivot().Position - home.Position).Magnitude - speed * 1.18 * 0.2) < 0.001,
-		"Fallback Barista wakes and moves at chase speed"
+		"Zone 2 wakes and moves at chase speed"
 	)
-	expect(rigIsSleeping(), "Leaving the rigged Barista's zone puts it back to sleep")
+	for _, entry in catalog.Zones do
+		if entry.id ~= zone2Id then
+			local other = activeBaristas[entry.id]
+			reject(other:FindFirstChild("AggroAlert", true).Enabled, "Zone 2 theft leaves " .. entry.id .. " asleep")
+			expect(
+				other:FindFirstChild("SleepAlert", true).Enabled,
+				"Zone 2 theft leaves the other sleep alerts visible"
+			)
+		end
+	end
+
+	movePlayer(rival, baristaPosition + Vector3.new(12, 0, 0))
 	heartbeat:Fire(0.2)
-	heartbeat:Fire(0.2)
-	movePlayer(player, Vector3.new(0, 2, boundary))
+	expect(aggro.Enabled and not sleep.Enabled, "Zone 2 keeps chasing its Boba through Zone 1")
+	expect(
+		rigIsSleeping() and sleepAlert:FindFirstChildOfClass("TextLabel").Text == "ZZZ",
+		"Zone 1 stays asleep as the Zone 2 carrier runs past"
+	)
 	local beforeReturn = fallback:GetPivot().Position
+	movePlayer(rival, safePosition)
 	heartbeat:Fire(0.2)
 	expect(
-		not aggro.Enabled and math.abs(fallback:GetPivot().Position.X - (beforeReturn.X - speed * 0.2)) < 0.001,
+		not aggro.Enabled and math.abs((fallback:GetPivot().Position - beforeReturn).Magnitude - speed * 0.2) < 0.001,
 		"Crossing SafeZoneZ sends the fallback Barista home at walk speed"
 	)
 	reject(sleep.Enabled, "returning Barista stays awake away from home")
-	movePlayer(player, chaseTarget)
+	movePlayer(rival, chaseTarget)
 	heartbeat:Fire(0.2)
-	expect(
-		aggro.Enabled and not sleep.Enabled and fallback:GetPivot().Position.X > beforeReturn.X,
-		"Re-entering the zone interrupts the return and restarts the chase"
-	)
-	movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
+	expect(aggro.Enabled and not sleep.Enabled, "Re-entering the runway interrupts the return and restarts the chase")
+
+	movePlayer(rival, safePosition)
 	for _ = 1, 5 do
 		heartbeat:Fire(0.2)
 	end
@@ -1040,22 +1101,69 @@ do
 		sleep.Enabled and not aggro.Enabled and cframesMatch(fallback:GetPivot(), home),
 		"Returning fallback Barista parks at home facing -Z and falls asleep"
 	)
-	expect(alert.Enabled and not sleepAlert.Enabled, "Returning to the rigged Barista's zone reactivates its chase")
+	expect(Runway.dropCarriedBoba(rival, "barista"), "Return the Zone 2 Boba for later checks")
 end
-movePlayer(player, Vector3.new(baristaPosition.X, 2, boundary))
-heartbeat:Fire(0.2)
-expect(live.carrying, "Crossing the Safe Zone line prevents a Barista hit")
-expect(rigIsSleeping(), "Crossing SafeZoneZ puts the rigged Barista back to sleep")
 movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
 heartbeat:Fire(0.2)
 expect(alert.Enabled, "Alert is active before contact")
 movePlayer(player, barista:GetPivot().Position + Vector3.new(0, 2, 0))
+do
+	local root = player.Character.PrimaryPart
+	local humanoid = player.Character.Humanoid
+	local dropCarriedBoba = Runway.dropCarriedBoba
+	local attempted = false
+	Runway.dropCarriedBoba = function(who: Player, reason: string)
+		attempted = who == player and reason == "barista"
+		return false
+	end
+	root.AssemblyLinearVelocity = Vector3.zero
+	humanoid.PlatformStand = false
+	heartbeat:Fire(0.2)
+	Runway.dropCarriedBoba = dropCarriedBoba
+	expect(attempted and live.carrying, "Contact attempts a drop and preserves the Boba when the drop fails")
+	reject(
+		humanoid.PlatformStand or root.AssemblyLinearVelocity ~= Vector3.zero,
+		"A failed Barista bonk applies neither knockback nor tumble"
+	)
+end
 heartbeat:Fire(0.2)
 expect(
 	not live.carrying and toasts[player] == "An Angry Barista knocked your Boba loose!",
 	"Barista contact drops the carried Boba"
 )
 expect(rigIsSleeping(), "Bonking puts the rigged Barista back to sleep at home")
+do
+	local velocity = player.Character.PrimaryPart.AssemblyLinearVelocity
+	local humanoid = player.Character.Humanoid
+	expect(velocity.Z < 0 and velocity.Y > 0, "Contact bonk applies knockback toward the Safe Zone")
+	expect(humanoid.PlatformStand, "Contact bonk starts a tumble")
+	tick(0.6)
+	reject(humanoid.PlatformStand, "Contact tumble ends after 0.6 seconds")
+	expect(humanoid:GetAttribute("LastState") == "GettingUp", "Contact tumble requests the GettingUp state")
+
+	Barista.applyTumble(humanoid)
+	tick(0.4)
+	Barista.applyTumble(humanoid)
+	tick(0.25)
+	expect(humanoid.PlatformStand, "The first timer leaves the refreshed tumble active")
+	tick(0.35)
+	reject(humanoid.PlatformStand, "The refreshed tumble ends on the second timer")
+
+	local model = make("Model", "TumbleTest")
+	for _, condition in { "dead", "unparented" } do
+		local interrupted = make("Humanoid", "Humanoid", model)
+		interrupted.Health = 100
+		Barista.applyTumble(interrupted)
+		expect(interrupted.PlatformStand, "Tumble starts before the Humanoid becomes " .. condition)
+		if condition == "dead" then
+			interrupted.Health = 0
+		else
+			interrupted.Parent = nil
+		end
+		tick(0.6)
+		reject(interrupted:GetAttribute("LastState"), "Recovery skips GettingUp for a " .. condition .. " Humanoid")
+	end
+end
 
 reject(runtime:FindFirstChild("BonkBurst", true), "both bonk sources work without a burst prefab")
 reject(runtime:FindFirstChild("RarityBeam", true), "all rarities spawn without a beam prefab")
@@ -1556,9 +1664,10 @@ do
 	local home = fallback:GetPivot()
 	for _, reason in { "bonk", "manual drop" } do
 		tick(2)
-		if reason == "manual drop" then
-			grabFromRunway(victim)
+		if victimState.carrying then
+			expect(Runway.dropCarriedBoba(victim, "barista"), "Return the earlier Zone 1 pickup")
 		end
+		grabFromRunway(victim, zone2Id)
 		movePlayer(victim, home.Position + Vector3.new(18, 0, 0))
 		heartbeat:Fire(0.2)
 		expect(aggro.Enabled and not sleep.Enabled, "Fallback Barista chases before " .. reason)
@@ -1640,6 +1749,6 @@ local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
 local heartbeatStart = assert(string.find(baristaSource, "Heartbeat:Connect", 1, true))
 reject(string.find(baristaSource, "Instance.new", heartbeatStart, true), "Barista steps never create Instances")
 
-assert(rejected >= 91, "Expected at least 91 negative cases")
+assert(rejected >= 98, "Expected at least 98 negative cases")
 print(string.format("Verified %d Luau files, %d passing cases, and %d negative cases", compiled, passed, rejected))
 print("gameplay_check: OK")
