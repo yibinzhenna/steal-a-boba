@@ -6,14 +6,16 @@ type Runway = typeof(require(script.Parent.RunwayService))
 
 type Carrier = { player: Player, position: Vector3, carrying: boolean, originZoneId: string? }
 type Zone = { id: string, position: Vector3, minZ: number?, maxZ: number? }
+type BaristaState = "sleeping" | "chasing" | "returning"
 type Barista = {
 	zone: Zone,
 	model: Model,
 	humanoid: Humanoid?,
 	aggroAlert: BillboardGui?,
-	chasing: boolean,
-	waypoints: { BasePart },
-	waypointIndex: number,
+	sleepAlert: BillboardGui?,
+	state: BaristaState,
+	homePosition: Vector3,
+	homeCFrame: CFrame,
 	walkSpeed: number,
 	lastBonkAt: number?,
 }
@@ -21,15 +23,15 @@ type Barista = {
 local STEP_INTERVAL = 0.2
 local BONK_DISTANCE = 5
 local BONK_COOLDOWN = 1.5
-local WAYPOINT_DISTANCE = 2
+local HOME_DISTANCE = 2
 local CHASE_SPEED_MULTIPLIER = 1.18
 
 local playerState: StateService
 
 local BaristaAIService = {}
 
-function BaristaAIService.chaseSpeed(patrolSpeed: number): number
-	return patrolSpeed * CHASE_SPEED_MULTIPLIER
+function BaristaAIService.chaseSpeed(walkSpeed: number): number
+	return walkSpeed * CHASE_SPEED_MULTIPLIER
 end
 
 function BaristaAIService.decideTarget(baristaZone: Zone, carriers: { Carrier }, safeZoneZ: number): (Carrier?, number)
@@ -57,29 +59,29 @@ function BaristaAIService.canContactBonk(distance: number, now: number, lastBonk
 	return distance <= BONK_DISTANCE and (lastBonkAt == nil or now - lastBonkAt >= BONK_COOLDOWN)
 end
 
-local function createAggroAlert(model: Model): BillboardGui?
-	local head = model:FindFirstChild("Head", true)
-	local adornee = if head and head:IsA("BasePart")
-		then head
-		else model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
-	if not adornee then
-		return nil
-	end
+local function createAlert(
+	adornee: BasePart,
+	name: string,
+	message: string,
+	color: Color3,
+	size: UDim2,
+	enabled: boolean
+): BillboardGui
 	local alert = Instance.new("BillboardGui")
-	alert.Name = "AggroAlert"
+	alert.Name = name
 	alert.Adornee = adornee
 	alert.StudsOffset = Vector3.new(0, 3.5, 0)
-	alert.Size = UDim2.fromOffset(48, 48)
+	alert.Size = size
 	alert.AlwaysOnTop = true
 	alert.MaxDistance = 100
-	alert.Enabled = false
+	alert.Enabled = enabled
 
 	local label = Instance.new("TextLabel")
 	label.BackgroundTransparency = 1
 	label.Size = UDim2.fromScale(1, 1)
 	label.Font = Enum.Font.GothamBlack
-	label.Text = "!"
-	label.TextColor3 = Color3.fromRGB(255, 84, 68)
+	label.Text = message
+	label.TextColor3 = color
 	label.TextScaled = true
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = Color3.fromRGB(32, 24, 20)
@@ -90,22 +92,51 @@ local function createAggroAlert(model: Model): BillboardGui?
 	return alert
 end
 
-local function spawnBarista(zone: Instance, index: number, template: Model, folder: Folder, runway: Runway): Barista?
-	local waypointFolder = zone:FindFirstChild("PatrolWaypoints")
-	local waypoints: { BasePart } = {}
-	if waypointFolder then
-		for _, child in waypointFolder:GetChildren() do
-			if child:IsA("BasePart") and string.match(child.Name, "^WP_%d+$") then
-				table.insert(waypoints, child)
-			end
-		end
+local function resolveHome(zone: Instance): BasePart?
+	local nest = zone:FindFirstChild("NestSpot")
+	if nest and nest:IsA("BasePart") then
+		return nest
 	end
-	if #waypoints == 0 then
+
+	local folder = zone:FindFirstChild("PatrolWaypoints")
+	if not folder then
 		return nil
 	end
+	for _, name in { "Waypoint_1", "WP_1" } do
+		local waypoint = folder:FindFirstChild(name)
+		if waypoint and waypoint:IsA("BasePart") then
+			return waypoint
+		end
+	end
+
+	local waypoints: { BasePart } = {}
+	for _, child in folder:GetChildren() do
+		if child:IsA("BasePart") then
+			table.insert(waypoints, child)
+		end
+	end
 	table.sort(waypoints, function(a, b)
-		return (tonumber(string.sub(a.Name, 4)) or 0) < (tonumber(string.sub(b.Name, 4)) or 0)
+		local aNumber = tonumber(string.match(a.Name, "^WP_(%d+)$") or "")
+		local bNumber = tonumber(string.match(b.Name, "^WP_(%d+)$") or "")
+		-- Sort numbered waypoints together at the WP_ prefix, then by number.
+		local aKey = if aNumber then "WP_" else a.Name
+		local bKey = if bNumber then "WP_" else b.Name
+		if aKey ~= bKey then
+			return aKey < bKey
+		end
+		if aNumber and bNumber and aNumber ~= bNumber then
+			return aNumber < bNumber
+		end
+		return a.Name < b.Name
 	end)
+	return waypoints[1]
+end
+
+local function spawnBarista(zone: Instance, index: number, template: Model, folder: Folder, runway: Runway): Barista?
+	local home = resolveHome(zone)
+	if not home then
+		return nil
+	end
 
 	local model = template:Clone()
 	local humanoid = model:FindFirstChildOfClass("Humanoid")
@@ -124,12 +155,12 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 			end
 		end
 	end
-	local first = waypoints[1]
-	local start = first.CFrame
+	local homePosition = home.CFrame.Position
 	if rigged and humanoid and root and root:IsA("BasePart") then
-		start += Vector3.new(0, humanoid.HipHeight + root.Size.Y / 2, 0)
+		homePosition += Vector3.new(0, humanoid.HipHeight + root.Size.Y / 2, 0)
 	end
-	model:PivotTo(start)
+	local homeCFrame = CFrame.lookAt(homePosition, homePosition + Vector3.new(0, 0, -1))
+	model:PivotTo(homeCFrame)
 	model.Parent = folder
 	if rigged and root and root:IsA("BasePart") and root:CanSetNetworkOwnership() then
 		root:SetNetworkOwner(nil)
@@ -146,14 +177,26 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 		) / 2
 		minZ, maxZ = floor.Position.Z - extentZ, floor.Position.Z + extentZ
 	end
+	local head = model:FindFirstChild("Head", true)
+	local adornee = if head and head:IsA("BasePart")
+		then head
+		else model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+	local aggroAlert, sleepAlert
+	if adornee then
+		aggroAlert =
+			createAlert(adornee, "AggroAlert", "!", Color3.fromRGB(255, 84, 68), UDim2.fromOffset(48, 48), false)
+		sleepAlert =
+			createAlert(adornee, "SleepAlert", "ZZZ", Color3.fromRGB(110, 210, 255), UDim2.fromOffset(72, 40), true)
+	end
 	return {
-		zone = { id = zone.Name, position = start.Position, minZ = minZ, maxZ = maxZ },
+		zone = { id = zone.Name, position = homePosition, minZ = minZ, maxZ = maxZ },
 		model = model,
 		humanoid = if rigged then humanoid else nil,
-		aggroAlert = createAggroAlert(model),
-		chasing = false,
-		waypoints = waypoints,
-		waypointIndex = 1,
+		aggroAlert = aggroAlert,
+		sleepAlert = sleepAlert,
+		state = "sleeping",
+		homePosition = homePosition,
+		homeCFrame = homeCFrame,
 		walkSpeed = speed,
 		lastBonkAt = nil,
 	}
@@ -177,14 +220,32 @@ local function moveBarista(barista: Barista, destination: Vector3, seconds: numb
 	end
 end
 
-local function patrol(barista: Barista, seconds: number)
-	local waypoints = barista.waypoints
-	local goal = waypoints[barista.waypointIndex].Position
-	if horizontalOffset(barista.zone.position, goal).Magnitude <= WAYPOINT_DISTANCE then
-		barista.waypointIndex = barista.waypointIndex % #waypoints + 1
-		goal = waypoints[barista.waypointIndex].Position
+local function setState(barista: Barista, state: BaristaState, speed: number)
+	local previous = barista.state
+	if previous == state then
+		return
 	end
-	moveBarista(barista, goal, seconds, barista.walkSpeed)
+	barista.state = state
+	local chasing = state == "chasing"
+	local sleeping = state == "sleeping"
+	if barista.aggroAlert and chasing ~= (previous == "chasing") then
+		barista.aggroAlert.Enabled = chasing
+	end
+	if barista.sleepAlert and sleeping ~= (previous == "sleeping") then
+		barista.sleepAlert.Enabled = sleeping
+	end
+	if barista.humanoid then
+		barista.humanoid.WalkSpeed = speed
+	end
+	if sleeping then
+		barista.model:PivotTo(barista.homeCFrame)
+		if barista.humanoid then
+			local root = barista.model:FindFirstChild("HumanoidRootPart")
+			if root and root:IsA("BasePart") then
+				barista.humanoid:MoveTo(root.Position)
+			end
+		end
+	end
 end
 
 function BaristaAIService.init(
@@ -248,21 +309,15 @@ function BaristaAIService.init(
 					target = nil
 				end
 			end
-			local chasing = target ~= nil
-			local speed = if chasing then BaristaAIService.chaseSpeed(barista.walkSpeed) else barista.walkSpeed
-			if barista.chasing ~= chasing then
-				barista.chasing = chasing
-				if barista.humanoid then
-					barista.humanoid.WalkSpeed = speed
-				end
-				if barista.aggroAlert then
-					barista.aggroAlert.Enabled = chasing
-				end
-			end
 			if target then
+				local speed = BaristaAIService.chaseSpeed(barista.walkSpeed)
+				setState(barista, "chasing", speed)
 				moveBarista(barista, target.position, step, speed)
+			elseif horizontalOffset(barista.zone.position, barista.homePosition).Magnitude > HOME_DISTANCE then
+				setState(barista, "returning", barista.walkSpeed)
+				moveBarista(barista, barista.homePosition, step, barista.walkSpeed)
 			else
-				patrol(barista, step)
+				setState(barista, "sleeping", barista.walkSpeed)
 			end
 		end
 	end)

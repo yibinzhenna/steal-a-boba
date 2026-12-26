@@ -590,7 +590,43 @@ expect(
 	#activeBobas:GetChildren() == 10 and #activeBaristas:GetChildren() == 5,
 	"All five zones spawn Bobas and a Barista"
 )
-expect(activeBaristas[zoneId]:GetPivot().Position.Z == boundary + 24, "Patrol starts at numerically first waypoint")
+for _, entry in catalog.Zones do
+	local model = activeBaristas[entry.id]
+	local home = runwayMap[entry.id].PatrolWaypoints.WP_1.CFrame.Position
+	local adornee = model.PrimaryPart
+	if entry.index == 1 then
+		home += Vector3.new(0, model.Humanoid.HipHeight + model.PrimaryPart.Size.Y / 2, 0)
+		adornee = model.Head
+	end
+	local sleep = assert(model:FindFirstChild("SleepAlert", true))
+	local aggro = assert(model:FindFirstChild("AggroAlert", true))
+	local label = assert(sleep:FindFirstChildOfClass("TextLabel"))
+	local stroke = assert(label:FindFirstChildOfClass("UIStroke"))
+	expect(cframesMatch(model:GetPivot(), CFrame.new(home)), entry.id .. " starts at WP_1 facing -Z")
+	expect(
+		sleep:IsA("BillboardGui")
+			and sleep.Adornee == adornee
+			and sleep.Parent == adornee
+			and aggro.Adornee == adornee
+			and sleep.StudsOffset == Vector3.new(0, 3.5, 0)
+			and sleep.AlwaysOnTop
+			and sleep.MaxDistance == 100
+			and sleep.Size == roblox.UDim2.fromOffset(72, 40),
+		entry.id .. " mounts a readable sleep billboard"
+	)
+	expect(
+		label.Text == "ZZZ"
+			and label.Font == roblox.Enum.Font.GothamBlack
+			and label.TextColor3 == roblox.Color3.fromRGB(110, 210, 255)
+			and label.TextScaled
+			and label.BackgroundTransparency == 1
+			and stroke.Color == roblox.Color3.fromRGB(32, 24, 20)
+			and stroke.Thickness == 3,
+		entry.id .. " uses sky blue GothamBlack sleep text with a dark stroke"
+	)
+	expect(sleep.Enabled, entry.id .. " starts asleep")
+	reject(aggro.Enabled, entry.id .. " starts with its aggro alert hidden")
+end
 local pickup = pickupInZone()
 local pickupId = pickup:GetAttribute("PickupId")
 movePlayer(player, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
@@ -941,52 +977,75 @@ expect(
 local barista = activeBaristas[zoneId]
 local baristaPosition = barista:GetPivot().Position
 local alert = assert(barista:FindFirstChild("AggroAlert", true))
-local patrolSpeed = barista.Humanoid.WalkSpeed
+local sleepAlert = assert(barista:FindFirstChild("SleepAlert", true))
+local walkSpeed = barista.Humanoid.WalkSpeed
+local function rigIsSleeping(): boolean
+	return sleepAlert.Enabled and not alert.Enabled and barista.Humanoid.WalkSpeed == walkSpeed
+end
 expect(
 	alert.Adornee == barista.Head
 		and alert.StudsOffset == Vector3.new(0, 3.5, 0)
 		and alert:FindFirstChildOfClass("TextLabel").Text == "!",
 	"Rigged Barista has an alert above its head"
 )
-expect(Barista.chaseSpeed(patrolSpeed) == patrolSpeed * 1.18, "Chase speed is 18 percent above patrol speed")
-reject(alert.Enabled, "patrolling Barista starts with its alert hidden")
+expect(Barista.chaseSpeed(walkSpeed) == walkSpeed * 1.18, "Chase speed is 18 percent above walk speed")
+heartbeat:Fire(0.2)
+reject(not rigIsSleeping(), "a carrier in the Safe Zone cannot wake a sleeping Barista")
+movePlayer(rival, baristaPosition + Vector3.new(8, 0, 0))
+heartbeat:Fire(0.2)
+reject(not rigIsSleeping(), "a non-carrier in the zone cannot wake a sleeping Barista")
 movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
 heartbeat:Fire(0.2)
 expect(
-	alert.Enabled and math.abs(barista.Humanoid.WalkSpeed - patrolSpeed * 1.18) < 0.001,
+	alert.Enabled and not sleepAlert.Enabled and math.abs(barista.Humanoid.WalkSpeed - walkSpeed * 1.18) < 0.001,
 	"Rigged Barista shows the alert and speeds up during a chase"
 )
 do
 	local fallback = activeBaristas[catalog.Zones[2].id]
-	local fallbackAlert = assert(fallback:FindFirstChild("AggroAlert", true))
-	local fallbackStart = fallback:GetPivot().Position
-	local fallbackPatrolSpeed = fallback.Humanoid.WalkSpeed
-	movePlayer(player, fallbackStart + Vector3.new(14, 0, 0))
+	local aggro = assert(fallback:FindFirstChild("AggroAlert", true))
+	local sleep = assert(fallback:FindFirstChild("SleepAlert", true))
+	local home = fallback:GetPivot()
+	local speed = fallback.Humanoid.WalkSpeed
+	local chaseTarget = home.Position + Vector3.new(18, 0, 0)
+	movePlayer(player, chaseTarget)
 	heartbeat:Fire(0.2)
 	expect(
-		fallbackAlert.Enabled
-			and fallbackAlert.Adornee == fallback.PrimaryPart
-			and math.abs(
-					(fallback:GetPivot().Position - fallbackStart).Magnitude - fallbackPatrolSpeed * 1.18 * 0.2
-				)
-				< 0.001,
-		"Fallback Barista raises the alert and moves at chase speed"
+		aggro.Enabled
+			and not sleep.Enabled
+			and math.abs((fallback:GetPivot().Position - home.Position).Magnitude - speed * 1.18 * 0.2) < 0.001,
+		"Fallback Barista wakes and moves at chase speed"
 	)
-	reject(alert.Enabled or barista.Humanoid.WalkSpeed ~= patrolSpeed, "leaving the zone restores patrol")
+	expect(rigIsSleeping(), "Leaving the rigged Barista's zone puts it back to sleep")
+	heartbeat:Fire(0.2)
+	heartbeat:Fire(0.2)
+	movePlayer(player, Vector3.new(0, 2, boundary))
+	local beforeReturn = fallback:GetPivot().Position
+	heartbeat:Fire(0.2)
+	expect(
+		not aggro.Enabled and math.abs(fallback:GetPivot().Position.X - (beforeReturn.X - speed * 0.2)) < 0.001,
+		"Crossing SafeZoneZ sends the fallback Barista home at walk speed"
+	)
+	reject(sleep.Enabled, "returning Barista stays awake away from home")
+	movePlayer(player, chaseTarget)
+	heartbeat:Fire(0.2)
+	expect(
+		aggro.Enabled and not sleep.Enabled and fallback:GetPivot().Position.X > beforeReturn.X,
+		"Re-entering the zone interrupts the return and restarts the chase"
+	)
 	movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
-	local patrolStart = fallback:GetPivot().Position
-	heartbeat:Fire(0.2)
+	for _ = 1, 5 do
+		heartbeat:Fire(0.2)
+	end
 	expect(
-		not fallbackAlert.Enabled
-			and math.abs((fallback:GetPivot().Position - patrolStart).Magnitude - fallbackPatrolSpeed * 0.2) < 0.001,
-		"Fallback Barista hides the alert and returns at patrol speed"
+		sleep.Enabled and not aggro.Enabled and cframesMatch(fallback:GetPivot(), home),
+		"Returning fallback Barista parks at home facing -Z and falls asleep"
 	)
-	expect(alert.Enabled, "Returning to the zone reactivates the chase")
+	expect(alert.Enabled and not sleepAlert.Enabled, "Returning to the rigged Barista's zone reactivates its chase")
 end
 movePlayer(player, Vector3.new(baristaPosition.X, 2, boundary))
 heartbeat:Fire(0.2)
 expect(live.carrying, "Crossing the Safe Zone line prevents a Barista hit")
-reject(alert.Enabled or barista.Humanoid.WalkSpeed ~= patrolSpeed, "crossing SafeZoneZ restores patrol")
+expect(rigIsSleeping(), "Crossing SafeZoneZ puts the rigged Barista back to sleep")
 movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
 heartbeat:Fire(0.2)
 expect(alert.Enabled, "Alert is active before contact")
@@ -996,10 +1055,7 @@ expect(
 	not live.carrying and toasts[player] == "An Angry Barista knocked your Boba loose!",
 	"Barista contact drops the carried Boba"
 )
-reject(
-	alert.Enabled or barista.Humanoid.WalkSpeed ~= patrolSpeed,
-	"bonk hides the alert and restores patrol immediately"
-)
+expect(rigIsSleeping(), "Bonking puts the rigged Barista back to sleep at home")
 
 reject(runtime:FindFirstChild("BonkBurst", true), "both bonk sources work without a burst prefab")
 reject(runtime:FindFirstChild("RarityBeam", true), "all rarities spawn without a beam prefab")
@@ -1082,7 +1138,7 @@ heartbeat:Fire(0.2)
 expect(alert.Enabled, "Barista is chasing before a manual drop")
 expect(Runway.dropCarriedBoba(victim, "manual"), "Manual drop succeeds with VFX present")
 heartbeat:Fire(0.2)
-reject(alert.Enabled or barista.Humanoid.WalkSpeed ~= patrolSpeed, "manual drop restores patrol on the next AI step")
+expect(rigIsSleeping(), "A manual drop puts the rigged Barista back to sleep on the next AI step")
 reject(runtime:FindFirstChild("BonkBurst", true), "manual drop does not play a bonk burst")
 reject(Runway.dropCarriedBoba(victim, "bonk"), "bonk without a carried cup does not succeed")
 reject(runtime:FindFirstChild("BonkBurst", true), "failed bonk does not play a burst")
@@ -1493,6 +1549,97 @@ do
 	expect(#activeBobas:GetChildren() == beforeEmptyBonk, "Empty Barista bonk spawns nothing")
 end
 
-assert(rejected >= 10, "Expected at least ten negative cases")
+do
+	local fallback = activeBaristas[catalog.Zones[2].id]
+	local aggro = assert(fallback:FindFirstChild("AggroAlert", true))
+	local sleep = assert(fallback:FindFirstChild("SleepAlert", true))
+	local home = fallback:GetPivot()
+	for _, reason in { "bonk", "manual drop" } do
+		tick(2)
+		if reason == "manual drop" then
+			grabFromRunway(victim)
+		end
+		movePlayer(victim, home.Position + Vector3.new(18, 0, 0))
+		heartbeat:Fire(0.2)
+		expect(aggro.Enabled and not sleep.Enabled, "Fallback Barista chases before " .. reason)
+		local displaced = home.Position + Vector3.new(10, 4, 0)
+		fallback:PivotTo(CFrame.new(displaced))
+		if reason == "bonk" then
+			movePlayer(victim, displaced)
+		else
+			expect(Runway.dropCarriedBoba(victim, "manual"), "Manual drop ends fallback chase")
+		end
+		heartbeat:Fire(0.2)
+		expect(
+			not victimState.carrying
+				and not aggro.Enabled
+				and math.abs(fallback:GetPivot().Position.X - (displaced.X - fallback.Humanoid.WalkSpeed * 0.2))
+					< 0.001,
+			"Fallback Barista returns at walk speed after " .. reason
+		)
+		reject(sleep.Enabled, "fallback Barista stays awake while returning after " .. reason)
+		for _ = 1, 3 do
+			heartbeat:Fire(0.2)
+		end
+		expect(
+			sleep.Enabled and not aggro.Enabled and cframesMatch(fallback:GetPivot(), home),
+			"Fallback Barista parks and sleeps after " .. reason
+		)
+	end
+end
+
+-- Run home resolution last so the extra service heartbeat does not affect the main simulation.
+do
+	local alternateMap = make("Folder", "NestTestMap", nil)
+	local alternateRunway = make("Folder", "Runway", alternateMap)
+	local alternateBaristas = make("Folder", "ActiveBaristas", nil)
+	local zones = {}
+	for index, entry in catalog.Zones do
+		zones[index] = make("Folder", entry.id, alternateRunway)
+	end
+
+	local competing = make("Folder", "PatrolWaypoints", zones[1])
+	part("WP_1", competing, 0, 0, 34)
+	part("Waypoint_1", competing, 6, 0, 34)
+	local nest = part("NestSpot", zones[1], 12, 1, 34)
+	nest.CFrame *= CFrame.Angles(0, math.pi / 2, 0)
+
+	local named = make("Folder", "PatrolWaypoints", zones[2])
+	make("Folder", "NestSpot", zones[2])
+	part("WP_1", named, 0, 0, 82)
+	part("Waypoint_1", named, 7, 0, 82)
+
+	local unordered = make("Folder", "PatrolWaypoints", zones[3])
+	make("Folder", "A", unordered)
+	part("WP_10", unordered, 10, 0, 130)
+	part("Z", unordered, 9, 0, 130)
+	part("WP_2", unordered, 2, 0, 130)
+
+	part("NestSpot", zones[4], 4, 0, 178)
+	make("Folder", "WP_1", make("Folder", "PatrolWaypoints", zones[5]))
+
+	loadService("BaristaAIService").init(catalog, State, Runway, alternateMap, assets, alternateBaristas)
+	local rig = alternateBaristas[zones[1].Name]
+	local rigHome = nest.CFrame.Position + Vector3.new(0, rig.Humanoid.HipHeight + rig.PrimaryPart.Size.Y / 2, 0)
+	expect(cframesMatch(rig:GetPivot(), CFrame.new(rigHome)), "NestSpot wins and the rig faces -Z above the ground")
+	expect(alternateBaristas[zones[2].Name]:GetPivot().Position.X == 7, "Waypoint_1 takes priority over WP_1")
+	expect(alternateBaristas[zones[3].Name]:GetPivot().Position.X == 2, "Numbered waypoints sort numerically")
+	expect(alternateBaristas[zones[4].Name]:GetPivot().Position.X == 4, "NestSpot works without PatrolWaypoints")
+	reject(alternateBaristas:FindFirstChild(zones[5].Name), "a zone without a valid home does not spawn a Barista")
+
+	named.WP_1:Destroy()
+	part("Zebra", unordered, 8, 0, 130)
+	part("Anchor", unordered, 5, 0, 130)
+	local namedBaristas = make("Folder", "ActiveBaristas", nil)
+	loadService("BaristaAIService").init(catalog, State, Runway, alternateMap, assets, namedBaristas)
+	expect(namedBaristas[zones[2].Name]:GetPivot().Position.X == 7, "A lone Waypoint_1 is a valid home")
+	expect(namedBaristas[zones[3].Name]:GetPivot().Position.X == 5, "Other home parts sort by name")
+end
+
+local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
+local heartbeatStart = assert(string.find(baristaSource, "Heartbeat:Connect", 1, true))
+reject(string.find(baristaSource, "Instance.new", heartbeatStart, true), "Barista steps never create Instances")
+
+assert(rejected >= 91, "Expected at least 91 negative cases")
 print(string.format("Verified %d Luau files, %d passing cases, and %d negative cases", compiled, passed, rejected))
 print("gameplay_check: OK")
