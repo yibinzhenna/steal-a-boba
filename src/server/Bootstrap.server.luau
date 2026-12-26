@@ -1,5 +1,6 @@
 --!strict
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
@@ -21,13 +22,132 @@ local function ensureFolder(parent: Instance, name: string): Folder?
 	return folder
 end
 
-Remotes.ensureRemotes()
-
+local remotes = Remotes.ensureRemotes()
 local runtime = ensureFolder(Workspace, "Runtime")
-if runtime then
-	ensureFolder(runtime, "ActiveBobas")
-	ensureFolder(runtime, "ActiveBaristas")
-end
+local activeBobas = runtime and ensureFolder(runtime, "ActiveBobas")
+local activeBaristas = runtime and ensureFolder(runtime, "ActiveBaristas")
 
 AssetFallback.ensureAssets()
+
+local PlayerState = require(script.Parent.PlayerStateService)
+local Base = require(script.Parent.BaseService)
+local Runway = require(script.Parent.RunwayService)
+local Baristas = require(script.Parent.BaristaAIService)
+local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+
+local function getRemote(name: string): RemoteEvent
+	local remote = remotes:FindFirstChild(name)
+	assert(remote and remote:IsA("RemoteEvent"), "Expected RemoteEvent " .. name)
+	return remote
+end
+
+assert(runtime and activeBobas and activeBaristas, "Expected runtime folders")
+local carriedBobas = assert(ensureFolder(runtime, "CarriedBobas"))
+local placedBobas = assert(ensureFolder(runtime, "PlacedBobas"))
+local map = assert(Workspace:FindFirstChild("Map"))
+local assets = assert(ReplicatedStorage:FindFirstChild("Assets"))
+
+PlayerState.init(Catalog, getRemote("StateSync"), getRemote("Toast"))
+Base.init(Catalog, PlayerState, Runway, map, placedBobas)
+Runway.init(Catalog, PlayerState, map, assets, activeBobas, carriedBobas)
+Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas)
+
+local connections: { [Player]: { RBXScriptConnection } } = {}
+local requests: { [Player]: { [string]: number } } = {}
+
+local function addPlayer(player: Player)
+	if PlayerState.getState(player) then
+		return
+	end
+	local state = PlayerState.addPlayer(player)
+	Base.assignPlayer(player, state)
+
+	local function characterAdded(character: Model)
+		task.spawn(Runway.onCharacterAdded, player, character)
+		task.spawn(function()
+			character:WaitForChild("HumanoidRootPart", 5)
+			if player.Character == character and PlayerState.getState(player) then
+				Base.spawnCharacter(player, character)
+				PlayerState.applyWalkSpeed(player)
+			end
+		end)
+	end
+
+	connections[player] = {
+		player.CharacterAdded:Connect(characterAdded),
+		player.CharacterRemoving:Connect(function(character)
+			Runway.onCharacterRemoving(player, character)
+		end),
+	}
+	if player.Character then
+		characterAdded(player.Character)
+	end
+	PlayerState.syncPlayer(player)
+end
+
+local function removePlayer(player: Player)
+	local state = PlayerState.getState(player)
+	if not state then
+		return
+	end
+	local playerConnections = connections[player]
+	if playerConnections then
+		for _, connection in playerConnections do
+			connection:Disconnect()
+		end
+	end
+	connections[player] = nil
+	requests[player] = nil
+	Runway.removePlayer(player)
+	Base.removePlayer(player, state)
+	PlayerState.removePlayer(player)
+end
+
+Players.PlayerAdded:Connect(addPlayer)
+Players.PlayerRemoving:Connect(removePlayer)
+for _, player in Players:GetPlayers() do
+	addPlayer(player)
+end
+
+local function allowRequest(player: Player, name: string): boolean
+	if not PlayerState.getState(player) then
+		return false
+	end
+	local now = os.clock()
+	local times = requests[player] or {}
+	requests[player] = times
+	local last = times[name]
+	if last and now - last < 0.15 then
+		return false
+	end
+	times[name] = now
+	return true
+end
+
+local function connectAction(name: string, action: (Player) -> ())
+	getRemote(name).OnServerEvent:Connect(function(player: Player, ...: unknown)
+		if select("#", ...) == 0 and allowRequest(player, name) then
+			action(player)
+		end
+	end)
+end
+
+getRemote("GrabBoba").OnServerEvent:Connect(function(player: Player, payload: unknown, ...: unknown)
+	if select("#", ...) ~= 0 then
+		return
+	end
+	if typeof(payload) == "Instance" or (typeof(payload) == "string" and #payload <= 32) then
+		if allowRequest(player, "GrabBoba") then
+			Runway.grab(player, payload)
+		end
+	end
+end)
+connectAction("DepositBoba", Base.deposit)
+connectAction("DropBoba", function(player)
+	Runway.dropCarriedBoba(player, "manual")
+end)
+connectAction("CollectCash", Base.collectCash)
+connectAction("UpgradeSpeed", Base.upgradeSpeed)
+connectAction("Rebirth", Base.rebirth)
+
 print("Steal a Boba server ready")
