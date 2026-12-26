@@ -80,8 +80,40 @@ roblox.implementProperty("BasePart", "Touched", instanceSignal)
 roblox.implementProperty("ProximityPrompt", "Triggered", instanceSignal)
 roblox.implementProperty("Tool", "Activated", instanceSignal)
 roblox.implementProperty("Humanoid", "Died", instanceSignal)
+roblox.implementMethod("BasePart", "CanSetNetworkOwnership", function()
+	return false
+end)
+roblox.implementMethod("Humanoid", "MoveTo", function() end)
 roblox.implementMethod("Model", "GetPivot", function(model: Model)
 	return if model.PrimaryPart then model.PrimaryPart.CFrame * model.PrimaryPart.PivotOffset else model.WorldPivot
+end)
+roblox.implementMethod("Model", "GetBoundingBox", function(model: Model)
+	local frame = if model.PrimaryPart then model.PrimaryPart.CFrame else roblox.CFrame.identity
+	local low = roblox.Vector3.new(math.huge, math.huge, math.huge)
+	local high = -low
+	for _, part in model:GetDescendants() do
+		if part:IsA("BasePart") then
+			for _, x in { -0.5, 0.5 } do
+				for _, y in { -0.5, 0.5 } do
+					for _, z in { -0.5, 0.5 } do
+						local corner = part.CFrame * (part.Size * roblox.Vector3.new(x, y, z))
+						local point = frame:PointToObjectSpace(corner)
+						low = roblox.Vector3.new(
+							math.min(low.X, point.X),
+							math.min(low.Y, point.Y),
+							math.min(low.Z, point.Z)
+						)
+						high = roblox.Vector3.new(
+							math.max(high.X, point.X),
+							math.max(high.Y, point.Y),
+							math.max(high.Z, point.Z)
+						)
+					end
+				end
+			end
+		end
+	end
+	return frame * roblox.CFrame.new((low + high) / 2), high - low
 end)
 roblox.implementMethod("Model", "PivotTo", function(model: Model, frame: CFrame)
 	local offset = frame * model:GetPivot():Inverse()
@@ -156,6 +188,8 @@ local env = {
 	Enum = roblox.Enum,
 	CFrame = roblox.CFrame,
 	Vector3 = roblox.Vector3,
+	Color3 = roblox.Color3,
+	UDim2 = roblox.UDim2,
 }
 
 local function tick(seconds: number)
@@ -181,11 +215,6 @@ local function loadService(name: string): any
 	return luau.load(fs.readFile("src/server/" .. name .. ".luau"), { environment = env })()
 end
 
-local State = loadService("PlayerStateService")
-local Base = loadService("BaseService")
-local Runway = loadService("RunwayService")
-local Barista = loadService("BaristaAIService")
-
 local function make(class: string, name: string, parent: any?): any
 	local instance = roblox.Instance.new(class)
 	instance.Name = name
@@ -195,6 +224,17 @@ end
 
 local Vector3 = roblox.Vector3
 local CFrame = roblox.CFrame
+local function cframesMatch(actual: CFrame, expected: CFrame): boolean
+	local actualComponents = { actual:GetComponents() }
+	local expectedComponents = { expected:GetComponents() }
+	for index, component in actualComponents do
+		if math.abs(component - expectedComponents[index]) > 0.0001 then
+			return false
+		end
+	end
+	return true
+end
+
 local function part(name: string, parent: any, x: number, y: number, z: number): any
 	local instance = make("Part", name, parent)
 	instance.CFrame = CFrame.new(x, y, z)
@@ -206,6 +246,10 @@ end
 
 engine.Workspace = make("Folder", "Workspace")
 engine.ReplicatedStorage = make("Folder", "ReplicatedStorage")
+local State = loadService("PlayerStateService")
+local Base = loadService("BaseService")
+local Runway = loadService("RunwayService")
+local Barista = loadService("BaristaAIService")
 local map = make("Folder", "Map", engine.Workspace)
 local runtime = make("Folder", "Runtime", engine.Workspace)
 local activeBobas = make("Folder", "ActiveBobas", runtime)
@@ -224,12 +268,16 @@ for index = 1, 8 do
 	local pedestals = make("Folder", "Pedestals", base)
 	for slot = 1, 10 do
 		local pedestal = make("Folder", "Pedestal_" .. slot, pedestals)
-		part("SlotAnchor", pedestal, index * 26 + slot, 1, -42)
+		local anchor = part("SlotAnchor", pedestal, index * 26 + slot, 1, -42)
+		anchor.Size = Vector3.new(2, 3, 2)
+		anchor.CFrame *= CFrame.Angles(math.rad(15), math.rad(30), 0)
 	end
 end
 
 bases.Base_4.Pedestals.Pedestal_2.SlotAnchor:Destroy()
+bases.Base_8.CollectZone:Destroy()
 
+local studioPendingSign = make("BillboardGui", "PendingCashSign", bases.Base_2.CollectZone)
 local ownerLabel = make("TextLabel", "OwnerLabel", make("SurfaceGui", "StudioSign", bases.Base_2))
 ownerLabel.Text = "OPEN CAFE"
 local fallbackLabel = make("TextLabel", "Text", make("BillboardGui", "Label", part("OwnerSign", bases.Base_3, 0, 0, 0)))
@@ -267,7 +315,11 @@ for _, zone in catalog.Zones do
 
 	local template = make("Model", zone.id, baristaAssets)
 	template.PrimaryPart = part("HumanoidRootPart", template, 0, 0, 0)
-	template:SetAttribute("Fallback", true)
+	if zone.index == 1 then
+		part("Head", template, 0, 2, 0)
+	else
+		template:SetAttribute("Fallback", true)
+	end
 	make("Humanoid", "Humanoid", template)
 end
 
@@ -349,13 +401,33 @@ end
 for index = 1, 9 do
 	local player = makePlayer(index)
 	local state = State.addPlayer(player)
+	if index == 2 then
+		state.pendingCash = 1.25
+	end
 	Base.assignPlayer(player, state)
+	local snapshot = State.getSnapshot(player)
+	expect(snapshot.cashPerSecond == 0 and snapshot.cashPerSecond == snapshot.incomePerSec, "Join reports zero income")
 	if index <= 8 then
 		expect(state.baseId == "Base_" .. index, "Lowest free base assigned in order")
 	else
 		reject(state.baseId, "ninth player has no base")
 		expect(toasts[player] == "All cafe bases are occupied.", "Unassigned player received toast")
 	end
+end
+expect(
+	studioPendingSign.Parent == bases.Base_2.CollectZone
+		and #bases.Base_2.CollectZone:GetChildren() == 1
+		and studioPendingSign.Enabled
+		and studioPendingSign:FindFirstChildOfClass("TextLabel").Text == "COLLECT $1",
+	"Claim reuses an existing sign and shows starting pending cash"
+)
+reject(bases.Base_8:FindFirstChild("PendingCashSign", true), "claim without a Collect Zone creates no sign")
+do
+	local withoutZone = players[8]
+	local state = State.getState(withoutZone)
+	state.pendingCash = 2.5
+	Base.collectCash(withoutZone)
+	expect(state.cash == 2 and state.pendingCash == 0.5, "CollectCash works without a Collect Zone sign")
 end
 local released = players[2]
 expect(ownerLabel.Text == released.DisplayName .. "'s Cafe", "Studio owner label uses the display name")
@@ -365,6 +437,7 @@ reject(bases.Base_1:FindFirstChild("OwnerLabel", true), "base claimed with no ow
 Runway.removePlayer(released)
 Base.removePlayer(released, State.getState(released))
 expect(ownerLabel.Text == "OPEN CAFE", "Released base displays OPEN CAFE")
+reject(studioPendingSign.Parent, "released base no longer displays its pending cash sign")
 State.removePlayer(released)
 table.remove(players, 2)
 reject(State.getState(released), "player state removed")
@@ -376,6 +449,15 @@ local live = State.getState(player)
 local boba = catalog.Bobas[1]
 local sample = { bobaId = boba.id, mutation = "Gold", pickupId = "sample" }
 local zoneId = boba.zoneId
+do
+	local text, visible = Base.formatPendingCash(1234.9)
+	expect(text == "COLLECT $1234" and visible, "Pending cash sign formats whole cash")
+	for _, pending in { 0.99, 0, -2, 0 / 0, math.huge } do
+		local hiddenText, shown = Base.formatPendingCash(pending)
+		expect(hiddenText == "COLLECT $0", "Hidden pending cash formats safely")
+		reject(shown, "invalid or fractional pending cash is hidden")
+	end
+end
 expect(State.getSafeZoneZ(map) == boundary, "SafeZoneZ attribute wins over position")
 line:SetAttribute("SafeZoneZ", nil)
 expect(State.getSafeZoneZ(map) == boundary - 1, "Missing boundary attribute falls back to position")
@@ -481,6 +563,20 @@ local function movePlayer(who: any, position: any)
 	who.Character:PivotTo(CFrame.new(position))
 end
 
+local function checkSnapshotIncome(snapshot: any, tier: number, label: string)
+	local total = 0
+	local rebirth = catalog.getRebirthTier(tier)
+	for _, pedestal in snapshot.pedestals do
+		local entry = catalog.getBoba(pedestal.bobaId)
+		local mutation = catalog.getMutation(pedestal.mutation)
+		local expected = entry.baseIncome * mutation.incomeMultiplier * rebirth.cashMultiplier
+		expect(pedestal.incomePerSec == expected, label .. " includes the exact pedestal income")
+		total += expected
+	end
+	expect(snapshot.cashPerSecond == total and snapshot.incomePerSec == total, label .. " includes both income fields")
+	reject(#snapshot.pedestals > 0 and snapshot.cashPerSecond == 0, label .. " never zeros occupied pedestal income")
+end
+
 local function pickupInZone(id: string?): any
 	for _, pickup in activeBobas:GetChildren() do
 		if pickup:GetAttribute("ZoneId") == zoneId and (not id or pickup:GetAttribute("PickupId") == id) then
@@ -511,6 +607,16 @@ Base.deposit(player)
 expect(live.carrying and #placedBobas:GetChildren() == 0, "Remote deposit from runway leaves carry intact")
 
 local collect = bases.Base_1.CollectZone
+local pendingSign = assert(collect:FindFirstChild("PendingCashSign"))
+local pendingLabel = assert(pendingSign:FindFirstChildOfClass("TextLabel"))
+expect(
+	pendingSign:IsA("BillboardGui")
+		and pendingSign.Adornee == collect
+		and pendingSign.StudsOffset == Vector3.new(0, 4.5, 0)
+		and pendingLabel:FindFirstChildOfClass("UIStroke"),
+	"Claim mounts the outlined pending cash sign above the Collect Zone"
+)
+reject(pendingSign.Enabled, "new base has no pending cash to show")
 local untappedCash = live.cash
 live.pendingCash = 4.75
 local snapshotBeforeTouch = updates[player]
@@ -539,9 +645,18 @@ reject(live.cash ~= untappedCash + 4 or live.pendingCash ~= 2.75, "touch and rem
 live.pendingCash = 0
 reject(runtime:FindFirstChild("DepositBurst", true), "deposit with absent VFX creates no burst")
 expect(updates[player].tutorialDone and #updates[player].pedestals == 1, "Deposit synchronizes the snapshot")
+expect(
+	placedBobas:GetChildren()[1]:GetPivot() == bases.Base_1.Pedestals.Pedestal_1.SlotAnchor.CFrame,
+	"Without a Customers folder the cup sits directly on the SlotAnchor"
+)
+checkSnapshotIncome(updates[player], 0, "Deposit and touch collection")
 updates[player].pedestals[1].incomePerSec = -1
 table.clear(updates[player].discovered)
 expect(live.pedestals[1].incomePerSec > 0 and next(live.discovered), "Snapshot mutations cannot change server data")
+live.incomePerSec = 0
+live.pedestals[1].incomePerSec = 0
+checkSnapshotIncome(State.getSnapshot(player), 0, "Snapshot with stale server income")
+reject(live.cashPerSecond, "the HUD field is kept out of the player state")
 
 rushSign.Parent = nil
 tick(6)
@@ -551,8 +666,14 @@ expect(
 	live.pendingCash == 6 * live.incomePerSec and #activeBobas:GetChildren() == 10,
 	"Income tick accrues and runway refills"
 )
+expect(
+	pendingSign.Enabled and pendingLabel.Text == string.format("COLLECT $%.0f", math.floor(live.pendingCash)),
+	"Passive income shows the whole pending cash on the sign"
+)
 Base.collectCash(player)
 expect(live.cash > 0 and live.pendingCash < 1, "Collect remote handler banks cash")
+checkSnapshotIncome(updates[player], 0, "Collect remote handler")
+reject(pendingSign.Enabled, "CollectCash hides the sign with only fractional cash left")
 live.pendingCash = 2
 collect.Touched:Fire(player.Character.PrimaryPart)
 reject(live.pendingCash ~= 2, "remote and touch share the collection cooldown")
@@ -568,6 +689,7 @@ expect(countdownLabel.Text == "03:54", "Countdown label updates during the norma
 live.cash = catalog.getRebirthTier(1).requiredCash
 Base.rebirth(player)
 expect(#placedBobas:GetChildren() == 0 and live.rebirthMulti == 1.5, "Rebirth removes actual placed visuals")
+checkSnapshotIncome(updates[player], 1, "Rebirth")
 
 local countdown, inRush = Runway.rushHourAt(239.2)
 expect(countdown == 1 and not inRush, "Countdown rounds up during normal phase")
@@ -598,6 +720,106 @@ expect(
 )
 expect(toasts[player] == "Rush Hour has ended.", "Rush Hour end toast")
 expect(countdownLabel.Text == "04:00", "Countdown label returns to the normal phase")
+
+do
+	local customers = make("Folder", "Customers", assets)
+	local second = make("Model", "Customer_2", customers)
+	second.PrimaryPart = part("Body", second, 0, 0, 0)
+	local first = make("Model", "Customer_1", customers)
+	first.PrimaryPart = part("Body", first, 0, 2, 0)
+	local hand = make("Model", "Hand", first)
+	local cupAnchor = part("CupAnchor", hand, 0.5, 2, -1)
+	cupAnchor.CFrame *= CFrame.Angles(0, math.pi / 4, 0)
+	for _, instance in { first.PrimaryPart, second.PrimaryPart, cupAnchor } do
+		instance.Anchored = false
+		instance.CanCollide = true
+		instance.CanTouch = true
+	end
+	make("Folder", "Customer_0", customers)
+
+	local function checkCustomerParts(customer: any)
+		for _, instance in customer:GetDescendants() do
+			if instance:IsA("BasePart") then
+				expect(
+					instance.Anchored and not instance.CanCollide and not instance.CanTouch,
+					string.format(
+						"Placed %s.%s is anchored with collision and touch disabled",
+						customer.Name,
+						instance.Name
+					)
+				)
+			end
+		end
+	end
+
+	local function depositSample(slot: number): (any, any)
+		local entry = catalog.Bobas[slot]
+		live.carrying = { bobaId = entry.id, mutation = "Gold", pickupId = "customer-test" }
+		movePlayer(player, collect.Position + Vector3.new(0, 2, 0))
+		Base.deposit(player)
+		expect(#live.pedestals == slot, "Deposit fills the next customer slot")
+		return assert(placedBobas:FindFirstChild(entry.assetName)),
+			bases.Base_1.Pedestals["Pedestal_" .. slot].SlotAnchor
+	end
+
+	local firstCup, firstSlot = depositSample(1)
+	local firstCustomer = assert(placedBobas:FindFirstChild("Customer_1"))
+	checkCustomerParts(firstCustomer)
+	local handFrame = firstCustomer:FindFirstChild("CupAnchor", true).CFrame
+	expect(
+		cframesMatch(firstCustomer:GetPivot(), firstSlot.CFrame * CFrame.new(0, firstSlot.Size.Y / 2, 0)),
+		"Customer pivot matches the SlotAnchor frame offset by half its height along local Y"
+	)
+	expect(
+		cframesMatch(firstCup:GetPivot(), handFrame),
+		"Slot 1 selects Customer_1 and mounts the cup at its nested CupAnchor"
+	)
+	checkSnapshotIncome(updates[player], 1, "Deposit after rebirth with a Gold cup")
+
+	local secondCup, secondSlot = depositSample(2)
+	local secondCustomer = placedBobas:FindFirstChild("Customer_2")
+	expect(secondCustomer, "Slot 2 selects Customer_2")
+	checkCustomerParts(secondCustomer)
+	expect(secondCup:GetPivot() == secondSlot.CFrame, "Customer without a CupAnchor keeps the cup at the SlotAnchor")
+	local thirdCup = depositSample(3)
+	local repeatCustomer = false
+	for _, visual in placedBobas:GetChildren() do
+		if visual.Name == "Customer_1" and visual ~= firstCustomer then
+			checkCustomerParts(visual)
+			repeatCustomer = thirdCup:GetPivot() == visual:FindFirstChild("CupAnchor", true).CFrame
+		end
+	end
+	expect(repeatCustomer, "Slot 3 cycles back to Customer_1")
+	checkSnapshotIncome(updates[player], 1, "Multiple occupied pedestals")
+
+	first.Parent = nil
+	second.Parent = nil
+	local fourthCup, fourthSlot = depositSample(4)
+	expect(fourthCup:GetPivot() == fourthSlot.CFrame, "Customers folder without models falls back to the bare cup")
+	reject(#placedBobas:GetChildren() ~= 7, "a missing customer model does not add a visual")
+	tick(1)
+	expect(pendingSign.Enabled, "New customers accrue visible pending cash")
+	collect.Touched:Fire(player.Character.PrimaryPart)
+	reject(pendingSign.Enabled, "Collect Zone touch hides the sign after banking cash")
+	checkSnapshotIncome(updates[player], 1, "Touch collection after rebirth")
+	tick(1)
+	expect(pendingSign.Enabled, "Pending cash becomes visible again after another tick")
+	live.cash = catalog.getRebirthTier(2).requiredCash
+	Base.rebirth(player)
+	reject(
+		#placedBobas:GetChildren() > 0 or firstCustomer.Parent or firstCup.Parent,
+		"rebirth leaves no placed visuals"
+	)
+	reject(pendingSign.Enabled, "rebirth hides the pending cash sign")
+	checkSnapshotIncome(updates[player], 2, "Rebirth after customer deposits")
+
+	first.Parent = customers
+	depositSample(1)
+	expect(#placedBobas:GetChildren() == 2, "A customer and its cup are present before leaving")
+	checkCustomerParts(assert(placedBobas:FindFirstChild("Customer_1")))
+	customers:Destroy()
+	second:Destroy()
+end
 
 local function countRareAndMutated(rush: boolean): (number, number)
 	local seed = 197
@@ -718,14 +940,65 @@ expect(
 
 local barista = activeBaristas[zoneId]
 local baristaPosition = barista:GetPivot().Position
+local alert = assert(barista:FindFirstChild("AggroAlert", true))
+local patrolSpeed = barista.Humanoid.WalkSpeed
+expect(
+	alert.Adornee == barista.Head
+		and alert.StudsOffset == Vector3.new(0, 3.5, 0)
+		and alert:FindFirstChildOfClass("TextLabel").Text == "!",
+	"Rigged Barista has an alert above its head"
+)
+expect(Barista.chaseSpeed(patrolSpeed) == patrolSpeed * 1.18, "Chase speed is 18 percent above patrol speed")
+reject(alert.Enabled, "patrolling Barista starts with its alert hidden")
+movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
+heartbeat:Fire(0.2)
+expect(
+	alert.Enabled and math.abs(barista.Humanoid.WalkSpeed - patrolSpeed * 1.18) < 0.001,
+	"Rigged Barista shows the alert and speeds up during a chase"
+)
+do
+	local fallback = activeBaristas[catalog.Zones[2].id]
+	local fallbackAlert = assert(fallback:FindFirstChild("AggroAlert", true))
+	local fallbackStart = fallback:GetPivot().Position
+	local fallbackPatrolSpeed = fallback.Humanoid.WalkSpeed
+	movePlayer(player, fallbackStart + Vector3.new(14, 0, 0))
+	heartbeat:Fire(0.2)
+	expect(
+		fallbackAlert.Enabled
+			and fallbackAlert.Adornee == fallback.PrimaryPart
+			and math.abs(
+					(fallback:GetPivot().Position - fallbackStart).Magnitude - fallbackPatrolSpeed * 1.18 * 0.2
+				)
+				< 0.001,
+		"Fallback Barista raises the alert and moves at chase speed"
+	)
+	reject(alert.Enabled or barista.Humanoid.WalkSpeed ~= patrolSpeed, "leaving the zone restores patrol")
+	movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
+	local patrolStart = fallback:GetPivot().Position
+	heartbeat:Fire(0.2)
+	expect(
+		not fallbackAlert.Enabled
+			and math.abs((fallback:GetPivot().Position - patrolStart).Magnitude - fallbackPatrolSpeed * 0.2) < 0.001,
+		"Fallback Barista hides the alert and returns at patrol speed"
+	)
+	expect(alert.Enabled, "Returning to the zone reactivates the chase")
+end
 movePlayer(player, Vector3.new(baristaPosition.X, 2, boundary))
 heartbeat:Fire(0.2)
 expect(live.carrying, "Crossing the Safe Zone line prevents a Barista hit")
+reject(alert.Enabled or barista.Humanoid.WalkSpeed ~= patrolSpeed, "crossing SafeZoneZ restores patrol")
+movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
+heartbeat:Fire(0.2)
+expect(alert.Enabled, "Alert is active before contact")
 movePlayer(player, barista:GetPivot().Position + Vector3.new(0, 2, 0))
 heartbeat:Fire(0.2)
 expect(
 	not live.carrying and toasts[player] == "An Angry Barista knocked your Boba loose!",
 	"Barista contact drops the carried Boba"
+)
+reject(
+	alert.Enabled or barista.Humanoid.WalkSpeed ~= patrolSpeed,
+	"bonk hides the alert and restores patrol immediately"
 )
 
 reject(runtime:FindFirstChild("BonkBurst", true), "both bonk sources work without a burst prefab")
@@ -762,6 +1035,8 @@ Runway.removePlayer(player)
 Base.removePlayer(player, live)
 State.removePlayer(player)
 expect(not live.carrying and not live.baseId and #carriedBobas:GetChildren() == 0, "Leaving releases carry and base")
+reject(#placedBobas:GetChildren() > 0, "leaving removes both the customer and cup")
+reject(pendingSign.Parent, "leaving removes the pending cash sign")
 
 local vfx = make("Folder", "VFX", assets)
 local bonkPrefab = make("Attachment", "BonkBurst", vfx)
@@ -802,7 +1077,12 @@ expect(
 )
 tick(2)
 grabFromRunway(victim)
+movePlayer(victim, barista:GetPivot().Position + Vector3.new(12, 0, 0))
+heartbeat:Fire(0.2)
+expect(alert.Enabled, "Barista is chasing before a manual drop")
 expect(Runway.dropCarriedBoba(victim, "manual"), "Manual drop succeeds with VFX present")
+heartbeat:Fire(0.2)
+reject(alert.Enabled or barista.Humanoid.WalkSpeed ~= patrolSpeed, "manual drop restores patrol on the next AI step")
 reject(runtime:FindFirstChild("BonkBurst", true), "manual drop does not play a bonk burst")
 reject(Runway.dropCarriedBoba(victim, "bonk"), "bonk without a carried cup does not succeed")
 reject(runtime:FindFirstChild("BonkBurst", true), "failed bonk does not play a burst")

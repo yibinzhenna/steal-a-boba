@@ -10,6 +10,8 @@ type Barista = {
 	zone: Zone,
 	model: Model,
 	humanoid: Humanoid?,
+	aggroAlert: BillboardGui?,
+	chasing: boolean,
 	waypoints: { BasePart },
 	waypointIndex: number,
 	walkSpeed: number,
@@ -20,10 +22,15 @@ local STEP_INTERVAL = 0.2
 local BONK_DISTANCE = 5
 local BONK_COOLDOWN = 1.5
 local WAYPOINT_DISTANCE = 2
+local CHASE_SPEED_MULTIPLIER = 1.18
 
 local playerState: StateService
 
 local BaristaAIService = {}
+
+function BaristaAIService.chaseSpeed(patrolSpeed: number): number
+	return patrolSpeed * CHASE_SPEED_MULTIPLIER
+end
 
 function BaristaAIService.decideTarget(baristaZone: Zone, carriers: { Carrier }, safeZoneZ: number): (Carrier?, number)
 	local nearest: Carrier?
@@ -50,6 +57,39 @@ function BaristaAIService.canContactBonk(distance: number, now: number, lastBonk
 	return distance <= BONK_DISTANCE and (lastBonkAt == nil or now - lastBonkAt >= BONK_COOLDOWN)
 end
 
+local function createAggroAlert(model: Model): BillboardGui?
+	local head = model:FindFirstChild("Head", true)
+	local adornee = if head and head:IsA("BasePart")
+		then head
+		else model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+	if not adornee then
+		return nil
+	end
+	local alert = Instance.new("BillboardGui")
+	alert.Name = "AggroAlert"
+	alert.Adornee = adornee
+	alert.StudsOffset = Vector3.new(0, 3.5, 0)
+	alert.Size = UDim2.fromOffset(48, 48)
+	alert.AlwaysOnTop = true
+	alert.MaxDistance = 100
+	alert.Enabled = false
+
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBlack
+	label.Text = "!"
+	label.TextColor3 = Color3.fromRGB(255, 84, 68)
+	label.TextScaled = true
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(32, 24, 20)
+	stroke.Thickness = 3
+	stroke.Parent = label
+	label.Parent = alert
+	alert.Parent = adornee
+	return alert
+end
+
 local function spawnBarista(zone: Instance, index: number, template: Model, folder: Folder, runway: Runway): Barista?
 	local waypointFolder = zone:FindFirstChild("PatrolWaypoints")
 	local waypoints: { BasePart } = {}
@@ -71,7 +111,7 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 	local humanoid = model:FindFirstChildOfClass("Humanoid")
 	local root = model:FindFirstChild("HumanoidRootPart")
 	local speed = 12 + index * 1.5
-	if humanoid then
+	if humanoid and humanoid.WalkSpeed ~= speed then
 		humanoid.WalkSpeed = speed
 	end
 	-- The fallback is a display model with no joints, so move it as an anchored model.
@@ -110,6 +150,8 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 		zone = { id = zone.Name, position = start.Position, minZ = minZ, maxZ = maxZ },
 		model = model,
 		humanoid = if rigged then humanoid else nil,
+		aggroAlert = createAggroAlert(model),
+		chasing = false,
 		waypoints = waypoints,
 		waypointIndex = 1,
 		walkSpeed = speed,
@@ -121,7 +163,7 @@ local function horizontalOffset(a: Vector3, b: Vector3): Vector3
 	return Vector3.new(b.X - a.X, 0, b.Z - a.Z)
 end
 
-local function moveBarista(barista: Barista, destination: Vector3, seconds: number)
+local function moveBarista(barista: Barista, destination: Vector3, seconds: number, speed: number)
 	if barista.humanoid then
 		barista.humanoid:MoveTo(destination)
 		return
@@ -130,7 +172,7 @@ local function moveBarista(barista: Barista, destination: Vector3, seconds: numb
 	local offset = horizontalOffset(position, destination)
 	if offset.Magnitude > 0 then
 		local direction = offset.Unit
-		local nextPosition = position + direction * math.min(offset.Magnitude, barista.walkSpeed * seconds)
+		local nextPosition = position + direction * math.min(offset.Magnitude, speed * seconds)
 		barista.model:PivotTo(CFrame.lookAt(nextPosition, nextPosition + direction))
 	end
 end
@@ -142,7 +184,7 @@ local function patrol(barista: Barista, seconds: number)
 		barista.waypointIndex = barista.waypointIndex % #waypoints + 1
 		goal = waypoints[barista.waypointIndex].Position
 	end
-	moveBarista(barista, goal, seconds)
+	moveBarista(barista, goal, seconds, barista.walkSpeed)
 end
 
 function BaristaAIService.init(
@@ -206,8 +248,19 @@ function BaristaAIService.init(
 					target = nil
 				end
 			end
+			local chasing = target ~= nil
+			local speed = if chasing then BaristaAIService.chaseSpeed(barista.walkSpeed) else barista.walkSpeed
+			if barista.chasing ~= chasing then
+				barista.chasing = chasing
+				if barista.humanoid then
+					barista.humanoid.WalkSpeed = speed
+				end
+				if barista.aggroAlert then
+					barista.aggroAlert.Enabled = chasing
+				end
+			end
 			if target then
-				moveBarista(barista, target.position, step)
+				moveBarista(barista, target.position, step, speed)
 			else
 				patrol(barista, step)
 			end

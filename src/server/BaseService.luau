@@ -1,5 +1,7 @@
 --!strict
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type StateService = typeof(require(script.Parent.PlayerStateService))
 type PlayerState = typeof(require(script.Parent.PlayerStateService).createState())
@@ -100,6 +102,13 @@ function BaseService.accrueIncome(state: PlayerState, seconds: number)
 	state.pendingCash += state.incomePerSec * seconds
 end
 
+function BaseService.formatPendingCash(pendingCash: number): (string, boolean)
+	if pendingCash >= 1 and pendingCash < math.huge then
+		return string.format("COLLECT $%.0f", math.floor(pendingCash)), true
+	end
+	return "COLLECT $0", false
+end
+
 function BaseService.collectState(state: PlayerState, now: number, previousCollect: number?): number?
 	if previousCollect and now - previousCollect < COLLECT_COOLDOWN then
 		return nil
@@ -158,6 +167,52 @@ local function getOwnedBase(player: Player, id: string?): Base?
 	return if id and owners[id] == player then bases[id] else nil
 end
 
+local function getPendingCashSign(collectZone: BasePart?): BillboardGui?
+	local sign = collectZone and collectZone:FindFirstChild("PendingCashSign")
+	return if sign and sign:IsA("BillboardGui") then sign else nil
+end
+
+local function preparePendingCashSign(collectZone: BasePart?)
+	if not collectZone then
+		return
+	end
+	local sign = getPendingCashSign(collectZone) or Instance.new("BillboardGui")
+	sign.Name = "PendingCashSign"
+	sign.Adornee = collectZone
+	sign.StudsOffset = Vector3.new(0, 4.5, 0)
+	sign.AlwaysOnTop = false
+	sign.MaxDistance = 90
+	sign.Size = UDim2.fromOffset(220, 60)
+
+	local label = sign:FindFirstChildOfClass("TextLabel") or Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBlack
+	label.TextScaled = true
+	label.TextColor3 = Color3.fromRGB(162, 255, 96)
+	local stroke = label:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(32, 24, 20)
+	stroke.Thickness = 3
+	stroke.Parent = label
+	label.Parent = sign
+	sign.Parent = collectZone
+end
+
+local function updatePendingCashSign(base: Base?, pendingCash: number)
+	local sign = getPendingCashSign(base and base.collectZone)
+	if not sign then
+		return
+	end
+	local text, visible = BaseService.formatPendingCash(pendingCash)
+	local label = sign:FindFirstChildOfClass("TextLabel")
+	if label and label.Text ~= text then
+		label.Text = text
+	end
+	if sign.Enabled ~= visible then
+		sign.Enabled = visible
+	end
+end
+
 local function setOwnerText(label: Instance?, text: string)
 	if not label then
 		return
@@ -178,7 +233,10 @@ function BaseService.assignPlayer(player: Player, state: PlayerState)
 		playerState.sendToast(player, "All cafe bases are occupied.", "warning")
 		return
 	end
-	setOwnerText(bases[id].ownerLabel, player.DisplayName .. "'s Cafe")
+	local base = bases[id]
+	setOwnerText(base.ownerLabel, player.DisplayName .. "'s Cafe")
+	preparePendingCashSign(base.collectZone)
+	updatePendingCashSign(base, state.pendingCash)
 end
 
 function BaseService.removePlayer(player: Player, state: PlayerState)
@@ -188,6 +246,10 @@ function BaseService.removePlayer(player: Player, state: PlayerState)
 	local base = getOwnedBase(player, id)
 	if base then
 		setOwnerText(base.ownerLabel, "OPEN CAFE")
+		local sign = getPendingCashSign(base.collectZone)
+		if sign then
+			sign:Destroy()
+		end
 	end
 	BaseService.releaseBase(owners, id, player)
 	state.baseId = nil
@@ -203,6 +265,40 @@ function BaseService.spawnCharacter(player: Player, character: Model)
 	if spawn and player.Character == character and playerState.getLivingRoot(player) then
 		character:PivotTo(spawn.CFrame * CFrame.new(0, spawn.Size.Y / 2 + 3, 0))
 	end
+end
+
+local function cloneCustomer(slot: number, anchor: BasePart): Model?
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local folder = assets and assets:FindFirstChild("Customers")
+	if not folder then
+		return nil
+	end
+	local customers: { Model } = {}
+	for _, child in folder:GetChildren() do
+		if child:IsA("Model") then
+			table.insert(customers, child)
+		end
+	end
+	if #customers == 0 then
+		return nil
+	end
+	table.sort(customers, function(a, b)
+		return a.Name < b.Name
+	end)
+
+	local customer = customers[(slot - 1) % #customers + 1]:Clone()
+	local instances = customer:GetDescendants()
+	table.insert(instances, customer)
+	for _, instance in instances do
+		if instance:IsA("BasePart") then
+			instance.Anchored = true
+			instance.CanCollide = false
+			instance.CanTouch = false
+		end
+	end
+
+	customer:PivotTo(anchor.CFrame * CFrame.new(0, anchor.Size.Y / 2, 0))
+	return customer
 end
 
 function BaseService.deposit(player: Player, quiet: boolean?)
@@ -226,10 +322,20 @@ function BaseService.deposit(player: Player, quiet: boolean?)
 	local anchor = base and base.anchors[slot]
 	local model = if anchor then bobaVisuals.cloneBoba(carrying.bobaId, carrying.mutation) else nil
 	if model and anchor then
-		model:PivotTo(anchor.CFrame)
-		model.Parent = placedBobas
 		local visuals = placed[player] or {}
 		placed[player] = visuals
+		local customer = cloneCustomer(slot, anchor)
+		local cupAnchor = customer and customer:FindFirstChild("CupAnchor", true)
+		if customer then
+			customer.Parent = placedBobas
+			table.insert(visuals, customer)
+		end
+		if cupAnchor and cupAnchor:IsA("BasePart") then
+			model:PivotTo(cupAnchor.CFrame)
+		else
+			model:PivotTo(anchor.CFrame)
+		end
+		model.Parent = placedBobas
 		table.insert(visuals, model)
 	end
 	BaseService.depositState(state, slot)
@@ -253,6 +359,7 @@ function BaseService.collectCash(player: Player)
 	local amount = BaseService.collectState(state, now, lastCollect[player])
 	if amount then
 		lastCollect[player] = now
+		updatePendingCashSign(getOwnedBase(player, state.baseId), state.pendingCash)
 		playerState.syncPlayer(player)
 		playerState.sendToast(player, "Collected " .. amount .. " cash.", "success")
 	end
@@ -279,6 +386,7 @@ function BaseService.rebirth(player: Player)
 	local reborn, message = BaseService.rebirthState(state)
 	if reborn then
 		clearPlaced(player)
+		updatePendingCashSign(getOwnedBase(player, state.baseId), state.pendingCash)
 		playerState.syncPlayer(player)
 	end
 	playerState.sendToast(player, message, if reborn then "success" else "warning")
@@ -367,6 +475,7 @@ function BaseService.init(
 				local state = playerState.getState(player)
 				if state then
 					BaseService.accrueIncome(state, seconds)
+					updatePendingCashSign(getOwnedBase(player, state.baseId), state.pendingCash)
 				end
 			end
 			playerState.syncAll()

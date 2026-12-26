@@ -19,7 +19,7 @@ export type PlayerState = {
 	tutorialDone: boolean,
 }
 
-export type Snapshot = PlayerState & { rushHourRemaining: number, isRushHour: boolean }
+export type Snapshot = PlayerState & { rushHourRemaining: number, isRushHour: boolean, cashPerSecond: number }
 
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type RushHourProvider = () -> (number, boolean)
@@ -97,7 +97,9 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	if not state then
 		return nil
 	end
+	PlayerStateService.recalcStats(state)
 	local snapshot = table.clone(state) :: Snapshot
+	snapshot.cashPerSecond = state.incomePerSec
 	snapshot.carrying = if state.carrying then table.clone(state.carrying) else nil
 	snapshot.discovered = table.clone(state.discovered)
 	snapshot.pedestals = table.create(#state.pedestals)
