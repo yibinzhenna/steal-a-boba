@@ -42,14 +42,13 @@ local function getRemote(name: string): RemoteEvent
 end
 
 assert(runtime and activeBobas and activeBaristas, "Expected runtime folders")
-local carriedBobas = assert(ensureFolder(runtime, "CarriedBobas"))
 local placedBobas = assert(ensureFolder(runtime, "PlacedBobas"))
 local map = assert(Workspace:FindFirstChild("Map"))
 local assets = assert(ReplicatedStorage:FindFirstChild("Assets"))
 
 PlayerState.init(Catalog, getRemote("StateSync"), getRemote("Toast"))
 Base.init(Catalog, PlayerState, Runway, map, placedBobas)
-Runway.init(Catalog, PlayerState, map, assets, activeBobas, carriedBobas)
+Runway.init(Catalog, PlayerState, map, assets, activeBobas)
 Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas)
 
 local connections: { [Player]: { RBXScriptConnection } } = {}
@@ -142,7 +141,20 @@ getRemote("GrabBoba").OnServerEvent:Connect(function(player: Player, payload: un
 		end
 	end
 end)
-connectAction("DepositBoba", Base.deposit)
+getRemote("DepositBoba").OnServerEvent:Connect(function(player: Player, ...: unknown)
+	if not allowRequest(player, "DepositBoba") then
+		return
+	end
+	local count = select("#", ...)
+	local slotIndex = ...
+	if count == 0 then
+		Base.deposit(player)
+	elseif count == 1 and typeof(slotIndex) == "number" then
+		Base.deposit(player, slotIndex)
+	else
+		PlayerState.sendToast(player, "Choose a pedestal from 1 to 10.", "warning")
+	end
+end)
 connectAction("DropBoba", function(player)
 	Runway.dropCarriedBoba(player, "manual")
 end)
