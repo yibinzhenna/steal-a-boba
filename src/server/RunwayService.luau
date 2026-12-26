@@ -1,0 +1,622 @@
+--!strict
+
+type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
+type Boba = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog).Bobas[1])
+type Mutation = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog).Mutations[1])
+type StateService = typeof(require(script.Parent.PlayerStateService))
+type Carrying = typeof(assert(require(script.Parent.PlayerStateService).createState().carrying, "Carrying type"))
+type Rng = () -> number
+
+type GrabCheck = {
+	carrying: boolean,
+	pickupExists: boolean,
+	pickupClaimed: boolean,
+	distance: number,
+	maxDistance: number,
+	now: number?,
+	lockedUntil: number?,
+}
+
+type BonkCheck = {
+	now: number,
+	lastBonkAt: number?,
+	cooldown: number,
+	attackerZ: number,
+	targetZ: number,
+	safeZoneZ: number,
+	distance: number,
+	maxDistance: number,
+	targetCarrying: boolean,
+}
+
+type Zone = {
+	id: string,
+	pads: { BasePart },
+	floor: CFrame?,
+	size: Vector3?,
+}
+
+type Pickup = {
+	carrying: Carrying,
+	model: Model,
+	zone: Zone,
+	claimed: boolean,
+	serial: number,
+	pad: BasePart?,
+}
+
+type CarriedVisual = { character: Model, model: Model }
+
+local GRAB_DISTANCE = 12
+local BONK_DISTANCE = 8
+local BONK_COOLDOWN = 1.5
+local BONK_LOCKOUT = 1.5
+local SPAWN_INTERVAL = 6
+local NORMAL_SECONDS = 240
+local RUSH_SECONDS = 60
+local MAX_ZONE_PICKUPS = 3
+local MUTATION_WEIGHTS = { 88, 8, 3, 0.9, 0.1 }
+
+local catalog: Catalog
+local playerState: StateService
+local map: Instance
+local activeBobas: Folder
+local carriedBobas: Folder
+local assets: Instance
+local players: Players
+
+local zones: { Zone } = {}
+local pickups: { [string]: Pickup } = {}
+local carriedVisuals: { [Player]: CarriedVisual } = {}
+local lockedUntil: { [Player]: number } = {}
+local bats: { [Player]: Tool } = {}
+local lastBonkAt: { [Player]: number } = {}
+local serial = 0
+
+local RunwayService = {}
+
+local function weightedIndex(weights: { number }, rng: Rng): number
+	local total = 0
+	for _, weight in weights do
+		total += weight
+	end
+	local roll = rng() * total
+	for index, weight in weights do
+		roll -= weight
+		if roll < 0 then
+			return index
+		end
+	end
+	return #weights
+end
+
+function RunwayService.pickBoba(zoneId: string, isRushHour: boolean, rng: Rng): Boba?
+	local bobas = catalog.getBobasByZone(zoneId)
+	if #bobas == 0 then
+		return nil
+	end
+	local weights: { number } = {}
+	for index, boba in bobas do
+		weights[index] = if boba.rarity == "Common" then 80 elseif isRushHour then 50 else 20
+	end
+	return bobas[weightedIndex(weights, rng)]
+end
+
+function RunwayService.pickMutation(isRushHour: boolean, rng: Rng): Mutation
+	local weights = MUTATION_WEIGHTS
+	if isRushHour then
+		weights = table.clone(weights)
+		for index = 2, #weights do
+			weights[index] *= 3
+		end
+	end
+	return catalog.Mutations[weightedIndex(weights, rng)]
+end
+
+-- The countdown always shows seconds until the next phase change.
+function RunwayService.rushHourAt(elapsed: number): (number, boolean)
+	local phase = elapsed % (NORMAL_SECONDS + RUSH_SECONDS)
+	if phase < NORMAL_SECONDS then
+		return math.ceil(NORMAL_SECONDS - phase), false
+	end
+	return math.ceil(NORMAL_SECONDS + RUSH_SECONDS - phase), true
+end
+
+function RunwayService.canGrab(check: GrabCheck): boolean
+	return not check.carrying
+		and check.pickupExists
+		and not check.pickupClaimed
+		and check.distance <= check.maxDistance
+		and (check.now == nil or check.lockedUntil == nil or check.now >= check.lockedUntil)
+end
+
+function RunwayService.canBonk(check: BonkCheck): boolean
+	return check.targetCarrying
+		and check.distance <= check.maxDistance
+		and (check.lastBonkAt == nil or check.now - check.lastBonkAt >= check.cooldown)
+		and playerState.isOnRunway(check.attackerZ, check.safeZoneZ)
+		and playerState.isOnRunway(check.targetZ, check.safeZoneZ)
+end
+
+function RunwayService.getFloorBounds(floor: Instance?): (CFrame?, Vector3?)
+	if floor and floor:IsA("BasePart") then
+		return floor.CFrame, floor.Size
+	elseif floor and floor:IsA("Model") and floor:FindFirstChildWhichIsA("BasePart", true) then
+		return floor:GetBoundingBox()
+	end
+	return nil, nil
+end
+
+function RunwayService.cloneBoba(bobaId: string, mutation: string): Model?
+	local boba = catalog.getBoba(bobaId)
+	local bobas = assets:FindFirstChild("Bobas")
+	local template = boba and bobas and bobas:FindFirstChild(boba.assetName)
+	if not template or not template:IsA("Model") or not template.PrimaryPart then
+		return nil
+	end
+	local clone = template:Clone()
+	clone:SetAttribute("BobaId", bobaId)
+	clone:SetAttribute("Mutation", mutation)
+	for _, instance in clone:GetDescendants() do
+		if instance:IsA("BasePart") then
+			instance.Anchored = true
+			instance.CanCollide = false
+			instance.CanTouch = false
+		end
+	end
+	return clone
+end
+
+local function removePickup(pickup: Pickup)
+	pickups[pickup.carrying.pickupId] = nil
+	pickup.model:Destroy()
+end
+
+local function spawnPickup(
+	zone: Zone,
+	bobaId: string,
+	mutation: string,
+	frame: CFrame,
+	pad: BasePart?,
+	replacement: Pickup?
+): boolean
+	local model = RunwayService.cloneBoba(bobaId, mutation)
+	if not model then
+		return false
+	end
+	if replacement then
+		removePickup(replacement)
+	end
+	serial += 1
+	local id = tostring(serial)
+	model:SetAttribute("PickupId", id)
+	model:SetAttribute("ZoneId", zone.id)
+	model:PivotTo(frame)
+	pickups[id] = {
+		carrying = { bobaId = bobaId, mutation = mutation, pickupId = id },
+		model = model,
+		zone = zone,
+		claimed = false,
+		serial = serial,
+		pad = pad,
+	}
+	model.Parent = activeBobas
+	return true
+end
+
+local function zonePopulation(zone: Zone): (number, Pickup?)
+	local count = 0
+	local replacement: Pickup?
+	for _, pickup in pickups do
+		if pickup.zone ~= zone then
+			continue
+		end
+		count += 1
+		if
+			not replacement
+			or (pickup.pad and not replacement.pad)
+			or ((pickup.pad ~= nil) == (replacement.pad ~= nil) and pickup.serial < replacement.serial)
+		then
+			replacement = pickup
+		end
+	end
+	return count, replacement
+end
+
+local function fillZones(isRushHour: boolean)
+	for _, zone in zones do
+		local count = zonePopulation(zone)
+		local cap = math.min(#zone.pads, MAX_ZONE_PICKUPS)
+		for _, pad in zone.pads do
+			if count >= cap then
+				break
+			end
+			local occupied = false
+			for _, pickup in pickups do
+				if pickup.pad == pad then
+					occupied = true
+					break
+				end
+			end
+			if not occupied then
+				local boba = RunwayService.pickBoba(zone.id, isRushHour, math.random)
+				local mutation = RunwayService.pickMutation(isRushHour, math.random)
+				if
+					boba and spawnPickup(zone, boba.id, mutation.id, pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0), pad)
+				then
+					count += 1
+				end
+			end
+		end
+	end
+end
+
+local function attachBoba(model: Model, mount: BasePart)
+	local primary = assert(model.PrimaryPart, "Carried Boba requires a PrimaryPart")
+	local offset = model:GetAttribute("CarryOffset")
+	model:PivotTo(mount.CFrame * CFrame.new(if typeof(offset) == "Vector3" then offset else Vector3.new(0, 2.8, 0)))
+	for _, instance in model:GetDescendants() do
+		if instance:IsA("BasePart") then
+			instance.Massless = true
+			instance.CanQuery = false
+			instance.Anchored = false
+			if instance ~= primary then
+				local weld = Instance.new("WeldConstraint")
+				weld.Part0 = primary
+				weld.Part1 = instance
+				weld.Parent = primary
+			end
+		end
+	end
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = mount
+	weld.Part1 = primary
+	weld.Parent = primary
+	model.Parent = carriedBobas
+end
+
+function RunwayService.clearCarriedVisual(player: Player)
+	local visual = carriedVisuals[player]
+	if visual then
+		visual.model:Destroy()
+		carriedVisuals[player] = nil
+	end
+end
+
+local function findPickup(payload: string | Instance): Pickup?
+	if typeof(payload) == "string" then
+		return pickups[payload]
+	end
+	local model = payload
+	while model.Parent and model.Parent ~= activeBobas do
+		model = model.Parent
+	end
+	if model.Parent == activeBobas then
+		local id = model:GetAttribute("PickupId")
+		local pickup = if typeof(id) == "string" then pickups[id] else nil
+		if pickup and pickup.model == model then
+			return pickup
+		end
+	end
+	return nil
+end
+
+function RunwayService.grab(player: Player, payload: string | Instance)
+	local state = playerState.getState(player)
+	local character = player.Character
+	local root = playerState.getLivingRoot(player)
+	if not state or not character or not root then
+		return
+	end
+	local pickup = findPickup(payload)
+	if
+		not pickup
+		or not RunwayService.canGrab({
+			carrying = state.carrying ~= nil,
+			pickupExists = pickup.model.Parent == activeBobas,
+			pickupClaimed = pickup.claimed,
+			distance = (root.Position - pickup.model:GetPivot().Position).Magnitude,
+			maxDistance = GRAB_DISTANCE,
+			now = os.clock(),
+			lockedUntil = lockedUntil[player],
+		})
+	then
+		return
+	end
+
+	pickup.claimed = true
+	local carrying = pickup.carrying
+	local model = RunwayService.cloneBoba(carrying.bobaId, carrying.mutation)
+	if not model then
+		pickup.claimed = false
+		return
+	end
+	removePickup(pickup)
+	local head = character:FindFirstChild("Head")
+	attachBoba(model, if head and head:IsA("BasePart") then head else root)
+	carriedVisuals[player] = { character = character, model = model }
+	state.carrying = carrying
+	playerState.recalcStats(state)
+	playerState.applyWalkSpeed(player)
+	playerState.syncPlayer(player)
+	playerState.sendToast(player, "Bring your Boba back to your Collect Zone.", "success")
+end
+
+local function dropSpot(position: Vector3): (Zone?, CFrame?)
+	local safeZoneZ = playerState.getSafeZoneZ(map)
+	local bestZone: Zone?
+	local bestPoint: Vector3?
+	local bestDistance = math.huge
+	for _, zone in zones do
+		local floor, size = zone.floor, zone.size
+		local point: Vector3?
+		if floor and size then
+			local offset = floor:PointToObjectSpace(position)
+			point = floor:PointToWorldSpace(
+				Vector3.new(
+					math.clamp(offset.X, -size.X / 2, size.X / 2),
+					size.Y / 2,
+					math.clamp(offset.Z, -size.Z / 2, size.Z / 2)
+				)
+			)
+		elseif zone.pads[1] then
+			local pad = zone.pads[1]
+			point = (pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0)).Position
+		end
+		if point then
+			point = Vector3.new(point.X, point.Y, math.max(point.Z, safeZoneZ + 1))
+			local distance = (Vector3.new(position.X, point.Y, position.Z) - point).Magnitude
+			if distance < bestDistance then
+				bestDistance = distance
+				bestZone = zone
+				bestPoint = point
+			end
+		end
+	end
+	return bestZone, if bestPoint then CFrame.new(bestPoint) else nil
+end
+
+local DROP_MESSAGES = {
+	manual = "You dropped your Boba.",
+	bonk = "A straw bat knocked your Boba loose!",
+	barista = "An Angry Barista knocked your Boba loose!",
+	death = "You dropped your Boba when you fell.",
+}
+
+function RunwayService.dropCarriedBoba(
+	player: Player,
+	reason: string,
+	dropCFrame: CFrame?,
+	victimLockout: number?
+): boolean
+	local state = playerState.getState(player)
+	local carrying = state and state.carrying
+	if not state or not carrying then
+		return false
+	end
+	local character = player.Character
+	local root = character and playerState.getCharacterRoot(character)
+	local visual = carriedVisuals[player]
+	local position = if dropCFrame
+		then dropCFrame.Position
+		elseif root then root.Position
+		elseif visual then visual.model:GetPivot().Position
+		else Vector3.new(0, 0, playerState.getSafeZoneZ(map))
+	local zone, frame = dropSpot(position)
+	if zone and frame then
+		local count, oldest = zonePopulation(zone)
+		local cap = math.clamp(#zone.pads, 1, MAX_ZONE_PICKUPS)
+		-- When full, free space for the drop by recycling a pad pickup first.
+		spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, if count >= cap then oldest else nil)
+	end
+
+	RunwayService.clearCarriedVisual(player)
+	state.carrying = nil
+	if victimLockout then
+		lockedUntil[player] = os.clock() + victimLockout
+	end
+	playerState.recalcStats(state)
+	if reason ~= "leave" then
+		playerState.applyWalkSpeed(player)
+		playerState.syncPlayer(player)
+		local message = DROP_MESSAGES[reason]
+		if message then
+			playerState.sendToast(player, message, if reason == "manual" then nil else "warning")
+		end
+	end
+	return true
+end
+
+local function swingBat(player: Player, tool: Tool)
+	local root = playerState.getLivingRoot(player)
+	if not root or tool.Parent ~= player.Character or bats[player] ~= tool then
+		return
+	end
+	local now = os.clock()
+	local previousBonk = lastBonkAt[player]
+	local safeZoneZ = playerState.getSafeZoneZ(map)
+	if
+		(previousBonk and now - previousBonk < BONK_COOLDOWN) or not playerState.isOnRunway(root.Position.Z, safeZoneZ)
+	then
+		return
+	end
+	lastBonkAt[player] = now
+
+	local target: Player?
+	local targetRoot: BasePart?
+	local distance = math.huge
+	for _, other in players:GetPlayers() do
+		if other == player then
+			continue
+		end
+		local otherRoot = playerState.getLivingRoot(other)
+		if not otherRoot then
+			continue
+		end
+		local state = playerState.getState(other)
+		local separation = (otherRoot.Position - root.Position).Magnitude
+		if
+			separation < distance
+			and RunwayService.canBonk({
+				now = now,
+				lastBonkAt = previousBonk,
+				cooldown = BONK_COOLDOWN,
+				attackerZ = root.Position.Z,
+				targetZ = otherRoot.Position.Z,
+				safeZoneZ = safeZoneZ,
+				distance = separation,
+				maxDistance = BONK_DISTANCE,
+				targetCarrying = state ~= nil and state.carrying ~= nil,
+			})
+		then
+			target, targetRoot, distance = other, otherRoot, separation
+		end
+	end
+	if target and targetRoot and RunwayService.dropCarriedBoba(target, "bonk", targetRoot.CFrame, BONK_LOCKOUT) then
+		playerState.sendToast(player, "You knocked a Boba loose!", "success")
+		playerState.syncPlayer(player)
+	end
+end
+
+local function clearBat(player: Player)
+	local bat = bats[player]
+	if bat then
+		bats[player] = nil
+		bat:Destroy()
+	end
+end
+
+local function giveBat(player: Player, character: Model)
+	local tools = assets:FindFirstChild("Tools")
+	local template = tools and tools:FindFirstChild("BobaStrawBat")
+	local backpack = player:FindFirstChildOfClass("Backpack") or player:WaitForChild("Backpack", 5)
+	if
+		not template
+		or not template:IsA("Tool")
+		or not backpack
+		or player.Character ~= character
+		or not playerState.getState(player)
+	then
+		return
+	end
+	clearBat(player)
+	if backpack:FindFirstChild("BobaStrawBat") or character:FindFirstChild("BobaStrawBat") then
+		return
+	end
+	local tool = template:Clone()
+	for _, instance in tool:GetDescendants() do
+		if instance:IsA("BasePart") then
+			instance.Anchored = false
+			instance.CanCollide = false
+			instance.Massless = true
+		end
+	end
+	tool.CanBeDropped = false
+	tool.Activated:Connect(function()
+		swingBat(player, tool)
+	end)
+	bats[player] = tool
+	tool.Parent = backpack
+end
+
+local function dropFromCharacter(player: Player, character: Model)
+	local visual = carriedVisuals[player]
+	if visual and visual.character == character then
+		local root = playerState.getCharacterRoot(character)
+		RunwayService.dropCarriedBoba(player, "death", if root then root.CFrame else nil)
+	end
+end
+
+function RunwayService.onCharacterAdded(player: Player, character: Model)
+	local humanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 5)
+	if player.Character ~= character or not playerState.getState(player) then
+		return
+	end
+	if humanoid and humanoid:IsA("Humanoid") then
+		humanoid.Died:Connect(function()
+			dropFromCharacter(player, character)
+		end)
+	end
+	giveBat(player, character)
+end
+
+function RunwayService.onCharacterRemoving(player: Player, character: Model)
+	dropFromCharacter(player, character)
+	if player.Character == character then
+		clearBat(player)
+	end
+end
+
+function RunwayService.removePlayer(player: Player)
+	RunwayService.dropCarriedBoba(player, "leave")
+	clearBat(player)
+	lockedUntil[player] = nil
+	lastBonkAt[player] = nil
+end
+
+function RunwayService.init(
+	bobaCatalog: Catalog,
+	stateService: StateService,
+	worldMap: Instance,
+	assetRoot: Instance,
+	pickupFolder: Folder,
+	carryFolder: Folder
+)
+	catalog = bobaCatalog
+	playerState = stateService
+	map = worldMap
+	assets = assetRoot
+	activeBobas = pickupFolder
+	carriedBobas = carryFolder
+	players = game:GetService("Players")
+
+	local runway = map:FindFirstChild("Runway")
+	for _, entry in catalog.Zones do
+		local zone = runway and runway:FindFirstChild(entry.id)
+		if not zone then
+			continue
+		end
+		local pads: { BasePart } = {}
+		local spawnPads = zone:FindFirstChild("SpawnPads")
+		if spawnPads then
+			for _, child in spawnPads:GetChildren() do
+				if child:IsA("BasePart") then
+					table.insert(pads, child)
+				end
+			end
+		end
+		local floor, size = RunwayService.getFloorBounds(zone:FindFirstChild("Floor"))
+		table.insert(zones, { id = entry.id, pads = pads, floor = floor, size = size })
+	end
+
+	local cycleStartedAt = os.clock()
+	playerState.setRushHourProvider(function()
+		return RunwayService.rushHourAt(os.clock() - cycleStartedAt)
+	end)
+	fillZones(false)
+	task.spawn(function()
+		local lastSpawn = cycleStartedAt
+		local wasRushHour = false
+		while true do
+			task.wait(1)
+			local now = os.clock()
+			local _, isRushHour = RunwayService.rushHourAt(now - cycleStartedAt)
+			if isRushHour ~= wasRushHour then
+				wasRushHour = isRushHour
+				for _, player in players:GetPlayers() do
+					playerState.sendToast(
+						player,
+						if isRushHour then "Rush Hour has started!" else "Rush Hour has ended."
+					)
+				end
+				playerState.syncAll()
+			end
+			if now - lastSpawn >= SPAWN_INTERVAL then
+				lastSpawn = now
+				fillZones(isRushHour)
+			end
+		end
+	end)
+end
+
+return RunwayService

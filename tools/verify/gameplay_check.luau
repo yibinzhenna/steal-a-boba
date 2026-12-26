@@ -1,0 +1,620 @@
+--!strict
+
+-- Lune resolves its built-in packages at runtime.
+local loadLunePackage: (string) -> any = require :: any
+local fs = loadLunePackage("@lune/fs")
+local luau = loadLunePackage("@lune/luau")
+local roblox = loadLunePackage("@lune/roblox")
+
+local services = { "PlayerStateService", "BaseService", "RunwayService", "BaristaAIService" }
+local scanned = { "src/server/Bootstrap.server.luau", "tools/verify/gameplay_check.luau" }
+assert(fs.isFile("src/server/AssetFallback.luau"), "Missing AssetFallback module")
+for _, name in services do
+	table.insert(scanned, "src/server/" .. name .. ".luau")
+end
+
+for _, path in scanned do
+	local source = fs.readFile(path)
+	assert(string.sub(source, 1, 9) == "--!strict", path .. " must use strict mode")
+	for _, banned in
+		{
+			"Market" .. "placeService",
+			"PromptProduct" .. "Purchase",
+			"PromptGame" .. "PassPurchase",
+			"rbxasset" .. "id://",
+		}
+	do
+		assert(not string.find(string.lower(source), string.lower(banned), 1, true), path .. " contains " .. banned)
+	end
+end
+
+local function compileSources(dir: string): number
+	local count = 0
+	for _, name in fs.readDir(dir) do
+		local path = dir .. "/" .. name
+		if fs.isDir(path) then
+			count += compileSources(path)
+		elseif string.match(name, "%.luau$") then
+			luau.compile(fs.readFile(path))
+			count += 1
+		end
+	end
+	return count
+end
+
+local compiled = compileSources("src")
+local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), {
+	environment = { Color3 = roblox.Color3 },
+})()
+
+-- Lune supplies the Instance hierarchy and Roblox value types. Mock engine signals,
+-- scheduling, and pivots to run the real service entry points without physics.
+local function signal()
+	local listeners: { (...any) -> () } = {}
+	return {
+		Connect = function(_self: any, listener: (...any) -> ())
+			table.insert(listeners, listener)
+		end,
+		Fire = function(_self: any, ...: any)
+			for _, listener in listeners do
+				listener(...)
+			end
+		end,
+	}
+end
+
+local signalByInstance: { [any]: any } = {}
+local function instanceSignal(instance: any)
+	local event = signalByInstance[instance]
+	if not event then
+		event = signal()
+		signalByInstance[instance] = event
+	end
+	return event
+end
+
+roblox.implementProperty("BasePart", "Touched", instanceSignal)
+roblox.implementProperty("Tool", "Activated", instanceSignal)
+roblox.implementProperty("Humanoid", "Died", instanceSignal)
+roblox.implementMethod("Model", "GetPivot", function(model: Model)
+	return if model.PrimaryPart then model.PrimaryPart.CFrame * model.PrimaryPart.PivotOffset else model.WorldPivot
+end)
+roblox.implementMethod("Model", "PivotTo", function(model: Model, frame: CFrame)
+	local offset = frame * model:GetPivot():Inverse()
+	for _, part in model:GetDescendants() do
+		if part:IsA("BasePart") then
+			part.CFrame = offset * part.CFrame
+			part.Position = part.CFrame.Position
+		end
+	end
+	if not model.PrimaryPart then
+		model.WorldPivot = frame
+	end
+end)
+
+local clock = 100
+local background: { thread } = {}
+local players: { any } = {}
+local heartbeat = signal()
+local playerService = {
+	GetPlayers = function()
+		return players
+	end,
+	GetPlayerFromCharacter = function(_self: any, character: any)
+		for _, player in players do
+			if player.Character == character then
+				return player
+			end
+		end
+		return nil
+	end,
+}
+local engine = { Players = playerService, RunService = { Heartbeat = heartbeat } }
+local env = {
+	game = {
+		GetService = function(_self: any, name: string)
+			return engine[name]
+		end,
+	},
+	task = {
+		spawn = function(callback: () -> ())
+			local thread = coroutine.create(callback)
+			table.insert(background, thread)
+			local ok, failure = coroutine.resume(thread)
+			assert(ok, failure)
+		end,
+		wait = coroutine.yield,
+	},
+	os = {
+		clock = function()
+			return clock
+		end,
+	},
+	Instance = roblox.Instance,
+	CFrame = roblox.CFrame,
+	Vector3 = roblox.Vector3,
+}
+
+local function tick(seconds: number)
+	clock += seconds
+	for _, thread in background do
+		local ok, failure = coroutine.resume(thread)
+		assert(ok, failure)
+	end
+end
+
+local function loadService(name: string): any
+	return luau.load(fs.readFile("src/server/" .. name .. ".luau"), { environment = env })()
+end
+
+local State = loadService("PlayerStateService")
+local Base = loadService("BaseService")
+local Runway = loadService("RunwayService")
+local Barista = loadService("BaristaAIService")
+
+local function make(class: string, name: string, parent: any?): any
+	local instance = roblox.Instance.new(class)
+	instance.Name = name
+	instance.Parent = parent
+	return instance
+end
+
+local Vector3 = roblox.Vector3
+local CFrame = roblox.CFrame
+local function part(name: string, parent: any, x: number, y: number, z: number): any
+	local instance = make("Part", name, parent)
+	instance.CFrame = CFrame.new(x, y, z)
+	instance.Position = instance.CFrame.Position
+	instance.Size = Vector3.new(2, 1, 2)
+	instance.Anchored = true
+	return instance
+end
+
+local map = make("Folder", "Map")
+local runtime = make("Folder", "Runtime")
+local activeBobas = make("Folder", "ActiveBobas", runtime)
+local activeBaristas = make("Folder", "ActiveBaristas", runtime)
+local carriedBobas = make("Folder", "CarriedBobas", runtime)
+local placedBobas = make("Folder", "PlacedBobas", runtime)
+local boundary = 10
+local safeZone = make("Folder", "SafeZone", map)
+local line = part("SafeZoneLine", safeZone, 0, 0, boundary - 1)
+line:SetAttribute("SafeZoneZ", boundary)
+local bases = make("Folder", "Bases", map)
+for index = 1, 8 do
+	local base = make("Model", "Base_" .. index, bases)
+	part("SpawnPoint", base, index * 26, 0, -40)
+	part("CollectZone", base, index * 26, 0, -36)
+	local pedestals = make("Folder", "Pedestals", base)
+	for slot = 1, 10 do
+		local pedestal = make("Folder", "Pedestal_" .. slot, pedestals)
+		part("SlotAnchor", pedestal, index * 26 + slot, 1, -42)
+	end
+end
+
+local assets = make("Folder", "Assets")
+local bobas = make("Folder", "Bobas", assets)
+for _, boba in catalog.Bobas do
+	local model = make("Model", boba.assetName, bobas)
+	model.PrimaryPart = part("Cup", model, 0, 0, 0)
+	part("Straw", model, 0, 1, 0)
+	model:SetAttribute("CarryOffset", Vector3.new(0, 3, 0))
+end
+local tools = make("Folder", "Tools", assets)
+local bat = make("Tool", "BobaStrawBat", tools)
+part("Handle", bat, 0, 0, 0)
+
+local runwayMap = make("Folder", "Runway", map)
+local baristaAssets = make("Folder", "Baristas", assets)
+for _, zone in catalog.Zones do
+	local area = make("Folder", zone.id, runwayMap)
+	local centerZ = boundary + (zone.index - 0.5) * 48
+	local floor = part("Floor", area, 0, -0.5, centerZ)
+	floor.Size = Vector3.new(42, 1, 48)
+	local pads = make("Folder", "SpawnPads", area)
+	part("Pad_1", pads, 0, 0, centerZ)
+	part("Pad_2", pads, 10, 0, centerZ)
+	local waypoints = make("Folder", "PatrolWaypoints", area)
+	part("WP_2", waypoints, -10, 0, centerZ)
+	part("WP_1", waypoints, 0, 0, centerZ)
+
+	local template = make("Model", zone.id, baristaAssets)
+	template.PrimaryPart = part("HumanoidRootPart", template, 0, 0, 0)
+	template:SetAttribute("Fallback", true)
+	make("Humanoid", "Humanoid", template)
+end
+
+local updates: { [any]: any } = {}
+local toasts: { [any]: string } = {}
+State.init(catalog, {
+	FireClient = function(_self: any, player: any, snapshot: any)
+		updates[player] = snapshot
+	end,
+}, {
+	FireClient = function(_self: any, player: any, message: string)
+		toasts[player] = message
+	end,
+})
+Base.init(catalog, State, Runway, map, placedBobas)
+Runway.init(catalog, State, map, assets, activeBobas, carriedBobas)
+Barista.init(catalog, State, Runway, map, assets, activeBaristas)
+
+local passed, rejected = 0, 0
+local function expect(result: any, label: string)
+	assert(result, label)
+	passed += 1
+end
+local function reject(result: any, label: string)
+	assert(not result, "Expected rejection: " .. label)
+	rejected += 1
+end
+
+local function makePlayer(index: number): any
+	local player = make("Player", "Player_" .. index)
+	local character = make("Model", player.Name)
+	character.PrimaryPart = part("HumanoidRootPart", character, index * 26, 3, -40)
+	part("Head", character, index * 26, 5, -40)
+	make("Humanoid", "Humanoid", character).Health = 100
+	make("Backpack", "Backpack", player)
+	player.Character = character
+	table.insert(players, player)
+	return player
+end
+
+for index = 1, 9 do
+	local player = makePlayer(index)
+	local state = State.addPlayer(player)
+	Base.assignPlayer(player, state)
+	if index <= 8 then
+		expect(state.baseId == "Base_" .. index, "Lowest free base assigned in order")
+	else
+		reject(state.baseId, "ninth player has no base")
+		expect(toasts[player] == "All cafe bases are occupied.", "Unassigned player received toast")
+	end
+end
+local released = players[2]
+Runway.removePlayer(released)
+Base.removePlayer(released, State.getState(released))
+State.removePlayer(released)
+table.remove(players, 2)
+reject(State.getState(released), "player state removed")
+Base.assignPlayer(players[8], State.getState(players[8]))
+expect(State.getState(players[8]).baseId == "Base_2", "A released base is reusable")
+
+local player, attacker = players[1], players[2]
+local live = State.getState(player)
+local boba = catalog.Bobas[1]
+local sample = { bobaId = boba.id, mutation = "Gold", pickupId = "sample" }
+local zoneId = boba.zoneId
+expect(State.getSafeZoneZ(map) == boundary, "SafeZoneZ attribute wins over position")
+line:SetAttribute("SafeZoneZ", nil)
+expect(State.getSafeZoneZ(map) == boundary - 1, "Missing boundary attribute falls back to position")
+expect(State.getSafeZoneZ(runtime) == 0, "Missing safe zone line falls back to zero")
+line:SetAttribute("SafeZoneZ", boundary)
+expect(State.isOnRunway(boundary + 0.01, boundary), "Positive Z is runway")
+reject(State.isOnRunway(boundary, boundary), "boundary is safe")
+reject(State.isOnRunway(boundary - 0.01, boundary), "negative side is safe")
+
+local grab = { carrying = false, pickupExists = true, pickupClaimed = false, distance = 12, maxDistance = 12, now = 4 }
+expect(Runway.canGrab(grab), "An unclaimed pickup at the range limit is grabbable")
+local invalidGrabs: { { [string]: any } } = {
+	{ distance = 12.01 },
+	{ carrying = true },
+	{ pickupExists = false },
+	{ pickupClaimed = true },
+	{ lockedUntil = 4.1 },
+}
+for _, case in invalidGrabs do
+	local changed: { [string]: any } = table.clone(grab)
+	for key, value in case do
+		changed[key] = value
+	end
+	local field = next(case)
+	reject(Runway.canGrab(changed), "invalid grab " .. tostring(field))
+end
+
+local state = State.createState()
+state.baseId = "Base_1"
+reject(Base.canDeposit(state, boundary - 1, boundary, 3), "deposit without a Boba")
+state.carrying = sample
+reject(Base.canDeposit(state, boundary + 1, boundary, 3), "deposit on runway")
+reject(Base.canDeposit(state, boundary - 1, boundary, 20.01), "deposit far from own Collect Zone")
+state.baseId = nil
+reject(Base.canDeposit(state, boundary - 1, boundary, 3), "deposit with no base")
+state.baseId = "Base_1"
+
+reject(Base.rebirthState(state), "rebirth without required cash")
+state.cash = catalog.getRebirthTier(1).requiredCash
+state.pendingCash = 16
+state.speedLevel = 2
+expect(Base.rebirthState(state), "Cash alone qualifies for rebirth")
+expect(
+	state.cash == 0
+		and state.pendingCash == 0
+		and state.rebirthLevel == 1
+		and state.rebirthMulti == 1.5
+		and state.speedLevel == 2,
+	"Rebirth resets cash and pending cash, retains speed, and grants a permanent multiplier"
+)
+local slot = Base.canDeposit(state, boundary, boundary, 20)
+expect(slot == 1, "Deposit accepted at the range limit on the safe side")
+Base.depositState(state, slot)
+expect(
+	state.tutorialDone and state.discovered[boba.id .. ":Gold"] and not state.carrying,
+	"Deposit completes tutorial and discovery"
+)
+expect(
+	state.incomePerSec == boba.baseIncome * 1.5 * 1.5 and state.pedestals[1].incomePerSec == state.incomePerSec,
+	"Income applies both multipliers once"
+)
+for index = 2, 10 do
+	state.carrying = sample
+	expect(Base.canDeposit(state, boundary, boundary, 4) == index, "Deposit chooses first free pedestal")
+	Base.depositState(state, index)
+end
+state.carrying = sample
+reject(Base.canDeposit(state, boundary, boundary, 4), "ten pedestals full")
+
+state.pendingCash = 0.75
+local earned = state.incomePerSec
+Base.accrueIncome(state, 1)
+expect(state.cash == 0 and state.pendingCash == 0.75 + earned, "Income accrues only to pending cash")
+local amount = Base.collectState(state, 30)
+expect(
+	amount == math.floor(0.75 + earned) and state.cash == amount and state.pendingCash < 1,
+	"Collect rounds down and banks the remainder"
+)
+Base.accrueIncome(state, 1)
+reject(Base.collectState(state, 30.1, 30), "cash collection cooldown")
+expect(Base.collectState(state, 30.25, 30), "cash collection after cooldown")
+
+state.cash = catalog.getSpeedLevel(3).cost - 1
+reject(Base.upgradeState(state), "speed upgrade with insufficient cash")
+state.cash += 1
+expect(Base.upgradeState(state) and state.cash == 0 and state.speedLevel == 3, "Upgrade spends server cash")
+expect(state.walkSpeed == catalog.getSpeedLevel(3).walkSpeed * 0.75, "Carry slows upgraded speed")
+state.carrying = nil
+State.recalcStats(state)
+expect(state.walkSpeed == catalog.getSpeedLevel(3).walkSpeed, "Releasing the cup restores upgraded speed")
+state.speedLevel = #catalog.SpeedLevels
+reject(Base.upgradeState(state), "max speed level")
+state.cash = catalog.getRebirthTier(2).requiredCash
+expect(Base.rebirthState(state), "Rebirth succeeds with occupied pedestals")
+expect(
+	#state.pedestals == 0 and state.incomePerSec == 0 and state.rebirthMulti == 2,
+	"Rebirth clears income and pedestals"
+)
+state.rebirthLevel = #catalog.RebirthTiers - 1
+reject(Base.rebirthState(state), "max rebirth tier")
+
+local function movePlayer(who: any, position: any)
+	who.Character:PivotTo(CFrame.new(position))
+end
+
+local function pickupInZone(id: string?): any
+	for _, pickup in activeBobas:GetChildren() do
+		if pickup:GetAttribute("ZoneId") == zoneId and (not id or pickup:GetAttribute("PickupId") == id) then
+			return pickup
+		end
+	end
+	error("Expected pickup in " .. zoneId)
+end
+
+expect(
+	#activeBobas:GetChildren() == 10 and #activeBaristas:GetChildren() == 5,
+	"All five zones spawn Bobas and a Barista"
+)
+expect(activeBaristas[zoneId]:GetPivot().Position.Z == boundary + 24, "Patrol starts at numerically first waypoint")
+local pickup = pickupInZone()
+local pickupId = pickup:GetAttribute("PickupId")
+movePlayer(player, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
+Runway.grab(player, pickup.PrimaryPart)
+expect(
+	live.carrying and live.carrying.pickupId == pickupId and #carriedBobas:GetChildren() == 1,
+	"Grab consumes pickup and mounts one clone"
+)
+expect(#activeBobas:GetChildren() == 9 and pickup.Parent == nil, "The claimed pickup was removed")
+movePlayer(attacker, player.Character:GetPivot().Position)
+Runway.grab(attacker, pickupId)
+reject(State.getState(attacker).carrying, "another player cannot claim the removed pickup")
+Base.deposit(player)
+expect(live.carrying and #placedBobas:GetChildren() == 0, "Remote deposit from runway leaves carry intact")
+
+local collect = bases.Base_1.CollectZone
+movePlayer(player, collect.Position + Vector3.new(0, 2, 0))
+bases.Base_2.CollectZone.Touched:Fire(player.Character.PrimaryPart)
+expect(live.carrying, "Touching another player's Collect Zone cannot deposit")
+collect.Touched:Fire(player.Character.PrimaryPart)
+expect(
+	not live.carrying and #carriedBobas:GetChildren() == 0 and #placedBobas:GetChildren() == 1,
+	"Own Collect Zone deposits and swaps visuals"
+)
+expect(updates[player].tutorialDone and #updates[player].pedestals == 1, "Deposit synchronizes the snapshot")
+updates[player].pedestals[1].incomePerSec = -1
+table.clear(updates[player].discovered)
+expect(live.pedestals[1].incomePerSec > 0 and next(live.discovered), "Snapshot mutations cannot change server data")
+
+tick(6)
+expect(
+	live.pendingCash == 6 * live.incomePerSec and #activeBobas:GetChildren() == 10,
+	"Income tick accrues and runway refills"
+)
+Base.collectCash(player)
+expect(live.cash > 0 and live.pendingCash < 1, "Collect remote handler banks cash")
+live.cash = catalog.getRebirthTier(1).requiredCash
+Base.rebirth(player)
+expect(#placedBobas:GetChildren() == 0 and live.rebirthMulti == 1.5, "Rebirth removes actual placed visuals")
+
+local countdown, inRush = Runway.rushHourAt(239.2)
+expect(countdown == 1 and not inRush, "Countdown rounds up during normal phase")
+tick(234)
+expect(
+	updates[player].isRushHour and updates[player].rushHourRemaining == 60,
+	"Rush Hour starts and syncs at 240 seconds"
+)
+expect(toasts[player] == "Rush Hour has started!", "Rush Hour start toast")
+tick(60)
+expect(
+	not updates[player].isRushHour and updates[player].rushHourRemaining == 240,
+	"Rush Hour ends and resets countdown"
+)
+expect(toasts[player] == "Rush Hour has ended.", "Rush Hour end toast")
+
+local function countRareAndMutated(rush: boolean): (number, number)
+	local seed = 197
+	local function random(): number
+		seed = seed * 16807 % 2147483647
+		return seed / 2147483647
+	end
+	local rare, mutated = 0, 0
+	for _ = 1, 2000 do
+		if Runway.pickBoba(zoneId, rush, random).rarity == "Rare" then
+			rare += 1
+		end
+		if Runway.pickMutation(rush, random).id ~= "Normal" then
+			mutated += 1
+		end
+	end
+	return rare, mutated
+end
+
+local normalRare, normalMutated = countRareAndMutated(false)
+local rushRare, rushMutated = countRareAndMutated(true)
+expect(rushRare > normalRare and rushMutated > normalMutated, "Rush Hour boosts rare Bobas and mutations")
+
+local bonk = {
+	now = 10,
+	lastBonkAt = 8.5,
+	cooldown = 1.5,
+	attackerZ = boundary + 2,
+	targetZ = boundary + 1,
+	safeZoneZ = boundary,
+	distance = 8,
+	maxDistance = 8,
+	targetCarrying = true,
+}
+expect(Runway.canBonk(bonk), "Bat accepts nearby carrier on runway after cooldown")
+local invalidBonks: { { [string]: number } } =
+	{ { attackerZ = boundary }, { targetZ = boundary }, { distance = 8.01 }, { lastBonkAt = 8.6 } }
+for _, case in invalidBonks do
+	local changed: { [string]: any } = table.clone(bonk)
+	for key, value in case do
+		changed[key] = value
+	end
+	local field = next(case)
+	reject(Runway.canBonk(changed), "invalid bat hit " .. tostring(field))
+end
+local emptyTarget: { [string]: any } = table.clone(bonk)
+emptyTarget.targetCarrying = false
+reject(Runway.canBonk(emptyTarget), "bat target has no Boba")
+
+local function grabFromRunway(who: any)
+	local available = pickupInZone()
+	movePlayer(who, available:GetPivot().Position + Vector3.new(0, 2, 0))
+	Runway.grab(who, available:GetAttribute("PickupId"))
+	expect(State.getState(who).carrying, "Player grabs runway pickup by ID")
+end
+
+Runway.onCharacterAdded(attacker, attacker.Character)
+Runway.onCharacterAdded(player, player.Character)
+local equipped = attacker.Backpack.BobaStrawBat
+expect(equipped and not equipped.Handle.Anchored, "Fallback bat has an unanchored handle")
+local rival = players[3]
+grabFromRunway(player)
+local victimPosition = player.Character:GetPivot().Position
+movePlayer(attacker, victimPosition + Vector3.new(5, 0, 0))
+movePlayer(rival, victimPosition + Vector3.new(3, 0, 0))
+equipped.Activated:Fire()
+expect(live.carrying, "A bat in the Backpack cannot hit")
+equipped.Parent = attacker.Character
+local countBefore = #activeBobas:GetChildren()
+equipped.Activated:Fire()
+expect(
+	not live.carrying and #carriedBobas:GetChildren() == 0 and #activeBobas:GetChildren() == countBefore + 1,
+	"Equipped bat knocks a carrier 5 studs away past a non-carrier 2 studs away"
+)
+expect(
+	toasts[player] == "A straw bat knocked your Boba loose!" and toasts[attacker] == "You knocked a Boba loose!",
+	"Both players receive bat feedback"
+)
+Runway.grab(player, pickupInZone())
+reject(live.carrying, "bonked player is locked out of re-grabbing")
+
+local position = Vector3.new(0, 0, boundary + 3)
+local zone = { id = zoneId, position = position, minZ = boundary, maxZ = boundary + 48 }
+local carrier =
+	{ player = player, position = position + Vector3.new(0, 3, 0), carrying = true, originZoneId = catalog.Zones[2].id }
+expect(
+	Barista.decideTarget(zone, { carrier }, boundary) == carrier,
+	"Barista follows geometry over carried Boba origin"
+)
+carrier.carrying = false
+reject(Barista.decideTarget(zone, { carrier }, boundary), "Barista ignores a player without a Boba")
+carrier.carrying = true
+carrier.position = Vector3.new(0, 3, boundary + 49)
+reject(Barista.decideTarget(zone, { carrier }, boundary), "Barista disengages outside its zone")
+carrier.position = Vector3.new(0, 3, boundary)
+reject(Barista.decideTarget(zone, { carrier }, boundary), "Barista disengages at the Safe Zone line")
+reject(Barista.canContactBonk(5.01, 10), "Barista out of contact range")
+reject(Barista.canContactBonk(5, 10, 9), "Barista cooldown")
+
+tick(2)
+grabFromRunway(player)
+local swingPosition = Vector3.new(0, 2, boundary + 3)
+movePlayer(attacker, swingPosition)
+movePlayer(rival, swingPosition + Vector3.new(2, 0, 0))
+movePlayer(player, swingPosition - Vector3.new(0, 0, 5))
+countBefore = #activeBobas:GetChildren()
+equipped.Activated:Fire()
+expect(
+	live.carrying and #carriedBobas:GetChildren() == 1 and #activeBobas:GetChildren() == countBefore,
+	"Safe Zone protects the carrier 5 studs away with a non-carrier 2 studs from the attacker"
+)
+
+local barista = activeBaristas[zoneId]
+local baristaPosition = barista:GetPivot().Position
+movePlayer(player, Vector3.new(baristaPosition.X, 2, boundary))
+heartbeat:Fire(0.2)
+expect(live.carrying, "Crossing the Safe Zone line prevents a Barista hit")
+movePlayer(player, barista:GetPivot().Position + Vector3.new(0, 2, 0))
+heartbeat:Fire(0.2)
+expect(
+	not live.carrying and toasts[player] == "An Angry Barista knocked your Boba loose!",
+	"Barista contact drops the carried Boba"
+)
+
+tick(2)
+grabFromRunway(player)
+local oldCharacter = player.Character
+local carriedModel = carriedBobas:GetChildren()[1] :: Model
+local weld = assert(carriedModel:FindFirstChildWhichIsA("WeldConstraint", true))
+local previousPickups = activeBobas:GetChildren()
+movePlayer(player, Vector3.new(0, 2, boundary - 2))
+oldCharacter.Humanoid.Health = 0
+oldCharacter.Humanoid.Died:Fire()
+expect(not live.carrying and #carriedBobas:GetChildren() == 0, "Death cleans the carried model and drops the Boba")
+expect(weld.Parent == nil, "Death destroys the carry weld")
+local droppedOnRunway = false
+for _, dropped in activeBobas:GetChildren() do
+	if not table.find(previousPickups, dropped) then
+		droppedOnRunway = dropped:GetPivot().Position.Z > boundary
+		break
+	end
+end
+expect(droppedOnRunway, "Death inside the Safe Zone drops the Boba strictly on the runway side")
+
+Runway.onCharacterRemoving(player, oldCharacter)
+local respawn = oldCharacter:Clone()
+respawn.Humanoid.Health = 100
+player.Character = respawn
+Runway.onCharacterAdded(player, respawn)
+grabFromRunway(player)
+expect(#carriedBobas:GetChildren() == 1, "Respawned player mounts one carried model")
+Runway.removePlayer(player)
+Base.removePlayer(player, live)
+State.removePlayer(player)
+expect(not live.carrying and not live.baseId and #carriedBobas:GetChildren() == 0, "Leaving releases carry and base")
+
+assert(rejected >= 10, "Expected at least ten negative cases")
+print(string.format("Verified %d Luau files, %d passing cases, and %d negative cases", compiled, passed, rejected))
+print("gameplay_check: OK")
