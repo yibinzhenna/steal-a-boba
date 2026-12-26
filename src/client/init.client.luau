@@ -146,9 +146,20 @@ local function normalize(payload: unknown): Theme.Snapshot
 end
 
 local events: { [string]: RemoteEvent } = {}
+local player = Players.LocalPlayer
+local function isShakeEnabled(): boolean
+	return player:GetAttribute("CameraShakeEnabled") ~= false
+end
+
+local urgency = HeistUrgency.start()
 local hud = HUDController.start({
-	playerGui = Players.LocalPlayer:WaitForChild("PlayerGui") :: PlayerGui,
+	playerGui = player:WaitForChild("PlayerGui") :: PlayerGui,
 	initial = normalize(nil),
+	initialShakeEnabled = isShakeEnabled(),
+	setShakeEnabled = function(enabled)
+		urgency.setShakeEnabled(enabled)
+		player:SetAttribute("CameraShakeEnabled", enabled)
+	end,
 	requestUpgrade = function()
 		if events.UpgradeSpeed then
 			events.UpgradeSpeed:FireServer()
@@ -160,10 +171,12 @@ local hud = HUDController.start({
 		end
 	end,
 })
+local shakeChanged = player:GetAttributeChangedSignal("CameraShakeEnabled"):Connect(function()
+	hud.setShakeEnabled(isShakeEnabled())
+end)
 
 local arrows = TutorialArrows.start()
-local urgency = HeistUrgency.start()
-local booths = BoothPrompts.start({ localPlayer = Players.LocalPlayer, openModal = hud.openModal })
+local booths = BoothPrompts.start({ localPlayer = player, openModal = hud.openModal })
 local remoteListeners: { [string]: RBXScriptConnection } = {}
 local folderListeners: { RBXScriptConnection } = {}
 local boundFolder: Folder? = nil
@@ -269,6 +282,7 @@ end)
 bindExistingFolder()
 
 script.Destroying:Connect(function()
+	shakeChanged:Disconnect()
 	folderAdded:Disconnect()
 	folderRemoved:Disconnect()
 	unbindFolder()

@@ -8,6 +8,8 @@ local Theme = require(script.Parent.UITheme)
 
 local TutorialArrows = {}
 local ARROW_COUNT = 8
+local MIN_ARROW_SPACING = 4.5
+local FIRST_ZONE = "Zone1_MilkTea"
 local BASE_POINTS = { "CollectZone", "SpawnPoint" }
 
 local function basePoint(base: Instance): (Instance?, Vector3?)
@@ -103,21 +105,57 @@ end
 
 local function zonePoint(map: Instance): (Instance?, Vector3?)
 	local runway = map:FindFirstChild("Runway")
-	local zone = runway and runway:FindFirstChild("Zone1_MilkTea")
+	local zone = runway and runway:FindFirstChild(FIRST_ZONE)
 	if not zone then
 		return nil, nil
 	end
+	local pads = zone:FindFirstChild("SpawnPads")
+	if pads then
+		local sum = Vector3.zero
+		local count = 0
+		for _, pad in pads:GetDescendants() do
+			if pad:IsA("BasePart") then
+				sum += pad.Position
+				count += 1
+			end
+		end
+		if count > 0 then
+			return pads, sum / count
+		end
+	end
 	local floor = zone:FindFirstChild("Floor")
-	if floor and floor:IsA("BasePart") then
-		return floor, floor.Position + Vector3.new(0, floor.Size.Y / 2, 0)
-	elseif floor and floor:IsA("Model") then
+	if floor and floor:IsA("PVInstance") then
 		return floor, floor:GetPivot().Position
 	elseif zone:IsA("Model") then
 		return zone, zone:GetPivot().Position
 	end
-	local pads = zone:FindFirstChild("SpawnPads")
-	local pad = pads and pads:FindFirstChildWhichIsA("BasePart")
-	return pad, if pad then pad.Position else nil
+	return nil, nil
+end
+
+local function nearestPickup(activeBobas: Instance, origin: Vector3): (Instance?, Vector3?)
+	local nearest: Instance? = nil
+	local destination: Vector3? = nil
+	local bestDistance = math.huge
+	local bestInFirstZone = false
+	for _, boba in activeBobas:GetChildren() do
+		local point = if boba:IsA("Model")
+			then boba:GetPivot().Position
+			elseif boba:IsA("BasePart") then boba.Position
+			else nil
+		if point then
+			local inFirstZone = boba:GetAttribute("ZoneId") == FIRST_ZONE
+			local distance = (point - origin).Magnitude
+			if
+				(inFirstZone and not bestInFirstZone) or (inFirstZone == bestInFirstZone and distance < bestDistance)
+			then
+				nearest = boba
+				destination = point
+				bestDistance = distance
+				bestInFirstZone = inFirstZone
+			end
+		end
+	end
+	return nearest, destination
 end
 
 function TutorialArrows.start()
@@ -126,6 +164,7 @@ function TutorialArrows.start()
 	local characterRoot: BasePart? = nil
 	local targetInstance: Instance? = nil
 	local target: Vector3? = nil
+	local pickupFolder: Instance? = nil
 	local pulse = 0
 	local untilResolve = 0
 	local returning = false
@@ -152,6 +191,7 @@ function TutorialArrows.start()
 		characterRoot = nil
 		targetInstance = nil
 		target = nil
+		pickupFolder = nil
 	end
 
 	local function destroy()
@@ -168,19 +208,65 @@ function TutorialArrows.start()
 	end
 
 	local function resolve()
+		untilResolve = 1
 		local current = character
 		local root = current and current:FindFirstChild("HumanoidRootPart")
 		characterRoot = if root and root:IsA("BasePart") then root else nil
-		local map = Workspace:FindFirstChild("Map")
-		if not map or not characterRoot then
-			targetInstance = nil
-			target = nil
+		targetInstance = nil
+		target = nil
+		pickupFolder = nil
+		if not characterRoot then
 			return
 		end
+		local map = Workspace:FindFirstChild("Map")
 		if returning then
-			targetInstance, target = findBase(map, player, baseId)
-		else
+			if map then
+				targetInstance, target = findBase(map, player, baseId)
+			end
+			return
+		end
+		local runtime = Workspace:FindFirstChild("Runtime")
+		local activeBobas = runtime and runtime:FindFirstChild("ActiveBobas")
+		if activeBobas then
+			targetInstance, target = nearestPickup(activeBobas, characterRoot.Position)
+			if targetInstance then
+				pickupFolder = activeBobas
+				return
+			end
+		end
+		if map then
 			targetInstance, target = zonePoint(map)
+		end
+	end
+
+	local function draw()
+		local root = characterRoot
+		local destination = target
+		local origin = Vector3.zero
+		local delta = Vector3.zero
+		if root and root.Parent and destination then
+			origin = root.Position
+			delta = destination - origin
+		end
+		local length = Vector2.new(delta.X, delta.Z).Magnitude
+		local visibleCount = math.min(ARROW_COUNT, math.floor(length / MIN_ARROW_SPACING))
+		local camera = Workspace.CurrentCamera
+		for index, arrow in pool do
+			if not camera or index > visibleCount then
+				arrow.billboard.Enabled = false
+				continue
+			end
+			local wave = math.sin(pulse * 7 - index * 0.7)
+			local fraction = (index - 0.5) / visibleCount
+			local position = origin + delta * fraction + Vector3.new(0, 0.9 + wave * 0.48, 0)
+			local heading = screenHeading(camera, position, delta / visibleCount)
+			arrow.billboard.Enabled = heading ~= nil
+			if heading then
+				arrow.part.Position = position
+				arrow.glyph.Rotation = heading
+				arrow.glyph.TextSize = 26 + wave * 4
+				arrow.glyph.TextColor3 = Theme.Palette.red:Lerp(Color3.new(1, 0.6, 0.56), (wave + 1) * 0.3)
+			end
 		end
 	end
 
@@ -219,39 +305,12 @@ function TutorialArrows.start()
 		heartbeat = RunService.Heartbeat:Connect(function(dt)
 			untilResolve -= dt
 			pulse += dt
-			if untilResolve <= 0 then
-				untilResolve = 1
+			local anchor = targetInstance
+			local pickedUp = pickupFolder ~= nil and anchor ~= nil and anchor.Parent ~= pickupFolder
+			if untilResolve <= 0 or pickedUp or (anchor and not anchor:IsDescendantOf(Workspace)) then
 				resolve()
 			end
-			local root = characterRoot
-			local destination = target
-			local anchor = targetInstance
-			local origin = Vector3.zero
-			local delta = Vector3.zero
-			if root and root.Parent and destination and anchor and anchor:IsDescendantOf(Workspace) then
-				origin = root.Position
-				delta = destination - origin
-			end
-			local length = Vector2.new(delta.X, delta.Z).Magnitude
-			local spacing = math.min(6, length / (ARROW_COUNT + 1))
-			local camera = Workspace.CurrentCamera
-			for index, arrow in pool do
-				if not camera or spacing < 0.65 or length <= 6 then
-					arrow.billboard.Enabled = false
-					continue
-				end
-				local wave = math.sin(pulse * 7 - index * 0.7)
-				local fraction = spacing * index / length
-				local position = origin + delta * fraction + Vector3.new(0, 0.9 + wave * 0.48, 0)
-				local heading = screenHeading(camera, position, delta * (spacing / length))
-				arrow.billboard.Enabled = heading ~= nil
-				if heading then
-					arrow.part.Position = position
-					arrow.glyph.Rotation = heading
-					arrow.glyph.TextSize = 26 + wave * 4
-					arrow.glyph.TextColor3 = Theme.Palette.red:Lerp(Color3.new(1, 0.6, 0.56), (wave + 1) * 0.3)
-				end
-			end
+			draw()
 		end)
 	end
 
@@ -274,7 +333,8 @@ function TutorialArrows.start()
 				if returning ~= nextReturning or baseId ~= snapshot.baseId then
 					returning = nextReturning
 					baseId = snapshot.baseId
-					untilResolve = 0
+					resolve()
+					draw()
 				end
 			end
 		end,
