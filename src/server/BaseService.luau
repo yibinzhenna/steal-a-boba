@@ -6,12 +6,13 @@ type PlayerState = typeof(require(script.Parent.PlayerStateService).createState(
 type BobaVisuals = {
 	cloneBoba: (string, string) -> Model?,
 	clearCarriedVisual: (Player) -> (),
+	playBurst: ("DepositBurst" | "BonkBurst", CFrame) -> (),
 }
 
 type Base = {
 	collectZone: BasePart?,
 	spawnPoint: BasePart?,
-	ownerLabel: TextLabel?,
+	ownerLabel: Instance?,
 	anchors: { [number]: BasePart },
 }
 
@@ -104,7 +105,7 @@ function BaseService.collectState(state: PlayerState, now: number, previousColle
 		return nil
 	end
 	local amount = math.floor(state.pendingCash)
-	if amount == 0 then
+	if amount < 1 then
 		return nil
 	end
 	state.pendingCash -= amount
@@ -157,6 +158,19 @@ local function getOwnedBase(player: Player, id: string?): Base?
 	return if id and owners[id] == player then bases[id] else nil
 end
 
+local function setOwnerText(label: Instance?, text: string)
+	if not label then
+		return
+	end
+	if label:IsA("TextLabel") then
+		label.Text = text
+		return
+	end
+	if label:IsA("TextButton") then
+		label.Text = text
+	end
+end
+
 function BaseService.assignPlayer(player: Player, state: PlayerState)
 	local id = BaseService.claimBase(owners, player, bases)
 	state.baseId = id
@@ -164,10 +178,7 @@ function BaseService.assignPlayer(player: Player, state: PlayerState)
 		playerState.sendToast(player, "All cafe bases are occupied.", "warning")
 		return
 	end
-	local label = bases[id].ownerLabel
-	if label then
-		label.Text = player.DisplayName
-	end
+	setOwnerText(bases[id].ownerLabel, player.DisplayName .. "'s Cafe")
 end
 
 function BaseService.removePlayer(player: Player, state: PlayerState)
@@ -175,8 +186,8 @@ function BaseService.removePlayer(player: Player, state: PlayerState)
 	lastCollect[player] = nil
 	local id = state.baseId
 	local base = getOwnedBase(player, id)
-	if base and base.ownerLabel and id then
-		base.ownerLabel.Text = id
+	if base then
+		setOwnerText(base.ownerLabel, "OPEN CAFE")
 	end
 	BaseService.releaseBase(owners, id, player)
 	state.baseId = nil
@@ -223,6 +234,10 @@ function BaseService.deposit(player: Player, quiet: boolean?)
 	end
 	BaseService.depositState(state, slot)
 	bobaVisuals.clearCarriedVisual(player)
+	local effectAnchor = anchor or collectZone
+	if effectAnchor then
+		bobaVisuals.playBurst("DepositBurst", effectAnchor.CFrame)
+	end
 	playerState.applyWalkSpeed(player)
 	playerState.syncPlayer(player)
 	local boba = catalog.getBoba(carrying.bobaId)
@@ -274,7 +289,14 @@ local function findPart(parent: Instance, name: string): BasePart?
 	return if part and part:IsA("BasePart") then part else nil
 end
 
-local function findOwnerLabel(base: Instance): TextLabel?
+local function findOwnerLabel(base: Instance): (TextLabel | TextButton)?
+	local label = base:FindFirstChild("OwnerLabel", true)
+	if label then
+		if label:IsA("TextLabel") or label:IsA("TextButton") then
+			return label
+		end
+		return label:FindFirstChildWhichIsA("TextLabel", true)
+	end
 	local sign = base:FindFirstChild("OwnerSign")
 	if sign then
 		local gui = sign:FindFirstChildWhichIsA("SurfaceGui", true) or sign:FindFirstChildWhichIsA("BillboardGui", true)
@@ -325,6 +347,7 @@ function BaseService.init(
 				local player = character and players:GetPlayerFromCharacter(character)
 				if player and owners[id] == player then
 					BaseService.deposit(player, true)
+					BaseService.collectCash(player)
 				end
 			end)
 		end
