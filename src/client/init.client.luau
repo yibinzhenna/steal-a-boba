@@ -7,6 +7,7 @@ local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local Theme = require(script.UITheme)
 local HUDController = require(script.HUDController)
+local BoothPrompts = require(script.BoothPrompts)
 local TutorialArrows = require(script.TutorialArrows)
 
 local function matchingField(data: { [string]: any }, accepts: (any) -> boolean, ...: string): any
@@ -156,6 +157,7 @@ local hud = HUDController.start({
 })
 
 local arrows = TutorialArrows.start()
+local booths = BoothPrompts.start({ localPlayer = Players.LocalPlayer, openModal = hud.openModal })
 local remoteListeners: { [string]: RBXScriptConnection } = {}
 local folderListeners: { RBXScriptConnection } = {}
 local boundFolder: Folder? = nil
@@ -262,5 +264,6 @@ script.Destroying:Connect(function()
 	folderRemoved:Disconnect()
 	unbindFolder()
 	arrows.destroy()
+	booths.destroy()
 end)
 print("Steal a Boba client ready")

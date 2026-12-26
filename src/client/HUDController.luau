@@ -174,22 +174,37 @@ function HUDController.start(deps: Deps)
 		end
 	end
 
+	local modals: { [string]: Modal } = {}
+	local function openModal(key: string): boolean
+		local modal = modals[key]
+		if not modal then
+			return false
+		end
+		if active == modal then
+			return true
+		end
+		closeModal()
+		active = modal
+		layout()
+		if modal == indexModal then
+			unread = 0
+			updateBadge()
+		end
+		modal.update(snapshot)
+		modal.root.Visible = true
+		return true
+	end
+
 	local function bindModal(label: string, order: number, color: Color3, modal: Modal): TextButton
+		modals[label] = modal
 		local button = Theme.button(menuArea, label, color, 21)
 		button.LayoutOrder = order
 		table.insert(menuButtons, button)
 		button.Activated:Connect(function()
-			local wasOpen = active == modal
-			closeModal()
-			if not wasOpen then
-				active = modal
-				layout()
-				if modal == indexModal then
-					unread = 0
-					updateBadge()
-				end
-				modal.update(snapshot)
-				modal.root.Visible = true
+			if active == modal then
+				closeModal()
+			else
+				openModal(label)
 			end
 		end)
 		modal.close.Activated:Connect(closeModal)
@@ -247,6 +262,7 @@ function HUDController.start(deps: Deps)
 	render(snapshot)
 
 	return {
+		openModal = openModal,
 		update = function(state: Theme.Snapshot)
 			snapshot = state
 			for mutation, group in state.index do
