@@ -172,8 +172,11 @@ local function validateHelpers(catalog: any)
 		assert(catalog.getBoba(boba.id) == boba, "Broken boba lookup")
 		assert(table.find(catalog.getBobasByZone(boba.zoneId), boba), "Missing boba in zone lookup")
 		assert(table.find(catalog.getBobasByRarity(boba.rarity), boba), "Missing boba in rarity lookup")
-		for _, mutation in catalog.Mutations do
+		for index, mutation in catalog.Mutations do
 			assert(catalog.getMutation(mutation.id) == mutation, "Broken mutation lookup")
+			assert(catalog.getNextMutation(mutation.id) == catalog.Mutations[index + 1], "Broken mutation ladder")
+			local sellPrice = math.max(10, math.floor(boba.baseIncome * mutation.incomeMultiplier * 12))
+			assert(catalog.getSellPrice(boba.id, mutation.id) == sellPrice, "Incorrect sell price")
 			for _, rebirth in catalog.RebirthTiers do
 				assert(catalog.getRebirthTier(rebirth.tier) == rebirth, "Broken rebirth lookup")
 				local expected = boba.baseIncome * mutation.incomeMultiplier * rebirth.cashMultiplier
@@ -190,6 +193,22 @@ local function validateHelpers(catalog: any)
 	do
 		assert(income == 0, "Unknown income inputs must be safe")
 	end
+	local normalPrice = catalog.getSellPrice(starterIds[1], "Normal")
+	assert(normalPrice > 0 and catalog.getSellPrice(starterIds[1], nil) == normalPrice, "Missing Normal sell price")
+	assert(catalog.getSellPrice(starterIds[1], "unknown") == normalPrice, "Unknown mutation must sell as Normal")
+	assert(catalog.getSellPrice(starterIds[1], 1) == normalPrice, "Non-string mutation must sell as Normal")
+	for _, invalid in { "unknown", false, 1, {} } do
+		assert(catalog.getSellPrice(invalid, "Gold") == 0, "Invalid Boba must sell for zero")
+		assert(catalog.getNextMutation(invalid) == nil, "Invalid mutation must have no next tier")
+	end
+	assert(catalog.getSellPrice(nil, "Gold") == 0 and catalog.getNextMutation(nil) == nil, "Missing IDs must be safe")
+	for count, chance in { [0] = 0, 0, 0, 0.50, 0.70, 0.85, 0.95, [10] = 0.95 } do
+		assert(catalog.getShakeSuccessChance(count) == chance, "Incorrect Shaker chance for " .. count)
+	end
+	for _, invalid in { 3.5, 0 / 0, math.huge, -math.huge, "3", false } do
+		assert(catalog.getShakeSuccessChance(invalid) == 0, "Invalid Shaker count must have zero chance")
+	end
+	assert(catalog.getShakeSuccessChance(nil) == 0, "Missing Shaker count must have zero chance")
 end
 
 local projectSource = fs.readFile(PROJECT_PATH)
@@ -216,10 +235,22 @@ local function verifySources(directory: string): number
 end
 
 local compiled = verifySources("src")
-local catalog = luau.load(fs.readFile(CATALOG_PATH), { environment = { Color3 = roblox.Color3 } })()
+local catalogSource = fs.readFile(CATALOG_PATH)
+local catalogEnv = { environment = { Color3 = roblox.Color3 } }
+local catalog = luau.load(catalogSource, catalogEnv)()
 validateCatalog(catalog)
 validateHelpers(catalog)
-luau.load(fs.readFile(REMOTES_PATH))()
+
+-- Exercise the floor with a low-income Boba fixture because every live price exceeds $10.
+local lowIncomeSource, replaced = string.gsub(catalogSource, "baseIncome = baseIncome,", "baseIncome = 0.5,", 1)
+assert(replaced == 1, "Missing sell price fixture")
+local lowIncomeCatalog = luau.load(lowIncomeSource, catalogEnv)()
+local lowIncomeBoba = lowIncomeCatalog.Bobas[1]
+assert(lowIncomeCatalog.getSellPrice(lowIncomeBoba.id, "Normal") == 10, "Sell price must floor at $10")
+
+local remotes = luau.load(fs.readFile(REMOTES_PATH))()
+assert(remotes.Definitions.SellBoba == "RemoteEvent", "Missing SellBoba RemoteEvent")
+assert(remotes.Definitions.ShakeBobas == "RemoteEvent", "Missing ShakeBobas RemoteEvent")
 
 local function copy(value: any): any
 	if type(value) ~= "table" then

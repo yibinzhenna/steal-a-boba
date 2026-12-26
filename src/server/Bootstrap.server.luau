@@ -155,6 +155,22 @@ getRemote("DepositBoba").OnServerEvent:Connect(function(player: Player, ...: unk
 		PlayerState.sendToast(player, "Choose a pedestal from 1 to 10.", "warning")
 	end
 end)
+local function connectTableAction(name: string, action: (Player, { [string]: unknown }) -> ())
+	getRemote(name).OnServerEvent:Connect(function(player: Player, ...: unknown)
+		if not allowRequest(player, name) then
+			return
+		end
+		local payload = ...
+		if select("#", ...) == 1 and typeof(payload) == "table" then
+			action(player, payload :: { [string]: unknown })
+		else
+			PlayerState.sendToast(player, "That request didn't work. Try again!", "warning")
+		end
+	end)
+end
+
+connectTableAction("SellBoba", Base.sellBoba)
+connectTableAction("ShakeBobas", Base.shakeBobas)
 connectAction("DropBoba", function(player)
 	Runway.dropCarriedBoba(player, "manual")
 end)

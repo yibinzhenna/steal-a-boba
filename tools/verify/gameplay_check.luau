@@ -2006,6 +2006,375 @@ do
 	end
 end
 
+do
+	local seller = makePlayer(10)
+	local state = State.addPlayer(seller)
+	Base.assignPlayer(seller, state)
+	local base = bases[state.baseId]
+	local otherVisuals = placedBobas:GetChildren()
+	local customers = make("Folder", "Customers", assets)
+	local customer = make("Model", "BoothTestCustomer", customers)
+	customer.PrimaryPart = part("Body", customer, 0, 0, 0)
+	part("CupAnchor", customer, 0.5, 2, -1)
+	local sell = remotes.SellBoba.OnServerEvent
+	local shake = remotes.ShakeBobas.OnServerEvent
+	local roll, rolls = 0, 0
+	Base.setShakeRng(function()
+		rolls += 1
+		return roll
+	end)
+
+	local function anchorAt(slot: number): any
+		return base.Pedestals["Pedestal_" .. slot].SlotAnchor
+	end
+
+	local function visualsAt(slot: number): { any }
+		local visuals = {}
+		for _, visual in placedBobas:GetChildren() do
+			if visual:GetAttribute("PedestalSlot") == slot and not table.find(otherVisuals, visual) then
+				table.insert(visuals, visual)
+			end
+		end
+		return visuals
+	end
+
+	local function unchangedVisuals(before: { any }): boolean
+		local after = placedBobas:GetChildren()
+		if #before ~= #after then
+			return false
+		end
+		for _, visual in before do
+			if visual.Parent ~= placedBobas then
+				return false
+			end
+		end
+		return true
+	end
+
+	local function place(slot: number, mutation: string, bobaId: string?)
+		state.carrying = { bobaId = bobaId or boba.id, mutation = mutation, pickupId = "booth-test" }
+		local anchor = anchorAt(slot)
+		movePlayer(seller, anchor.Position)
+		anchor.PlacePrompt.Triggered:Fire(seller)
+		expect(not state.carrying and #visualsAt(slot) == 2, "Test pedestal holds a tagged customer and cup")
+	end
+
+	local function checkRejected(event: any, who: any, warning: boolean, label: string, ...: any)
+		local liveState = State.getState(who)
+		local before = State.getSnapshot(who)
+		local sync, toastCount = updates[who], toastCounts[who] or 0
+		local visuals, carry, priorRolls = placedBobas:GetChildren(), liveState.carrying, rolls
+		event:Fire(who, ...)
+		local changed = liveState.cash ~= before.cash
+			or liveState.pendingCash ~= before.pendingCash
+			or liveState.incomePerSec ~= before.incomePerSec
+			or liveState.carrying ~= carry
+			or #liveState.pedestals ~= #before.pedestals
+		for index, pedestal in liveState.pedestals do
+			local prev = before.pedestals[index]
+			if
+				not prev
+				or prev.slot ~= pedestal.slot
+				or prev.bobaId ~= pedestal.bobaId
+				or prev.mutation ~= pedestal.mutation
+				or prev.incomePerSec ~= pedestal.incomePerSec
+			then
+				changed = true
+			end
+		end
+		reject(changed or updates[who] ~= sync or rolls ~= priorRolls or not unchangedVisuals(visuals), label)
+		if warning then
+			expect(
+				toastCounts[who] == toastCount + 1 and who:GetAttribute("ToastKind") == "warning",
+				label .. " sends a warning"
+			)
+		else
+			expect((toastCounts[who] or 0) == toastCount, label .. " sends no toast")
+		end
+	end
+
+	local function deny(event: any, label: string, ...: any)
+		tick(0.16)
+		checkRejected(event, seller, true, label, ...)
+	end
+
+	local function sellAll()
+		tick(0.16)
+		local cash, total = state.cash, 0
+		for _, pedestal in state.pedestals do
+			total += catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)
+		end
+		sell:Fire(seller, { mode = "all" })
+		expect(
+			state.cash == cash + total
+				and updates[seller].cash == cash + total
+				and toasts[seller] == "Sold for $" .. total .. "!"
+				and #state.pedestals == 0
+				and unchangedVisuals(otherVisuals),
+			"Selling all credits one total and clears only the owner's pedestals and visuals"
+		)
+		checkSnapshotIncome(updates[seller], state.rebirthLevel, "Selling all")
+		checkPlacePrompts(base, true)
+	end
+
+	local pickup = spawnTestPickup(seller, boba.id, "Diamond")
+	movePlayer(seller, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
+	Runway.grab(seller, pickup)
+	local tool = checkCarriedTool(seller)
+	local spare = tool:Clone()
+	spare.Parent = seller.Backpack
+	deny(sell, "Selling a carried Boba on the runway", { mode = "carried" })
+	deny(sell, "Selling with a non-table payload", "carried")
+	deny(sell, "Selling with no arguments")
+	deny(sell, "Selling with extra arguments", { mode = "carried" }, nil)
+	movePlayer(seller, anchorAt(1).Position)
+	deny(sell, "Selling with an invalid mode", { mode = "bogus" })
+	local price = catalog.getSellPrice(boba.id, "Diamond")
+	local cash = state.cash
+	tick(0.16)
+	sell:Fire(seller, { mode = "carried" })
+	expect(
+		state.cash == cash + price
+			and not state.carrying
+			and tool.Parent == nil
+			and spare.Parent == nil
+			and #carriedTools(seller) == 0
+			and seller.Character.Humanoid.WalkSpeed == catalog.SpeedLevels[1].walkSpeed
+			and updates[seller].cash == cash + price
+			and not updates[seller].carrying
+			and toasts[seller] == "Sold for $" .. price .. "!",
+		"Selling carried credits the price, clears both tools and restores walk speed"
+	)
+	deny(sell, "Selling without a carried Boba", { mode = "carried" })
+	deny(sell, "Selling an empty slot", { mode = "slot", slotIndex = 1 })
+	deny(sell, "Selling all with empty pedestals", { mode = "all" })
+	for _, invalid in { 0, 11, 1.5, 0 / 0, math.huge, "1" } do
+		deny(sell, "Selling invalid slot " .. tostring(invalid), { mode = "slot", slotIndex = invalid })
+	end
+	local noBase = makePlayer(11)
+	local noBaseState = State.addPlayer(noBase)
+	noBaseState.carrying = { bobaId = boba.id, mutation = "Gold", pickupId = "no-base-test" }
+	checkRejected(sell, noBase, true, "Selling without an owned cafe", { mode = "carried" })
+
+	place(7, "Gold")
+	place(2, "Diamond")
+	place(5, "Normal")
+	local removed, kept = visualsAt(2), visualsAt(7)
+	price = catalog.getSellPrice(boba.id, "Diamond")
+	cash = state.cash
+	tick(0.16)
+	sell:Fire(seller, { mode = "slot", slotIndex = 2 })
+	expect(
+		state.cash == cash + price
+			and updates[seller].cash == cash + price
+			and #state.pedestals == 2
+			and removed[1].Parent == nil
+			and removed[2].Parent == nil
+			and kept[1].Parent == placedBobas
+			and kept[2].Parent == placedBobas
+			and anchorAt(2).PlacePrompt.Enabled
+			and not anchorAt(7).PlacePrompt.Enabled,
+		"Selling one slot credits its price and removes only its customer and cup"
+	)
+	checkSnapshotIncome(updates[seller], state.rebirthLevel, "Selling one slot")
+	checkRejected(
+		sell,
+		seller,
+		false,
+		"Rate-limit blocks selling a second occupied slot",
+		{ mode = "slot", slotIndex = 7 }
+	)
+	sellAll()
+
+	place(7, "Gold")
+	place(2, "Normal")
+	place(5, "Diamond")
+	place(1, "Normal")
+	place(8, "Gold", catalog.Bobas[2].id)
+	place(9, "Galaxy")
+	for _, case in
+		{
+			{ "non-table slot list", "123" },
+			{ "too few slots", { 2, 5 } },
+			{ "too many slots", table.create(11, 2) },
+			{ "all duplicate slots", { 1, 1, 1 } },
+			{ "partially duplicate slots", { 1, 2, 2 } },
+			{ "extra string key", { 2, 5, 7, extra = 4 } },
+			{ "hole", { [1] = 2, [3] = 5, [4] = 7 } },
+			{ "out-of-range key", { 2, 5, 7, [0] = 9 } },
+			{ "different Boba", { 2, 5, 8 } },
+			{ "empty slot", { 2, 5, 6 } },
+			{ "max mutation", { 2, 5, 9 } },
+		}
+	do
+		deny(shake, "Shaking with " .. case[1], { slotIndices = case[2] })
+	end
+	for _, invalid in { 0, 11, 1.5, 0 / 0, math.huge, "7" } do
+		deny(shake, "Shaking invalid slot " .. tostring(invalid), { slotIndices = { 2, 5, invalid } })
+	end
+	deny(shake, "Shaking with a non-table payload", true)
+	deny(shake, "Shaking with no arguments")
+	deny(shake, "Shaking with extra arguments", { slotIndices = { 2, 5, 7 } }, {})
+	movePlayer(seller, Vector3.new(0, 2, boundary + 1))
+	deny(shake, "Shaking on the runway", { slotIndices = { 2, 5, 7 } })
+	movePlayer(seller, anchorAt(2).Position)
+
+	local function checkShakeResult(slots: { number }, target: number, mutation: string, success: boolean)
+		local before = {}
+		for _, slot in slots do
+			for _, visual in visualsAt(slot) do
+				table.insert(before, visual)
+			end
+		end
+		tick(2)
+		local cash, pending, count, priorRolls = state.cash, state.pendingCash, #state.pedestals, rolls
+		shake:Fire(seller, { slotIndices = slots })
+		expect(
+			state.cash == cash
+				and state.pendingCash == pending
+				and #state.pedestals == count - #slots + 1
+				and rolls == priorRolls + 1,
+			"Shaking replaces the submitted pedestals with one Boba and rolls once"
+		)
+		for _, visual in before do
+			expect(visual.Parent == nil, "Shaking destroys each submitted customer and cup")
+		end
+		for _, slot in slots do
+			expect(anchorAt(slot).PlacePrompt.Enabled == (slot ~= target), "Shaking refreshes the submitted prompts")
+		end
+		local result
+		for _, pedestal in updates[seller].pedestals do
+			if pedestal.slot == target then
+				result = pedestal
+				break
+			end
+		end
+		expect(
+			result and result.bobaId == boba.id and result.mutation == mutation,
+			"Shaker result uses the lowest slot"
+		)
+		local visuals = visualsAt(target)
+		local cup = if visuals[1]:GetAttribute("BobaId") then visuals[1] else visuals[2]
+		local clone = if cup == visuals[1] then visuals[2] else visuals[1]
+		expect(
+			#visuals == 2
+				and cup:GetAttribute("Mutation") == mutation
+				and cframesMatch(
+					clone:GetPivot(),
+					anchorAt(target).CFrame * CFrame.new(0, anchorAt(target).Size.Y / 2, 0)
+				)
+				and cframesMatch(cup:GetPivot(), clone.CupAnchor.CFrame),
+			"Shaker places the customer at the pedestal and mounts the result at its CupAnchor"
+		)
+		checkSnapshotIncome(updates[seller], state.rebirthLevel, "Shaker")
+		if success then
+			local burstAtTarget = false
+			for _, effect in runtime:GetChildren() do
+				if effect.Name == "BurstOrigin" and effect:FindFirstChild("DepositBurst") then
+					burstAtTarget = burstAtTarget or cframesMatch(effect.CFrame, anchorAt(target).CFrame)
+				end
+			end
+			expect(
+				updates[seller].discovered[boba.id .. ":" .. mutation]
+					and toasts[seller] == "Shaker Success! Upgraded to " .. mutation .. " " .. boba.name .. "!"
+					and burstAtTarget,
+				"Successful shake discovers the upgrade and plays a burst at the target"
+			)
+		else
+			expect(
+				toasts[seller] == "Shaker fizzled — kept 1 " .. boba.name .. "!",
+				"Failed shake reports the kept Boba"
+			)
+			reject(runtime:FindFirstChild("DepositBurst", true), "Failed shake plays no burst")
+		end
+	end
+
+	local unselected = visualsAt(8)
+	checkShakeResult({ 7, 5, 2 }, 2, "Rainbow", true)
+	expect(
+		unselected[1].Parent == placedBobas and unselected[2].Parent == placedBobas,
+		"Shake keeps unselected visuals"
+	)
+	place(7, "Gold")
+	checkRejected(shake, seller, false, "Rate-limit blocks a second valid shake", { slotIndices = { 7, 2, 1 } })
+	roll = 0.999
+	checkShakeResult({ 7, 2, 1 }, 1, "Rainbow", false)
+	sellAll()
+
+	for _, case in
+		{
+			{ 3, 0.5, false },
+			{ 3, 0.6, false },
+			{ 4, 0.6, true },
+			{ 4, 0.7, false },
+			{ 5, 0.8, true },
+			{ 5, 0.85, false },
+			{ 6, 0.9, true },
+			{ 6, 0.95, false },
+		}
+	do
+		roll = case[2]
+		local slots = {}
+		for slot = case[1], 1, -1 do
+			place(slot, "Normal")
+			table.insert(slots, slot)
+		end
+		checkShakeResult(slots, 1, if case[3] then "Gold" else "Normal", case[3])
+		sellAll()
+	end
+	Base.setShakeRng(nil)
+	Base.removePlayer(seller, state)
+	State.removePlayer(seller)
+	State.removePlayer(noBase)
+	customers:Destroy()
+end
+
+do
+	local promptMap = make("Folder", "PromptPointTestMap", nil)
+	local promptBases = make("Folder", "Bases", promptMap)
+	local base = make("Model", "Base_1", promptBases)
+	local pedestals = make("Folder", "Pedestals", base)
+	local anchors = {}
+	for slot = 1, 4 do
+		anchors[slot] = part("SlotAnchor", make("Folder", "Pedestal_" .. slot, pedestals), slot * 5, 1, -42)
+	end
+	local point = make("Attachment", "PromptPoint", anchors[1])
+	local studioPrompt = make("ProximityPrompt", "PlacePrompt", point)
+	local legacyPrompt = make("ProximityPrompt", "PlacePrompt", anchors[2])
+	local legacyPoint = make("Attachment", "PromptPoint", anchors[2])
+	local newPoint = make("Attachment", "PromptPoint", anchors[4])
+	local visuals = make("Folder", "PlacedBobas", nil)
+	local promptBase = loadService("BaseService")
+	promptBase.init(catalog, State, Runway, promptMap, visuals)
+
+	expect(studioPrompt.Parent == point and point.PlacePrompt == studioPrompt, "Reuses a prompt on PromptPoint")
+	expect(
+		legacyPrompt.Parent == legacyPoint and #anchors[2]:GetChildren() == 1,
+		"Moves the legacy prompt to PromptPoint"
+	)
+	expect(
+		anchors[3].PlacePrompt.Parent == anchors[3] and #anchors[3]:GetChildren() == 1,
+		"Falls back to the SlotAnchor when PromptPoint is absent"
+	)
+	expect(newPoint.PlacePrompt.Parent == newPoint, "Creates a new prompt on PromptPoint")
+
+	local guest = makePlayer(12)
+	local state = State.addPlayer(guest)
+	promptBase.assignPlayer(guest, state)
+	for slot, prompt in { studioPrompt, legacyPrompt, anchors[3].PlacePrompt, newPoint.PlacePrompt } do
+		expect(prompt.Triggered:ListenerCount() == 1 and prompt.Enabled, "Each PlacePrompt is wired once")
+		state.carrying = { bobaId = boba.id, mutation = "Normal", pickupId = "prompt-point-test" }
+		movePlayer(guest, anchors[slot].Position)
+		prompt.Triggered:Fire(guest)
+		expect(
+			#state.pedestals == slot and state.pedestals[slot].slot == slot and not prompt.Enabled,
+			"PlacePrompt deposits at its pedestal"
+		)
+	end
+	promptBase.removePlayer(guest, state)
+	State.removePlayer(guest)
+end
+
 -- Run home resolution last so the extra service heartbeat does not affect the main simulation.
 do
 	local alternateMap = make("Folder", "NestTestMap", nil)

@@ -186,6 +186,46 @@ local function getMutation(id: string): Mutation?
 	return mutationsById[id]
 end
 
+local function getSellPrice(bobaId: unknown, mutationId: unknown): number
+	local boba = if type(bobaId) == "string" then getBoba(bobaId) else nil
+	if not boba then
+		return 0
+	end
+	local mutation = if type(mutationId) == "string" then getMutation(mutationId) else nil
+	local multiplier = if mutation then mutation.incomeMultiplier else 1
+	return math.max(10, math.floor(boba.baseIncome * multiplier * 12))
+end
+
+local function getMutationIndex(mutationId: unknown): number?
+	if type(mutationId) == "string" then
+		for index, mutation in Mutations do
+			if mutation.id == mutationId then
+				return index
+			end
+		end
+	end
+	return nil
+end
+
+local function getNextMutation(mutationId: unknown): Mutation?
+	local index = getMutationIndex(mutationId)
+	return if index then Mutations[index + 1] else nil
+end
+
+local function getShakeSuccessChance(count: unknown): number
+	if type(count) ~= "number" or not (count >= 3 and count < math.huge and count % 1 == 0) then
+		return 0
+	end
+	if count == 3 then
+		return 0.50
+	elseif count == 4 then
+		return 0.70
+	elseif count == 5 then
+		return 0.85
+	end
+	return 0.95
+end
+
 local function getSpeedLevel(level: number): SpeedLevel?
 	return SpeedLevels[level]
 end
@@ -216,6 +256,10 @@ return table.freeze({
 	getBobasByZone = getBobasByZone,
 	getBobasByRarity = getBobasByRarity,
 	getMutation = getMutation,
+	getSellPrice = getSellPrice,
+	getMutationIndex = getMutationIndex,
+	getNextMutation = getNextMutation,
+	getShakeSuccessChance = getShakeSuccessChance,
 	getSpeedLevel = getSpeedLevel,
 	getRebirthTier = getRebirthTier,
 	computeIncome = computeIncome,
