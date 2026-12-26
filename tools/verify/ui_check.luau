@@ -16,6 +16,8 @@ local files = {
 	"IndexModal.luau",
 	"ShopModal.luau",
 	"GearModal.luau",
+	"SellModal.luau",
+	"ShakerModal.luau",
 	"TutorialArrows.luau",
 	"HeistUrgency.luau",
 }
@@ -54,8 +56,11 @@ local forbiddenCodepoints = {
 local artNames = { "cup", "coin", "straw", "pearl", "lid" }
 local mutations = { "Normal", "Gold", "Diamond", "Rainbow", "Galaxy" }
 local allowedRequests = { UpgradeSpeed = true, Rebirth = true }
+local payloadRequests = { SellBoba = "requestSell", ShakeBobas = "requestShake" }
 local shopTitle = "ROBUX SHOP"
 local speedShopTitle = "SPEED SHOP"
+local sellTitle = "SELL BOBAS"
+local shakerTitle = "BOBA SHAKER"
 
 local function expect(source: string, fragment: string, reason: string)
 	assert(string.find(source, fragment, 1, true), reason .. " missing " .. fragment)
@@ -131,10 +136,25 @@ local function validateRemotes(sources: Sources)
 
 		assert(not string.find(source, "InvokeServer", 1, true), file .. " has an unsupported server invocation")
 		local found = 0
-		for name in string.gmatch(source, "events%.([%w_]+)%s*:%s*FireServer%s*%(%s*%)") do
+		for name in string.gmatch("\n" .. source, "\n[ \t]*events%.([%w_]+)%s*:%s*FireServer%s*%(%s*%)") do
 			assert(allowedRequests[name], "disallowed request " .. name)
 			requests[name] = (requests[name] or 0) + 1
 			found += 1
+		end
+		if file == "init.client.luau" then
+			for name, callback in payloadRequests do
+				local receiver = "events%." .. name
+				local sendPath = "\n[ \t]*"
+					.. callback
+					.. "%s*=%s*function%s*%(%s*payload%s*%)%s*if%s+"
+					.. receiver
+					.. "%s+then%s+"
+					.. receiver
+					.. "%s*:%s*FireServer%s*%(%s*payload%s*%)%s*end%s+end"
+				local _, count = string.gsub(source, sendPath, "")
+				found += count
+				requests[name] = count
+			end
 		end
 		if file == "HeistUrgency.luau" then
 			expect(source, 'local dropRemote = Remotes.getRemote("DropBoba")', "DropBoba lookup")
@@ -145,6 +165,9 @@ local function validateRemotes(sources: Sources)
 		assert(fireCount == found, file .. " has an unsupported request receiver or arguments")
 	end
 	for request in allowedRequests do
+		assert(requests[request] == 1, "missing or duplicate request " .. request)
+	end
+	for request in payloadRequests do
 		assert(requests[request] == 1, "missing or duplicate request " .. request)
 	end
 	local init = sources["init.client.luau"]
@@ -181,7 +204,16 @@ local function validate(sources: Sources)
 	do
 		expect(theme, fragment, "Theme")
 	end
-	for _, modal in { "RebirthModal.luau", "IndexModal.luau", "ShopModal.luau", "GearModal.luau" } do
+	for _, modal in
+		{
+			"RebirthModal.luau",
+			"IndexModal.luau",
+			"ShopModal.luau",
+			"GearModal.luau",
+			"SellModal.luau",
+			"ShakerModal.luau",
+		}
+	do
 		expect(sources[modal], "Theme.modal(", modal)
 	end
 
@@ -333,6 +365,58 @@ local normalize = luau.load(string.sub(init, first, last - 1) .. "\nreturn norma
 
 local empty = normalize(nil)
 assert(next(empty.pedestals) == nil, "missing pedestal data must leave every slot empty")
+assert(empty.carrying == false and empty.carriedBoba == nil and #empty.pedestalBobas == 0, "missing inventory defaults")
+local legacyInventory = normalize({ carrying = true, pedestals = { [4] = true } })
+assert(
+	legacyInventory.carrying == true
+		and legacyInventory.pedestals[4] == true
+		and legacyInventory.carriedBoba == nil
+		and #legacyInventory.pedestalBobas == 0,
+	"legacy tutorial flags must remain separate from Boba details"
+)
+local inventory = normalize({
+	carrying = { bobaId = "classic_milk_tea", mutation = "Gold", pickupId = "pickup" },
+	pedestals = {
+		{ slot = 10, bobaId = "classic_milk_tea", mutation = "Galaxy" },
+		{ slot = 2, bobaId = "matcha_latte", mutation = false },
+		{ slot = 2, bobaId = "matcha_latte", mutationId = "Diamond" },
+		{ slot = 1, bobaId = "taro_pearl", mutation = "Invalid" },
+		{ slot = 0, bobaId = "matcha_latte" },
+		{ slot = 11, bobaId = "matcha_latte" },
+		{ slot = 1.5, bobaId = "matcha_latte" },
+		{ slot = "3", bobaId = "matcha_latte" },
+		{ slot = 9, bobaId = "unknown" },
+		{ slot = 6, bobaId = {} },
+		false,
+	},
+})
+assert(
+	inventory.carrying == true
+		and inventory.pedestals[10] == true
+		and inventory.pedestals[2] == true
+		and inventory.pedestals[9] == true,
+	"tutorial must still receive a boolean carrying flag and an occupancy map"
+)
+assert(
+	inventory.carriedBoba.bobaId == "classic_milk_tea" and inventory.carriedBoba.mutation == "Gold",
+	"normalize cataloged carried Boba details"
+)
+assert(#inventory.pedestalBobas == 3, "drop duplicate and malformed pedestal details")
+for index, expected in
+	{ { 1, "taro_pearl", "Normal" }, { 2, "matcha_latte", "Normal" }, { 10, "classic_milk_tea", "Galaxy" } }
+do
+	local row = inventory.pedestalBobas[index]
+	assert(
+		row.slot == expected[1] and row.bobaId == expected[2] and row.mutation == expected[3],
+		"normalize sorted pedestal details"
+	)
+end
+for _, raw in { {}, { bobaId = "missing" }, { bobaId = 11 }, "classic_milk_tea" } do
+	assert(normalize({ carrying = raw }).carriedBoba == nil, "reject invalid carried Boba details")
+end
+for _, raw in { { bobaId = "classic_milk_tea" }, { bobaId = "classic_milk_tea", mutation = "Invalid" } } do
+	assert(normalize({ carrying = raw }).carriedBoba.mutation == "Normal", "default carried mutation to Normal")
+end
 local arrayPedestals = normalize({
 	pedestals = { { slot = 4 }, { Slot = 10 }, { slot = 11 }, { slot = 0 }, { slot = 1.5 }, { slot = "6" } },
 }).pedestals
@@ -642,10 +726,27 @@ local function mockInstances(viewport: Vector2)
 				return self.ClassName == name
 					or (name == "BasePart" and self.ClassName == "Part")
 					or (name == "PVInstance" and (self.ClassName == "Part" or self.ClassName == "Model"))
+					or (
+						name == "GuiObject"
+						and (
+							self.ClassName == "Frame"
+							or self.ClassName == "TextButton"
+							or self.ClassName == "TextLabel"
+							or self.ClassName == "ScrollingFrame"
+						)
+					)
 			end,
 			FindFirstChild = function(self, name)
 				for _, child in self:GetChildren() do
 					if child.Name == name then
+						return child
+					end
+				end
+				return nil
+			end,
+			FindFirstChildWhichIsA = function(self, name)
+				for _, child in self:GetChildren() do
+					if child:IsA(name) then
 						return child
 					end
 				end
@@ -735,6 +836,8 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 				RebirthModal = "RebirthModal",
 				ShopModal = "ShopModal",
 				GearModal = "GearModal",
+				SellModal = "SellModal",
+				ShakerModal = "ShakerModal",
 			},
 		},
 		task = { delay = function() end },
@@ -743,12 +846,23 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 	for key, value in overrides do
 		environment[key] = value
 	end
-	for _, name in { "UITheme", "IndexModal", "RebirthModal", "ShopModal", "GearModal", "HUDController" } do
+	for _, name in
+		{
+			"UITheme",
+			"IndexModal",
+			"RebirthModal",
+			"ShopModal",
+			"GearModal",
+			"SellModal",
+			"ShakerModal",
+			"HUDController",
+		}
+	do
 		modules[name] = luau.load(clientSources[name .. ".luau"], { environment = environment })()
 	end
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
-	local requests = { upgrades = 0 }
+	local requests = { upgrades = 0, sells = {}, shakes = {} }
 	local hud = modules.HUDController.start({
 		playerGui = playerGui,
 		initial = empty,
@@ -756,6 +870,12 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 			requests.upgrades += 1
 		end,
 		requestRebirth = function() end,
+		requestSell = function(payload)
+			table.insert(requests.sells, payload)
+		end,
+		requestShake = function(payload)
+			table.insert(requests.shakes, payload)
+		end,
 		initialShakeEnabled = true,
 		setShakeEnabled = function(enabled)
 			table.insert(shakeChanges, enabled)
@@ -982,13 +1102,21 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	)
 	hud.update(empty)
 	local modalBodies: { [any]: boolean } = {}
-	for _, title in { shopTitle, speedShopTitle, "GEAR SHOP", "Index", "REBIRTH", "Codes", "Settings" } do
+	for _, title in
+		{ shopTitle, speedShopTitle, "GEAR SHOP", "Index", "REBIRTH", "Codes", "Settings", sellTitle, shakerTitle }
+	do
 		local root = query(modals, "Name", title .. "Modal")
 		assert(root.BackgroundTransparency == 1, root.Name .. " must be fully transparent")
 		assert(root.Active ~= true, root.Name .. " must let clicks pass through")
 		local body = query(root, "Name", "Body")
 		modalBodies[body] = true
-		if title == shopTitle or title == speedShopTitle or title == "GEAR SHOP" then
+		if
+			title == shopTitle
+			or title == speedShopTitle
+			or title == "GEAR SHOP"
+			or title == sellTitle
+			or title == shakerTitle
+		then
 			local bounds = rect(body, rect(root, area))
 			local scale = query(body, "ClassName", "UIScale").Scale
 			local scaledWidth, scaledHeight = bounds.width * scale, bounds.height * scale
@@ -1318,6 +1446,331 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	checkMenu(false)
 end
 
+local function checkBoothModals(clientSources: Sources, width: number, height: number)
+	local hud, gui, services, _, _, _, requests = startHUD(clientSources, width, height)
+	local modals = query(gui, "Name", "Modals")
+	local function open(key: string, title: string)
+		assert(hud.openModal(key), "missing " .. key .. " modal")
+		for _, root in modals:GetChildren() do
+			assert(root.Visible == (root.Name == title .. "Modal"), "only " .. title .. " should be visible")
+		end
+	end
+	local function modalParts(title: string)
+		local root = query(modals, "Name", title .. "Modal")
+		local body = query(root, "Name", "Body")
+		local header = query(body, "Name", "Header")
+		query(header, "Text", title)
+		for _, child in root:GetDescendants() do
+			assert(child.ClassName ~= "ViewportFrame", title .. " must have no viewport art")
+		end
+		return root, query(body, "Name", "Content"), query(header, "Text", "X")
+	end
+	local function checkList(content, list, footer)
+		assert(
+			list.ClassName == "ScrollingFrame"
+				and list.AutomaticCanvasSize == roblox.Enum.AutomaticSize.Y
+				and list.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
+			"pedestals must be reachable by vertical scrolling"
+		)
+		local body = content.Parent
+		local size = rect(content, rect(body, { x = 0, y = 0, width = width, height = height }))
+		local bounds, button = rect(list, size), rect(footer, size)
+		local scale = query(body, "ClassName", "UIScale").Scale
+		assert(
+			bounds.width * scale >= 250
+				and bounds.height * scale >= 88
+				and bounds.y + bounds.height < button.y
+				and button.y + button.height <= size.y + size.height,
+			"scrolling list and action must fit without overlap"
+		)
+	end
+	local function escape()
+		services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	end
+
+	local sellRoot, sell, sellClose = modalParts(sellTitle)
+	open("Sell", sellTitle)
+	local emptyCopy = query(sell, "Text", "Steal a Boba from the runway first!")
+	local held = query(sell, "Name", "HeldBoba")
+	local list = query(sell, "Name", "PedestalList")
+	assert(emptyCopy.Visible and not held.Visible and not list.Visible, "Sell must show the empty state")
+
+	local milk, taro = "classic_milk_tea", "taro_pearl"
+	local raw = { tutorialDone = true, carrying = { bobaId = milk, mutation = "Gold" }, pedestals = {} }
+	hud.update(normalize(raw))
+	local heldPrice = catalog.getSellPrice(milk, "Gold")
+	query(held, "Text", "Held Boba: Gold Classic Milk Tea")
+	assert(held.Visible and not emptyCopy.Visible and not list.Visible, "held-only inventory must show the held card")
+	query(held, "Text", "Sell $" .. heldPrice).Activated:Fire()
+	assert(requests.sells[1].mode == "carried" and requests.sells[1].slotIndex == nil, "held button must sell carried")
+
+	for slot = 10, 1, -1 do
+		local id = if slot == 2 then taro else milk
+		local mutation = ({
+			"Normal",
+			"Diamond",
+			"Gold",
+			"Normal",
+			"Rainbow",
+			"Normal",
+			"Normal",
+			"Galaxy",
+			"Normal",
+			"Normal",
+		})[slot]
+		table.insert(raw.pedestals, { slot = slot, bobaId = id, mutation = mutation })
+	end
+	local state = normalize(raw)
+	hud.update(state)
+	local total, count = 0, 0
+	local rows = {}
+	for _, row in list:GetChildren() do
+		if row.Name == "Pedestal" then
+			count += 1
+			rows[count] = row
+			local pedestal = state.pedestalBobas[count]
+			assert(row.LayoutOrder == count, "Sell rows must be sorted by slot")
+			query(row, "Text", "Pedestal #" .. count)
+			query(row, "Text", catalog.getBoba(pedestal.bobaId).name)
+			assert(
+				query(row, "Text", pedestal.mutation).BackgroundColor3 == catalog.getMutation(pedestal.mutation).color,
+				"Sell mutation badge must use catalog color"
+			)
+			local price = catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)
+			total += price
+			local action = query(row, "Text", "Sell $" .. price)
+			if count == 2 then
+				assert(action.Activated:count() == 1, "Sell slot needs exactly one request connection")
+				action.Activated:Fire()
+			end
+		end
+	end
+	assert(count == 10, "Sell must list all ten occupied pedestals")
+	assert(requests.sells[2].mode == "slot" and requests.sells[2].slotIndex == 2, "slot button must sell its pedestal")
+	local sellAll = query(sell, "Text", "Sell All Cafe Bobas ($" .. total .. ")")
+	assert(sellAll.Visible and list.Visible, "Sell All must be available with placed Bobas")
+	checkList(sell, list, sellAll)
+	sellAll.Activated:Fire()
+	assert(
+		requests.sells[3].mode == "all" and requests.sells[3].slotIndex == nil,
+		"Sell All must sell only placed Bobas"
+	)
+	assert(#requests.sells == 3, "Sell must send once per button activation")
+	local scrollPosition = roblox.Vector2.new(0, 120)
+	list.CanvasPosition = scrollPosition
+	local resync = table.clone(raw)
+	resync.cash = 100
+	hud.update(normalize(resync))
+	local rowCount = 0
+	for _, row in list:GetChildren() do
+		if row.Name == "Pedestal" then
+			rowCount += 1
+			assert(rows[row.LayoutOrder] == row, "identical inventory sync must preserve Sell rows")
+		end
+	end
+	assert(rowCount == count and list.CanvasPosition == scrollPosition, "Sell sync must preserve row count and scroll")
+	resync.carrying = { bobaId = taro, mutation = "Diamond" }
+	hud.update(normalize(resync))
+	query(held, "Text", "Held Boba: Diamond Taro Pearl")
+	assert(
+		rows[2].Parent == list and list.CanvasPosition == scrollPosition,
+		"held Boba updates must preserve Sell rows"
+	)
+	hud.update(empty)
+	assert(
+		rows[2].Parent == nil and list:FindFirstChild("Pedestal") == nil and not sellAll.Visible,
+		"Sell must remove stale rows"
+	)
+	sellClose.Activated:Fire()
+	assert(not sellRoot.Visible, "X must close Sell")
+	open("Sell", sellTitle)
+	escape()
+	assert(not sellRoot.Visible, "Escape must close Sell")
+
+	local shakerRoot, shaker, shakerClose = modalParts(shakerTitle)
+	local choices = query(shaker, "Name", "ShakeChoices")
+	local helper = query(choices, "Text", "Place 3+ of the same Boba on your pedestals to shake!")
+	local shake = query(shaker, "Text", "SHAKE!")
+	open("Shaker", shakerTitle)
+	assert(
+		helper.Visible and not shake.Interactable and shake.BackgroundColor3 == theme.Palette.muted,
+		"empty Shaker must show help and disable SHAKE!"
+	)
+	hud.update(state)
+	assert(not helper.Visible, "a group with at least three eligible Bobas must hide the helper")
+	query(shaker, "Text", "Combine 3+ of the same Boba for a higher mutation! More Bobas = higher chance.")
+	checkList(shaker, choices, shake)
+
+	local function getChips()
+		local chips = {}
+		local count = 0
+		for _, chip in choices:GetChildren() do
+			if chip.ClassName == "TextButton" then
+				count += 1
+				for _, label in chip:GetChildren() do
+					local slot = tonumber(string.match(label.Text, "^Pedestal #(%d+)$"))
+					if slot then
+						chips[slot] = chip
+					end
+				end
+			end
+		end
+		return chips, count
+	end
+	local chips, chipCount = getChips()
+	assert(chips[8] == nil and chipCount == 9, "Shaker must exclude the Galaxy pedestal")
+	for _, pedestal in state.pedestalBobas do
+		if pedestal.slot ~= 8 then
+			local chip = assert(chips[pedestal.slot], "Shaker must show every upgradeable pedestal")
+			query(chip, "Text", catalog.getBoba(pedestal.bobaId).name)
+			assert(
+				query(chip, "Text", pedestal.mutation).BackgroundColor3 == catalog.getMutation(pedestal.mutation).color,
+				"Shaker chip mutation badge must use catalog color"
+			)
+		end
+	end
+	assert(chips[2].LayoutOrder > chips[10].LayoutOrder, "Shaker must group matching Bobas together")
+
+	chips[10].Activated:Fire()
+	chips[3].Activated:Fire()
+	assert(chips[10].BackgroundColor3 ~= chips[1].BackgroundColor3, "selected chips must be highlighted")
+	assert(not shake.Interactable, "fewer than three selected Bobas must disable SHAKE!")
+	shake.Activated:Fire()
+	assert(#requests.shakes == 0, "disabled SHAKE! must send nothing")
+	chips[5].Activated:Fire()
+	assert(shake.Interactable, "three of one Boba with mixed mutations must enable SHAKE!")
+	local function checkChance(count: number, mutation: string)
+		query(
+			shaker,
+			"Text",
+			string.format("%d selected — %.0f%% upgrade chance", count, catalog.getShakeSuccessChance(count) * 100)
+		)
+		local nextMutation = catalog.getNextMutation(mutation)
+		local badge = query(shaker, "Text", "Next: " .. nextMutation.id)
+		assert(
+			badge.Visible and badge.BackgroundColor3 == nextMutation.color,
+			"Shaker target must follow the highest mutation"
+		)
+	end
+	checkChance(3, "Rainbow")
+	chips[1].Activated:Fire()
+	checkChance(4, "Rainbow")
+	chips[4].Activated:Fire()
+	checkChance(5, "Rainbow")
+	chips[7].Activated:Fire()
+	checkChance(6, "Rainbow")
+	chips[9].Activated:Fire()
+	checkChance(7, "Rainbow")
+	chips[5].Activated:Fire()
+	checkChance(6, "Gold")
+	choices.CanvasPosition = scrollPosition
+	hud.update(normalize(resync))
+	assert(shake.Interactable, "identical pedestal sync must preserve Shaker selection")
+	checkChance(6, "Gold")
+	local syncedChips, syncedCount = getChips()
+	assert(
+		syncedCount == chipCount and choices.CanvasPosition == scrollPosition,
+		"Shaker sync must preserve chip count and scroll"
+	)
+	local selectedSlots = { [1] = true, [3] = true, [4] = true, [7] = true, [9] = true, [10] = true }
+	for slot, chip in chips do
+		local expectedColor = if selectedSlots[slot] then theme.Palette.settings else theme.Palette.tile
+		assert(
+			chip == syncedChips[slot] and chip.BackgroundColor3 == expectedColor,
+			"Shaker sync must preserve chips and highlights"
+		)
+	end
+	shake.Activated:Fire()
+	assert(#requests.shakes == 1, "enabled SHAKE! must send one request")
+	local selection = requests.shakes[1]
+	assert(
+		next(selection) == "slotIndices"
+			and next(selection, "slotIndices") == nil
+			and table.concat(selection.slotIndices, ",") == "1,3,4,7,9,10"
+			and #selection.slotIndices == 6,
+		"SHAKE! must send exactly the selected slots in ascending order"
+	)
+	for index in selection.slotIndices do
+		assert(
+			type(index) == "number" and index % 1 == 0 and index >= 1 and index <= 6,
+			"shake slots must be a dense array"
+		)
+	end
+	chips[2].Activated:Fire()
+	assert(
+		not shake.Interactable and chips[1].BackgroundColor3 == theme.Palette.tile,
+		"a different Boba must replace the selection"
+	)
+	query(shaker, "Text", "1 selected — pick 3+ matching Bobas")
+	shake.Activated:Fire()
+	assert(#requests.shakes == 1, "incompatible selections must send nothing")
+
+	local function checkCleared(reason: string)
+		assert(not shake.Interactable, reason)
+		local current = getChips()
+		for _, chip in current do
+			assert(chip.BackgroundColor3 == theme.Palette.tile, reason)
+		end
+		query(shaker, "Text", "Pick 3+ matching Bobas")
+		shake.Activated:Fire()
+		assert(#requests.shakes == 1, "cleared Shaker selection must send nothing")
+	end
+
+	for _, slot in { 10, 1, 3 } do
+		chips[slot].Activated:Fire()
+	end
+	local result = table.clone(raw.pedestals)
+	table.remove(result, 1) -- Slot 10
+	table.remove(result, 7) -- Slot 3
+	hud.update(normalize({ pedestals = result }))
+	local remaining = getChips()
+	assert(remaining[10] == nil and remaining[3] == nil and remaining[1], "Shaker must remove consumed slots")
+	checkCleared("removing selected slots must clear Shaker selection")
+
+	for _, replacement in
+		{
+			{ slot = 10, bobaId = milk, mutation = "Galaxy" },
+			{ slot = 10, bobaId = taro, mutation = "Normal" },
+		}
+	do
+		hud.update(state)
+		local eligible = getChips()
+		for _, slot in { 10, 1, 3 } do
+			eligible[slot].Activated:Fire()
+		end
+		assert(shake.Interactable, "three eligible Bobas must enable SHAKE! before a slot changes")
+		local changed = table.clone(raw.pedestals)
+		changed[1] = replacement
+		hud.update(normalize({ pedestals = changed }))
+		local updated = getChips()
+		if replacement.mutation == "Galaxy" then
+			assert(updated[10] == nil, "Shaker must drop a selected slot that becomes Galaxy")
+		else
+			query(updated[10], "Text", "Taro Pearl")
+		end
+		checkCleared("changing a selected slot must clear Shaker selection")
+	end
+
+	hud.update(normalize({ pedestals = { raw.pedestals[1], raw.pedestals[3], raw.pedestals[9], raw.pedestals[10] } }))
+	assert(helper.Visible, "Shaker must show help when no variant has three eligible Bobas")
+	local chip = query(choices, "Name", "PedestalChoice")
+	chip.Activated:Fire()
+	open("Sell", sellTitle)
+	query(shaker, "Text", "Pick 3+ matching Bobas")
+	open("Shaker", shakerTitle)
+	query(shaker, "Text", "Pick 3+ matching Bobas")
+	chip.Activated:Fire()
+	shakerClose.Activated:Fire()
+	assert(not shakerRoot.Visible, "X must close Shaker")
+	open("Shaker", shakerTitle)
+	query(shaker, "Text", "Pick 3+ matching Bobas")
+	chip.Activated:Fire()
+	escape()
+	assert(not shakerRoot.Visible, "Escape must close Shaker")
+	open("Shaker", shakerTitle)
+	query(shaker, "Text", "Pick 3+ matching Bobas")
+end
+
 local function checkBooths(clientSources: Sources)
 	local hud, gui, services, newInstance, environment = startHUD(clientSources, 375, 667)
 	local modals = query(gui, "Name", "Modals")
@@ -1402,7 +1855,7 @@ local function checkBooths(clientSources: Sources)
 	tags[sell] = true
 	added:Fire(sell)
 	sell.Triggered:Fire(player)
-	expectModal("REBIRTHModal", "streamed tagged SellBooth must switch SpeedShop to Rebirth")
+	expectModal(sellTitle .. "Modal", "streamed tagged SellBooth must switch SpeedShop to Sell")
 	closeModal()
 	sell.Triggered:Fire(newInstance("Player"))
 	expectModal(nil, "another player must not open a modal")
@@ -1427,8 +1880,15 @@ local function checkBooths(clientSources: Sources)
 	local badge = query(query(menu, "Text", "Index"), "ClassName", "TextLabel")
 	assert(badge.Visible, "new discovery must show the Index badge")
 	shaker.Triggered:Fire(player)
-	expectModal("IndexModal", "late untagged BobaShakerBooth must fall back to its model name")
-	assert(not badge.Visible, "booth opening must clear the Index badge")
+	expectModal(shakerTitle .. "Modal", "late untagged BobaShakerBooth must open Shaker")
+	assert(badge.Visible, "opening Shaker must preserve the Index badge")
+	query(menu, "Text", "Index").Activated:Fire()
+	expectModal("IndexModal", "left-menu Index must open Index")
+	assert(not badge.Visible, "opening Index must clear the Index badge")
+	query(menu, "Text", "Rebirth").Activated:Fire()
+	expectModal("REBIRTHModal", "left-menu Rebirth must open Rebirth")
+	query(menu, "Text", "Shop").Activated:Fire()
+	expectModal(shopTitle .. "Modal", "left-menu Shop must open Shop")
 
 	local gearAnchor = named("Part", "PromptAnchor", named("Model", "GearBooth", booths))
 	local gear = named("ProximityPrompt", "BoothPrompt", nil)
@@ -1470,7 +1930,7 @@ local function checkBooths(clientSources: Sources)
 
 	listener = boothsModule.start(deps)
 	shaker.Triggered:Fire(player)
-	expectModal("IndexModal", "existing untagged booth prompt must be scanned at boot")
+	expectModal(shakerTitle .. "Modal", "existing untagged booth prompt must be scanned at boot")
 	listener.destroy()
 end
 
@@ -1938,6 +2398,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local lastUrgencyShake: boolean? = nil
 	local toggleShake: ((boolean) -> ())? = nil
 	local requestUpgrade: (() -> ())? = nil
+	local payloadCallbacks: { [string]: ({ [string]: any }) -> () } = {}
 	local function openModal()
 		return true
 	end
@@ -1954,6 +2415,8 @@ local function checkRemoteBinding(clientSources: Sources)
 					initialShake = deps.initialShakeEnabled
 					toggleShake = deps.setShakeEnabled
 					requestUpgrade = deps.requestUpgrade
+					payloadCallbacks.SellBoba = deps.requestSell
+					payloadCallbacks.ShakeBobas = deps.requestShake
 					return {
 						openModal = openModal,
 						setShakeEnabled = function(value)
@@ -2040,6 +2503,27 @@ local function checkRemoteBinding(clientSources: Sources)
 	replicated.ChildAdded:Fire(folder)
 	upgrade()
 	assert(upgradeCalls == 1, "requestUpgrade must fire UpgradeSpeed")
+	for name, payload in { SellBoba = { mode = "slot", slotIndex = 9 }, ShakeBobas = { slotIndices = { 1, 4, 7 } } } do
+		local callback = assert(payloadCallbacks[name], "HUD must receive the " .. name .. " request callback")
+		callback(payload)
+		local event = newInstance("RemoteEvent")
+		event.Name = name
+		event.Parent = folder
+		local calls = 0
+		event.FireServer = function(_, ...)
+			assert(select("#", ...) == 1 and (...) == payload, name .. " must forward exactly one table payload")
+			calls += 1
+		end
+		callback(payload)
+		assert(calls == 0, name .. " must wait for a bound remote")
+		folder.ChildAdded:Fire(event)
+		callback(payload)
+		assert(calls == 1, name .. " must send when bound")
+		event.Parent = nil
+		folder.ChildRemoved:Fire(event)
+		callback(payload)
+		assert(calls == 1, name .. " must stop sending when unbound")
+	end
 	folder.ChildAdded:Fire(stateSync)
 	replicated.ChildAdded:Fire(folder)
 	stateSync.OnClientEvent:Fire({ cash = 123 })
@@ -2102,6 +2586,9 @@ checkHUD(sources, 667, 375)
 checkHUD(sources, 375, 667)
 checkHUD(sources, 667, 339) -- 375px landscape with a 36px top inset
 checkHUD(sources, 667, 317, 39) -- 375px landscape with a 58px top inset
+checkBoothModals(sources, 1280, 720)
+checkBoothModals(sources, 667, 375)
+checkBoothModals(sources, 375, 667)
 checkBooths(sources)
 checkRemoteBinding(sources)
 
@@ -2182,11 +2669,26 @@ reject(
 	"Upgrade must call requestUpgrade once"
 )
 
+reject("BoothPrompts.luau", 'SellBooth = "Sell"', 'SellBooth = "Rebirth"', "must switch SpeedShop to Sell", checkBooths)
 reject(
 	"BoothPrompts.luau",
-	'SellBooth = "Rebirth"',
-	'SellBooth = "Shop"',
-	"must switch SpeedShop to Rebirth",
+	'BobaShakerBooth = "Shaker"',
+	'BobaShakerBooth = "Index"',
+	"BobaShakerBooth must open Shaker",
+	checkBooths
+)
+reject(
+	"HUDController.luau",
+	'bindModal("Rebirth", 3, palette.rebirth, rebirth)',
+	'bindModal("Rebirth", 3, palette.rebirth, sell)',
+	"left-menu Rebirth must open Rebirth",
+	checkBooths
+)
+reject(
+	"HUDController.luau",
+	'bindModal("Index", 2, palette.index, indexModal)',
+	'bindModal("Index", 2, palette.index, shaker)',
+	"left-menu Index must open Index",
 	checkBooths
 )
 reject(
@@ -2207,7 +2709,7 @@ reject(
 	"BoothPrompts.luau",
 	"GetInstanceAddedSignal(TAG):Connect(bind)",
 	"GetInstanceAddedSignal(TAG):Connect(function() end)",
-	"must switch SpeedShop to Rebirth",
+	"must switch SpeedShop to Sell",
 	checkBooths
 )
 reject(
@@ -2258,6 +2760,81 @@ reject(
 	"events.Rebirth:FireServer()",
 	"events.Rebirth:FireServer(1)",
 	"unsupported request receiver or arguments"
+)
+for request in payloadRequests do
+	local call = "events." .. request .. ":FireServer(payload)"
+	for _, invalid in
+		{
+			"events." .. request .. ":FireServer(payload, {})",
+			"events." .. request .. ":FireServer(1)",
+			'events["' .. request .. '"]:FireServer(payload)',
+			call .. "\n\t\t\t" .. call,
+		}
+	do
+		reject("init.client.luau", call, invalid, "unsupported request receiver or arguments")
+	end
+	reject("init.client.luau", call, "events." .. request .. ":FireServer()", "disallowed request " .. request)
+	reject("init.client.luau", call, "do end", "missing or duplicate request " .. request)
+end
+
+local function checkPortraitBoothModals(clientSources: Sources)
+	checkBoothModals(clientSources, 375, 667)
+end
+reject(
+	"SellModal.luau",
+	'requestSell({ mode = "slot", slotIndex = slot })',
+	'requestSell({ mode = "slot", slotIndex = 1 })',
+	"slot button must sell its pedestal",
+	checkPortraitBoothModals
+)
+reject(
+	"SellModal.luau",
+	"local pedestalsChanged = not Theme.samePedestalBobas(previousPedestals, pedestals)",
+	"local pedestalsChanged = true",
+	"identical inventory sync must preserve Sell rows",
+	checkPortraitBoothModals
+)
+reject(
+	"ShakerModal.luau",
+	"if Theme.samePedestalBobas(previousPedestals, pedestals) then\n\t\t\treturn",
+	"if Theme.samePedestalBobas(previousPedestals, pedestals) then\n\t\t\tclearSelection()\n\t\t\treturn",
+	"identical pedestal sync must preserve Shaker selection",
+	checkPortraitBoothModals
+)
+reject(
+	"ShakerModal.luau",
+	"helper.Visible = not canFuse\n\t\tclearSelection()",
+	"helper.Visible = not canFuse",
+	"removing selected slots must clear Shaker selection",
+	checkPortraitBoothModals
+)
+reject(
+	"UITheme.luau",
+	" or old.mutation ~= boba.mutation",
+	"",
+	"Shaker must drop a selected slot that becomes Galaxy",
+	checkPortraitBoothModals
+)
+reject(
+	"ShakerModal.luau",
+	"if root.Visible and shake.Interactable then",
+	"if root.Visible then",
+	"disabled SHAKE! must send nothing",
+	checkPortraitBoothModals
+)
+reject(
+	"ShakerModal.luau",
+	"if selectedBobaId ~= id then",
+	"if selectedBobaId == nil then",
+	"a different Boba must replace the selection",
+	checkPortraitBoothModals
+)
+reject(
+	"ShakerModal.luau",
+	"if Catalog.getNextMutation(pedestal.mutation) then",
+	"if Catalog.getMutation(pedestal.mutation) then",
+	"Shaker must exclude the Galaxy pedestal",
+	checkPortraitBoothModals
 )
 reject("init.client.luau", 'remote.Name == "StateSync"', 'remote.Name == "Toast"', "missing StateSync listener")
 reject("ShopModal.luau", "--!strict", "--!nonstrict", "missing --!strict")
