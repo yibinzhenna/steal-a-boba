@@ -1,0 +1,399 @@
+--!strict
+
+export type Discoveries = { [string]: { [string]: boolean } }
+
+export type Snapshot = {
+	cash: number,
+	cashPerSecond: number,
+	speedLevel: number,
+	walkSpeed: number,
+	rebirthTier: number,
+	tutorialDone: boolean,
+	carrying: boolean,
+	tutorialStep: "grab" | "return",
+	index: Discoveries,
+	rushHourEndsAt: number?,
+	rushHourRemaining: number?,
+	baseIndex: number?,
+	ownedGear: { [string]: boolean },
+	rebirthRequiredBobas: { string }?,
+}
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local Theme = {}
+local rgb = Color3.fromRGB
+Theme.Palette = table.freeze({
+	outline = rgb(12, 14, 23),
+	shop = rgb(74, 205, 65),
+	index = rgb(64, 176, 251),
+	rebirth = rgb(255, 190, 53),
+	codes = rgb(93, 112, 147),
+	cash = rgb(109, 247, 110),
+	speed = rgb(241, 246, 255),
+	body = rgb(33, 43, 64),
+	tile = rgb(59, 73, 101),
+	dark = rgb(23, 31, 48),
+	muted = rgb(113, 127, 152),
+	warning = rgb(255, 172, 81),
+	red = rgb(240, 64, 72),
+})
+Theme.Font = (Enum.Font :: any).FredokaOne or Enum.Font.GothamBlack
+Theme.CompactWidth = 550
+Theme.MenuGutter = 129
+Theme.CompactMenuHeight = 59
+Theme.BannerHeight = 35
+Theme.ToastHeight = 38
+Theme.MessageGap = 7
+Theme.Gear = table.freeze({
+	table.freeze({ id = "BobaStrawBat", name = "Boba Straw Bat" }),
+	table.freeze({ id = "TapiocaTrap", name = "Tapioca Trap" }),
+})
+
+function Theme.money(amount: number): string
+	local suffixes = { "K", "M", "B", "T", "Qa", "Qi" }
+	local magnitude = math.abs(amount)
+	local sign = if amount < 0 then "-" else ""
+	if magnitude < 1000 then
+		return sign .. "$" .. tostring(math.floor(magnitude))
+	end
+	for index, suffix in suffixes do
+		local scaled = magnitude / (1000 ^ index)
+		if scaled < 999.95 or index == #suffixes then
+			local formatted = if scaled < 1000 then string.format("%.1f", scaled) else string.format("%.1e", scaled)
+			return sign .. "$" .. string.gsub(formatted, "%.0$", "") .. suffix
+		end
+	end
+	return "$0"
+end
+
+function Theme.time(seconds: number): string
+	local whole = math.max(0, math.ceil(seconds))
+	return string.format("%.0f:%02d", math.floor(whole / 60), whole % 60)
+end
+
+function Theme.round(gui: GuiObject, radius: number)
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, radius)
+	corner.Parent = gui
+end
+
+function Theme.outline(gui: GuiObject, thickness: number): UIStroke
+	local stroke = Instance.new("UIStroke")
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Color = Theme.Palette.outline
+	stroke.Thickness = thickness
+	stroke.Parent = gui
+	return stroke
+end
+
+function Theme.gloss(gui: GuiObject)
+	local gradient = Instance.new("UIGradient")
+	gradient.Rotation = 90
+	gradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+		ColorSequenceKeypoint.new(0.47, rgb(248, 248, 248)),
+		ColorSequenceKeypoint.new(0.5, rgb(224, 224, 224)),
+		ColorSequenceKeypoint.new(1, rgb(181, 185, 200)),
+	})
+	gradient.Parent = gui
+end
+
+local function textStyle(object: TextLabel | TextButton | TextBox, text: string, size: number)
+	local gui = object :: any
+	gui.Font = Theme.Font
+	gui.Text = text
+	gui.TextSize = size
+	gui.TextColor3 = Color3.new(1, 1, 1)
+	gui.TextStrokeColor3 = Theme.Palette.outline
+	gui.TextStrokeTransparency = 0
+end
+
+function Theme.label(parent: Instance, text: string, size: number): TextLabel
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	textStyle(label, text, size)
+	label.Parent = parent
+	return label
+end
+
+function Theme.fitText(gui: TextLabel | TextButton, maxSize: number)
+	(gui :: any).TextScaled = true
+	local limit = Instance.new("UITextSizeConstraint")
+	limit.MinTextSize = 10
+	limit.MaxTextSize = maxSize
+	limit.Parent = gui
+end
+
+function Theme.searchBox(parent: Instance): TextBox
+	local box = Instance.new("TextBox")
+	textStyle(box, "", 22)
+	box.Name = "Search"
+	box.PlaceholderText = "Search..."
+	box.PlaceholderColor3 = rgb(194, 208, 228)
+	box.ClearTextOnFocus = false
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.BackgroundColor3 = Theme.Palette.dark
+	Theme.round(box, 10)
+	Theme.outline(box, 3)
+	local padding = Instance.new("UIPadding")
+	padding.PaddingLeft = UDim.new(0, 12)
+	padding.PaddingRight = UDim.new(0, 12)
+	padding.Parent = box
+	box.Parent = parent
+	return box
+end
+
+function Theme.panel(parent: Instance, name: string, color: Color3, radius: number, thickness: number): Frame
+	local frame = Instance.new("Frame")
+	frame.Name = name
+	frame.BackgroundColor3 = color
+	Theme.round(frame, radius)
+	Theme.outline(frame, thickness)
+	frame.Parent = parent
+	return frame
+end
+
+function Theme.button(parent: Instance, text: string, color: Color3, textSize: number): TextButton
+	local button = Instance.new("TextButton")
+	button.AutoButtonColor = false
+	button.BackgroundColor3 = color
+	textStyle(button, text, textSize)
+	Theme.round(button, 11)
+	Theme.outline(button, 4)
+	Theme.gloss(button)
+
+	local scale = Instance.new("UIScale")
+	scale.Parent = button
+	local tween: Tween? = nil
+	local hovered = false
+	local pressed = false
+	local function animate()
+		if tween then
+			tween:Cancel()
+			tween:Destroy()
+		end
+		local target = if not button.Interactable then 1 elseif pressed then 0.94 elseif hovered then 1.035 else 1
+		local nextTween = TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad), { Scale = target })
+		tween = nextTween
+		nextTween:Play()
+	end
+	button.MouseEnter:Connect(function()
+		hovered = true
+		animate()
+	end)
+	button.MouseLeave:Connect(function()
+		hovered = false
+		pressed = false
+		animate()
+	end)
+	button.InputBegan:Connect(function(input)
+		if
+			input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch
+		then
+			pressed = true
+			animate()
+		end
+	end)
+	button.InputEnded:Connect(function(input)
+		if
+			input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch
+		then
+			pressed = false
+			animate()
+		end
+	end)
+	button:GetPropertyChangedSignal("Interactable"):Connect(animate)
+	button.Destroying:Connect(function()
+		if tween then
+			tween:Destroy()
+		end
+	end)
+	button.Parent = parent
+	return button
+end
+
+function Theme.badge(button: TextButton): TextLabel
+	local badge = Theme.label(button, "", 15)
+	badge.AnchorPoint = Vector2.new(1, 0)
+	badge.Position = UDim2.new(1, 9, 0, -6)
+	badge.Size = UDim2.fromOffset(26, 26)
+	badge.BackgroundColor3 = Theme.Palette.red
+	badge.BackgroundTransparency = 0
+	badge.Visible = false
+	badge.ZIndex = button.ZIndex + 1
+	Theme.round(badge, 13)
+	Theme.outline(badge, 2)
+	return badge
+end
+
+function Theme.progress(parent: Instance, color: Color3, textSize: number): (Frame, Frame, TextLabel)
+	local track = Theme.panel(parent, "Progress", Theme.Palette.dark, 11, 3)
+	local fill = Instance.new("Frame")
+	fill.Name = "Fill"
+	fill.BackgroundColor3 = color
+	fill.Size = UDim2.fromScale(0, 1)
+	Theme.round(fill, 10)
+	Theme.gloss(fill)
+	fill.Parent = track
+	local label = Theme.label(track, "", textSize)
+	label.Size = UDim2.fromScale(1, 1)
+	label.ZIndex = track.ZIndex + 1
+	return track, fill, label
+end
+
+local function modalHeader(body: Frame, title: string, color: Color3): (Frame, TextButton)
+	local header = Theme.panel(body, "Header", color, 15, 4)
+	header.Size = UDim2.new(1, 0, 0, 66)
+	Theme.gloss(header)
+
+	local sheen = Instance.new("Frame")
+	sheen.Name = "Sheen"
+	sheen.Size = UDim2.fromScale(1, 1)
+	sheen.BackgroundColor3 = Color3.new(1, 1, 1)
+	sheen.ClipsDescendants = true
+	Theme.round(sheen, 15)
+	sheen.Parent = header
+	local light = Instance.new("UIGradient")
+	light.Rotation = 26
+	light.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.42, 1),
+		NumberSequenceKeypoint.new(0.49, 0.72),
+		NumberSequenceKeypoint.new(0.56, 1),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	light.Offset = Vector2.new(-1, 0)
+	light.Parent = sheen
+
+	local heading = Theme.label(header, title, 34)
+	heading.Position = UDim2.fromOffset(18, 0)
+	heading.Size = UDim2.new(1, -100, 1, 0)
+	heading.TextXAlignment = Enum.TextXAlignment.Left
+	local close = Theme.button(header, "X", Theme.Palette.red, 26)
+	close.AnchorPoint = Vector2.new(1, 0.5)
+	close.Position = UDim2.new(1, -7, 0.5, 0)
+	close.Size = UDim2.fromOffset(62, 55)
+
+	local sweep = TweenService:Create(
+		light,
+		TweenInfo.new(1.7, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1, false, 2.5),
+		{ Offset = Vector2.new(1, 0) }
+	)
+	local overlay = body.Parent :: Frame
+	overlay:GetPropertyChangedSignal("Visible"):Connect(function()
+		if overlay.Visible then
+			light.Offset = Vector2.new(-1, 0)
+			sweep:Play()
+		else
+			sweep:Cancel()
+		end
+	end)
+	overlay.Destroying:Connect(function()
+		sweep:Destroy()
+	end)
+	return header, close
+end
+
+function Theme.modal(
+	parent: Instance,
+	title: string,
+	color: Color3,
+	width: number,
+	height: number
+): (Frame, Frame, Frame, TextButton, Frame)
+	local root = Instance.new("Frame")
+	root.Name = title .. "Modal"
+	root.Size = UDim2.fromScale(1, 1)
+	root.BackgroundColor3 = Theme.Palette.outline
+	root.BackgroundTransparency = 0.35
+	root.Active = true
+	root.Visible = false
+	root.Parent = parent
+
+	local body = Theme.panel(root, "Body", Theme.Palette.body, 15, 4)
+	body.AnchorPoint = Vector2.new(0.5, 0.5)
+	body.Position = UDim2.fromScale(0.5, 0.5)
+	body.Size = UDim2.fromOffset(width, height)
+	body.BackgroundTransparency = 0.08
+	local scale = Instance.new("UIScale")
+	scale.Parent = body
+	local function resize()
+		local available = root.AbsoluteSize
+		local compact = available.X < Theme.CompactWidth
+		local left = if compact then 10 else Theme.MenuGutter
+		local top = if compact
+			then Theme.CompactMenuHeight + 3 + Theme.BannerHeight + Theme.ToastHeight + 2 * Theme.MessageGap
+			else 6
+		local bodyHeight = body.Size.Y.Offset
+		scale.Scale =
+			math.clamp(math.min((available.X - left - 10) / width, (available.Y - top - 6) / bodyHeight), 0.1, 1.2)
+		body.Position = UDim2.fromOffset(
+			math.max(available.X / 2, left + width * scale.Scale / 2),
+			math.max(available.Y / 2, top + bodyHeight * scale.Scale / 2)
+		)
+	end
+	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+	body:GetPropertyChangedSignal("Size"):Connect(resize)
+	resize()
+
+	local header, close = modalHeader(body, title, color)
+	local content = Instance.new("Frame")
+	content.Name = "Content"
+	content.BackgroundTransparency = 1
+	content.Position = UDim2.fromOffset(16, 75)
+	content.Size = UDim2.new(1, -32, 1, -87)
+	content.Parent = body
+	return root, header, content, close, body
+end
+
+function Theme.bobaViewport(parent: Instance, assetName: string, silhouette: boolean): ViewportFrame?
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local bobas = assets and assets:FindFirstChild("Bobas")
+	local source = bobas and bobas:FindFirstChild(assetName)
+	if not source or not source:IsA("Model") or not source:FindFirstChildWhichIsA("BasePart", true) then
+		return nil
+	end
+	local clone = source:Clone()
+	if not clone then
+		return nil
+	end
+	for _, child in clone:GetDescendants() do
+		if child:IsA("LuaSourceContainer") or child:IsA("LayerCollector") then
+			child:Destroy()
+		elseif silhouette then
+			if child:IsA("Decal") or child:IsA("SurfaceAppearance") then
+				child:Destroy()
+			elseif child:IsA("BasePart") then
+				child.Color = Theme.Palette.outline
+				child.Material = Enum.Material.SmoothPlastic
+				child.Reflectance = 0
+				child.Transparency = 0
+				if child:IsA("MeshPart") then
+					child.TextureID = ""
+				end
+			elseif child:IsA("SpecialMesh") then
+				child.TextureId = ""
+			end
+		end
+	end
+	local frame = Instance.new("ViewportFrame")
+	frame.BackgroundTransparency = 1
+	frame.Ambient = rgb(200, 200, 200)
+	frame.LightDirection = Vector3.new(-1, -1, -1)
+	clone.Parent = frame
+	local bounds, size = clone:GetBoundingBox()
+	local direction = Vector3.new(0.62, 0.33, 1).Unit
+	local camera = Instance.new("Camera")
+	camera.FieldOfView = 35
+	camera.CFrame = CFrame.lookAt(bounds.Position + direction * size.Magnitude * 1.55, bounds.Position)
+	camera.Parent = frame
+	frame.CurrentCamera = camera
+	frame.Parent = parent
+	return frame
+end
+
+return Theme

@@ -1,0 +1,883 @@
+--!strict
+
+local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local roblox = require("@lune/roblox")
+
+type Sources = { [string]: string }
+
+local clientPath = "src/client/"
+local files = {
+	"init.client.luau",
+	"UITheme.luau",
+	"HUDController.luau",
+	"RebirthModal.luau",
+	"IndexModal.luau",
+	"ShopModal.luau",
+	"TutorialArrows.luau",
+}
+local definitions = luau.load(fs.readFile("src/shared/Remotes.luau"))().Definitions
+local banned = {
+	"rbxasset",
+	"assetid",
+	"assetdelivery.roblox.com",
+	"marketplace.roblox.com/asset",
+	"roblox.com/asset",
+	"robux",
+	"gamepass",
+	"game pass",
+	"developerproduct",
+	"developer product",
+	"productid",
+	"premium currency",
+	"marketplaceservice",
+}
+local forbiddenCodepoints = {
+	{ 0x1100, 0x11FF }, -- Hangul Jamo
+	{ 0x2E80, 0x2FFF }, -- CJK radicals and description characters
+	{ 0x3000, 0x31FF }, -- CJK punctuation, kana, Bopomofo and Hangul compatibility Jamo
+	{ 0x3200, 0x33FF }, -- Enclosed CJK letters and CJK compatibility
+	{ 0x3400, 0x4DBF }, -- Han extension A
+	{ 0x4E00, 0x9FFF }, -- Han
+	{ 0xA960, 0xA97F }, -- Hangul Jamo extended A
+	{ 0xAC00, 0xD7FF }, -- Hangul syllables and Jamo extended B
+	{ 0xF900, 0xFAFF }, -- Han compatibility ideographs
+	{ 0xFE30, 0xFE4F }, -- CJK compatibility forms
+	{ 0xFF00, 0xFFEF }, -- Halfwidth and fullwidth forms
+	{ 0x1AFF0, 0x1B16F }, -- Kana supplements
+	{ 0x20000, 0x2FFFF }, -- Han extensions and compatibility supplement
+	{ 0x30000, 0x323AF }, -- Han extensions G and H
+}
+local artNames = { "cup", "coin", "straw", "pearl", "lid" }
+local mutations = { "Normal", "Gold", "Diamond", "Rainbow", "Galaxy" }
+local allowedRequests = { UpgradeSpeed = true, Rebirth = true }
+
+local function expect(source: string, fragment: string, reason: string)
+	assert(string.find(source, fragment, 1, true), reason .. " missing " .. fragment)
+end
+
+local function checkFrameName(file: string, name: string)
+	local words = string.lower((string.gsub(name, "(%l)(%u)", "%1 %2")))
+	for _, word in artNames do
+		assert(not string.find(words, "%f[%a]" .. word .. "%f[^%a]"), file .. " decorative frame " .. name)
+	end
+end
+
+local function validateSource(file: string, source: string)
+	if string.match(file, "%.luau$") then
+		assert(string.match(source, "^%-%-!strict\r?\n"), file .. " missing --!strict")
+		luau.compile(source)
+	end
+	local lower = string.lower(source)
+	for _, phrase in banned do
+		assert(not string.find(lower, phrase, 1, true), file .. " banned text " .. phrase)
+	end
+	for _, word in { "brainrot", "egg", "eggs" } do
+		assert(not string.find(lower, "%f[%a]" .. word .. "%f[^%a]"), file .. " forbidden UI copy " .. word)
+	end
+	for _, codepoint in utf8.codes(source) do
+		for _, range in forbiddenCodepoints do
+			assert(codepoint < range[1] or codepoint > range[2], file .. " contains CJK characters")
+		end
+	end
+
+	for variable in string.gmatch(source, "local%s+([%w_]+)%s*=%s*Instance%.new%s*%(%s*['\"]Frame['\"]") do
+		checkFrameName(file, variable)
+		for name in string.gmatch(source, "%f[%w_]" .. variable .. "%.Name%s*=%s*['\"]([^'\"]+)['\"]") do
+			checkFrameName(file, name)
+		end
+	end
+	for name in string.gmatch(source, "Theme%.panel%s*%(%s*[^,]+,%s*['\"]([^'\"]+)['\"]") do
+		checkFrameName(file, name)
+	end
+end
+
+local function validateRemotes(sources: Sources)
+	local requests: { [string]: number } = {}
+	local function checkEvent(name: string)
+		assert(definitions[name] == "RemoteEvent", "unknown remote " .. name)
+	end
+	for file, source in sources do
+		for name in string.gmatch(source, "remote%.Name%s*==%s*['\"]([^'\"]+)['\"]") do
+			checkEvent(name)
+		end
+		for name in string.gmatch(source, "%f[%w_]events%.([%w_]+)") do
+			checkEvent(name)
+		end
+		for name in string.gmatch(source, "%f[%w_]events%s*%[%s*['\"]([^'\"]+)['\"]") do
+			checkEvent(name)
+		end
+		for name in string.gmatch(source, "Remotes%.getRemote%s*%(%s*['\"]([^'\"]+)['\"]") do
+			checkEvent(name)
+		end
+		for name in string.gmatch(source, "%.Remotes%.([%w_]+)") do
+			checkEvent(name)
+		end
+		for _, method in { "FindFirstChild", "WaitForChild" } do
+			local lookup = "%f[%w_][Rr]emotes?%s*:%s*" .. method .. "%s*%(%s*['\"]([^'\"]+)['\"]"
+			for name in string.gmatch(source, lookup) do
+				checkEvent(name)
+			end
+		end
+
+		assert(not string.find(source, "InvokeServer", 1, true), file .. " has an unsupported server invocation")
+		local found = 0
+		for name in string.gmatch(source, "events%.([%w_]+)%s*:%s*FireServer%s*%(%s*%)") do
+			assert(allowedRequests[name], "disallowed request " .. name)
+			requests[name] = (requests[name] or 0) + 1
+			found += 1
+		end
+		local _, fireCount = string.gsub(source, "%f[%w_]FireServer%f[^%w_]", "")
+		assert(fireCount == found, file .. " has an unsupported request receiver or arguments")
+	end
+	for request in allowedRequests do
+		assert(requests[request] == 1, "missing or duplicate request " .. request)
+	end
+	local init = sources["init.client.luau"]
+	for _, name in { "StateSync", "Toast" } do
+		assert(
+			string.find(
+				init,
+				'remote%.Name%s*==%s*"'
+					.. name
+					.. '"%s*then%s*remoteListeners%[name%]%s*=%s*remote%.OnClientEvent:Connect'
+			),
+			"missing " .. name .. " listener"
+		)
+	end
+end
+
+local function validate(sources: Sources)
+	for _, name in files do
+		assert(sources[name], "missing client file " .. name)
+	end
+	for file, source in sources do
+		validateSource(file, source)
+	end
+	validateRemotes(sources)
+
+	local theme = sources["UITheme.luau"]
+	assert(string.find(theme, 'Instance%.new%s*%(%s*"UIStroke"'), "missing UIStroke")
+	assert(
+		string.find(theme, 'Theme%.panel%(%s*body,%s*"Header",%s*color,%s*%d+,%s*[34]%s*%)'),
+		"header outline must be 3–4px"
+	)
+	for _, fragment in
+		{ "UIScale", "AbsoluteSize", "UIGradient", "Offset", "modalHeader", "Boba Straw Bat", "Tapioca Trap" }
+	do
+		expect(theme, fragment, "Theme")
+	end
+	for _, modal in { "RebirthModal.luau", "IndexModal.luau", "ShopModal.luau" } do
+		expect(sources[modal], "Theme.modal(", modal)
+	end
+
+	local hud = sources["HUDController.luau"]
+	for _, fragment in
+		{
+			'"BobaHUD"',
+			'bindModal("Shop"',
+			'bindModal("Index"',
+			'bindModal("Rebirth"',
+			'bindModal("Codes"',
+			'"Codes coming soon!"',
+			'"Cross the line and grab a Boba!"',
+			'"Run back to YOUR BASE!"',
+			'"Rush Hour',
+			'"Speed 16"',
+			'"$0"',
+			'"+$0/s"',
+			"tutorialDone",
+			"Theme.Gear",
+			"Enum.KeyCode.Escape",
+			"not gameProcessed",
+			"GetServerTimeNow",
+			"closeModal()",
+			"messageTop + 3",
+			"messageTop + toastTop",
+		}
+	do
+		expect(hud, fragment, "HUD")
+	end
+
+	local index = sources["IndexModal.luau"]
+	for _, mutation in mutations do
+		expect(index, '"' .. mutation .. '"', "Index mutation")
+	end
+	for _, fragment in { "UIGridLayout", "ScrollingFrame", "Collect 75%", "searchBox", "milestoneTarget", '"???"' } do
+		expect(index, fragment, "Index")
+	end
+	expect(index, "math.ceil(0.75 * #Catalog.Bobas)", "Index milestone target")
+	expect(index, 'string.format(" Bobas  (%d / %d)", progress, milestoneTarget)', "Index milestone progress")
+	expect(theme, '"Search..."', "Search placeholder")
+
+	local rebirth = sources["RebirthModal.luau"]
+	for _, fragment in
+		{
+			'"REBIRTH"',
+			"[WARNING]",
+			"requiredCash",
+			"rebirthRequiredBobas",
+			"Theme.progress",
+			"math.clamp",
+			"canRebirth",
+		}
+	do
+		expect(rebirth, fragment, "Rebirth")
+	end
+	local shop = sources["ShopModal.luau"]
+	for _, fragment in { "Catalog.SpeedLevels", "Theme.Gear", '"Owned"', '"MAX"', "Activated:Connect(requestUpgrade)" } do
+		expect(shop, fragment, "Shop")
+	end
+
+	local arrows = sources["TutorialArrows.luau"]
+	for _, fragment in
+		{
+			"Zone1_MilkTea",
+			'"Bases"',
+			"tutorialDone",
+			"CharacterRemoving",
+			"clearCharacter()",
+			"folder:Destroy()",
+			"heartbeat:Disconnect()",
+			"Anchored = true",
+			"CanCollide = false",
+			"CanQuery = false",
+			"CanTouch = false",
+			"position.Z > boundary",
+			"nearestDistance = BASE_CAPTURE_RADIUS",
+			"remembered = nearest or remembered",
+			"WorldToViewportPoint",
+			"glyph.Rotation = heading",
+			"target = if base then base.Position else nil",
+		}
+	do
+		expect(arrows, fragment, "Arrows")
+	end
+	local tickStart = assert(string.find(arrows, "RunService.Heartbeat:Connect", 1, true), "missing arrow animation")
+	assert(not string.find(arrows, "Instance.new", tickStart, true), "arrow animation creates instances")
+
+	local init = sources["init.client.luau"]
+	local start = string.find(init, "HUDController.start(", 1, true)
+	local watch = string.find(init, "ReplicatedStorage.ChildAdded:Connect(bindFolder)", 1, true)
+	local listen = string.find(init, "OnClientEvent:Connect", 1, true)
+	assert(start and watch and listen and start < watch and start < listen, "HUD must start before remote wiring")
+	expect(init, "initial = normalize(nil)", "Empty state")
+	expect(init, "events[name] == remote", "Remote instance guard")
+	expect(init, "ReplicatedStorage.ChildRemoved:Connect", "Remote folder cleanup")
+	expect(theme, 'FindFirstChild("Assets")', "Optional Assets")
+	expect(theme, 'FindFirstChild("Bobas")', "Optional Bobas")
+end
+
+local function readClient(directory: string, sources: Sources)
+	for _, name in fs.readDir(clientPath .. directory) do
+		local relative = directory .. name
+		if fs.isDir(clientPath .. relative) then
+			readClient(relative .. "/", sources)
+		else
+			sources[relative] = fs.readFile(clientPath .. relative)
+		end
+	end
+end
+
+local sources: Sources = {}
+readClient("", sources)
+validate(sources)
+
+local theme = luau.load(sources["UITheme.luau"], {
+	environment = {
+		game = {
+			GetService = function()
+				return {}
+			end,
+		},
+		Color3 = roblox.Color3,
+		Enum = { Font = { FredokaOne = "FredokaOne" } },
+	},
+})()
+local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
+local init = sources["init.client.luau"]
+local first = assert(string.find(init, "local function matchingField", 1, true), "missing normalizer boundary")
+local last = assert(string.find(init, "local events:", first, true), "missing wiring boundary")
+local normalize = luau.load(string.sub(init, first, last - 1) .. "\nreturn normalize", {
+	environment = { Catalog = catalog, Theme = theme },
+})()
+
+local empty = normalize(nil)
+assert(
+	empty.cash == 0 and empty.cashPerSecond == 0 and empty.speedLevel == 1 and empty.walkSpeed == 16,
+	"incorrect default cash or speed"
+)
+assert(
+	empty.rebirthTier == 0 and not empty.tutorialDone and not empty.carrying and empty.tutorialStep == "grab",
+	"incorrect tutorial defaults"
+)
+assert(
+	next(empty.index) == nil and empty.baseIndex == nil and empty.rushHourEndsAt == nil,
+	"incorrect optional state defaults"
+)
+assert(
+	empty.ownedGear.BobaStrawBat and empty.ownedGear.TapiocaTrap and empty.rebirthRequiredBobas == nil,
+	"incorrect default gear or rebirth requirements"
+)
+assert(normalize(true).walkSpeed == 16 and normalize("wrong").cash == 0, "non-table snapshots must use defaults")
+
+local aliases = normalize({
+	cash = "bad",
+	Cash = 2500,
+	incomePerSecond = 12,
+	SpeedLevel = 4,
+	rebirths = 2,
+	TutorialDone = true,
+	carryingBoba = {},
+	baseName = "Base_7",
+	RushHourEndsAt = 1700000100,
+	gear = { "TapiocaTrap", "UnknownGear" },
+	rebirthRequiredBobas = { "classic_milk_tea", 1, "unknown", "classic_milk_tea" },
+	discovered = {
+		classic_milk_tea = true,
+		matcha_latte = { Gold = true, Diamond = false },
+		Galaxy = { taro_pearl = true, bogus = true },
+	},
+})
+assert(
+	aliases.cash == 2500 and aliases.cashPerSecond == 12 and aliases.speedLevel == 4 and aliases.walkSpeed == 23,
+	"numeric aliases or catalog walk speed did not resolve"
+)
+assert(
+	aliases.rebirthTier == 2 and aliases.tutorialDone and aliases.carrying and aliases.tutorialStep == "return",
+	"tutorial aliases did not resolve"
+)
+assert(
+	aliases.baseIndex == 7 and aliases.rushHourEndsAt == 1700000100,
+	"base name or absolute rush timer did not resolve"
+)
+assert(
+	aliases.ownedGear.TapiocaTrap and not aliases.ownedGear.BobaStrawBat and aliases.ownedGear.UnknownGear == nil,
+	"gear array did not normalize"
+)
+assert(
+	#aliases.rebirthRequiredBobas == 1 and aliases.rebirthRequiredBobas[1] == "classic_milk_tea",
+	"required Bobas did not filter and deduplicate"
+)
+assert(
+	aliases.index.Normal.classic_milk_tea and aliases.index.Gold.matcha_latte and aliases.index.Galaxy.taro_pearl,
+	"mixed index tables did not normalize"
+)
+assert(
+	not aliases.index.Galaxy.bogus and aliases.index.Diamond == nil,
+	"index should ignore false and unknown discoveries"
+)
+
+local mixed = normalize({
+	CashPerSecond = 20,
+	WalkSpeed = 22,
+	RebirthTier = 1,
+	isCarrying = "matcha_latte",
+	tutorialStep = "grab",
+	baseIndex = 9,
+	BaseIndex = 3,
+	rushHourRemaining = 45,
+	ownedGear = { BobaStrawBat = true, TapiocaTrap = false },
+	Index = { "matcha_latte", "taro_pearl:Diamond", "taro_pearl:unknown", "x:y:z", false },
+})
+assert(
+	mixed.cashPerSecond == 20 and mixed.walkSpeed == 22 and mixed.rebirthTier == 1,
+	"uppercase numeric aliases did not resolve"
+)
+assert(
+	mixed.baseIndex == 3 and mixed.rushHourRemaining == 45 and mixed.rushHourEndsAt == nil,
+	"base fallback or relative rush timer did not resolve"
+)
+assert(
+	mixed.carrying and mixed.tutorialStep == "grab" and mixed.ownedGear.BobaStrawBat and not mixed.ownedGear.TapiocaTrap,
+	"explicit tutorial step or gear set did not resolve"
+)
+assert(
+	mixed.index.Normal.matcha_latte and mixed.index.Diamond.taro_pearl and mixed.index.unknown == nil,
+	"index array did not normalize"
+)
+local malformed = normalize({ cash = math.huge, cashPerSecond = -1, speedLevel = 0 / 0, index = false, carrying = 12 })
+assert(
+	malformed.cash == 0 and malformed.cashPerSecond == 0 and malformed.speedLevel == 1 and not malformed.carrying,
+	"malformed fields did not use defaults"
+)
+assert(
+	next(malformed.index) == nil and normalize({ speedLevel = 999 }).walkSpeed == 16,
+	"missing speed catalog entry did not use default walk speed"
+)
+assert(
+	theme.money(0) == "$0" and theme.money(1200) == "$1.2K" and theme.money(3400000) == "$3.4M",
+	"cash formatting was incorrect"
+)
+assert(
+	theme.money(999970) == "$1M" and theme.time(65) == "1:05" and theme.time(-1) == "0:00",
+	"rounded cash or countdown formatting was incorrect"
+)
+
+local function checkArrows()
+	local arrows = sources["TutorialArrows.luau"]
+	local start = assert(string.find(arrows, "local ARROW_COUNT", 1, true))
+	local finish = assert(string.find(arrows, "local function zonePoint(", start, true))
+	local findBase, screenHeading =
+		luau.load(string.sub(arrows, start, finish - 1) .. "\nreturn findBase, screenHeading")()
+	local function instance(class: string, name: string, parent: Instance?): Instance
+		local item = roblox.Instance.new(class)
+		item.Name = name
+		item.Parent = parent
+		return item
+	end
+	local map = instance("Folder", "Map", nil)
+	local bases = instance("Folder", "Bases", map)
+	local base1 = instance("Model", "Base_1", bases)
+	local base2 = instance("Model", "Base_2", bases)
+	local spawn1 = instance("Part", "SpawnPoint", base1) :: BasePart
+	local spawn2 = instance("Part", "SpawnPoint", base2) :: BasePart
+	local collect2 = instance("Part", "CollectZone", base2) :: BasePart
+	local safeZone = instance("Folder", "SafeZone", map)
+	local line = instance("Part", "SafeZoneLine", nil) :: BasePart
+	local vector = roblox.Vector3.new
+	spawn1.Position = vector(0, 0, -35)
+	spawn2.Position = vector(26, 0, -35)
+	collect2.Position = vector(26, 0, -45)
+	local player = { UserId = 42, Name = "Tester", DisplayName = "Tester" }
+	assert(findBase(map, player, spawn1.Position, nil, nil) == nil, "unstreamed safety line must prevent guesses")
+	line.Position = vector(0, 0, -40)
+	line:SetAttribute("SafeZoneZ", 0)
+	line.Parent = safeZone
+	assert(findBase(map, player, vector(0, 2, 15), nil, nil) == nil, "runway must not select a guessed base")
+	assert(findBase(map, player, vector(0, 2, -15), nil, nil) == nil, "distant plaza position must not select a base")
+	local point, remembered = findBase(map, player, spawn1.Position, nil, nil)
+	assert(point == spawn1 and remembered == spawn1, "Safe Zone attribute should allow a nearby spawn")
+	line:SetAttribute("SafeZoneZ", nil)
+	assert(findBase(map, player, spawn2.Position, nil, nil) == nil, "Position.Z should provide a fallback boundary")
+	point, remembered = findBase(map, player, collect2.Position, nil, remembered)
+	assert(point == spawn2 and remembered == spawn2, "a new nearby collect zone must supersede a prior guess")
+	assert(
+		findBase(map, player, vector(0, 2, 15), nil, remembered) == spawn2,
+		"qualified guess should survive the runway"
+	)
+	base1:SetAttribute("OwnerUserId", player.UserId)
+	point, remembered = findBase(map, player, vector(0, 2, 15), nil, remembered)
+	assert(point == spawn1 and remembered == nil, "late ownership must supersede the guessed base")
+	assert(
+		findBase(map, player, vector(0, 2, 15), 2, remembered) == spawn2,
+		"base index must take priority over ownership"
+	)
+	base1:SetAttribute("OwnerUserId", nil)
+	local sign = instance("Part", "OwnerSign", base1)
+	sign:SetAttribute("Owner", player.Name)
+	assert(findBase(map, player, vector(0, 2, 15), nil, nil) == spawn1, "owner sign must resolve the base")
+
+	local camera = {
+		WorldToViewportPoint = function(_, position)
+			return position
+		end,
+	}
+	local origin = vector(0, 0, 5)
+	assert(screenHeading(camera, origin, vector(5, 0, 0)) == 0, "right-facing arrow should have zero rotation")
+	assert(screenHeading(camera, origin, vector(0, -5, 0)) == -90, "arrow should point upward in screen space")
+	assert(screenHeading(camera, origin, vector(0, 0, -10)) == nil, "arrow should hide across the camera plane")
+end
+
+local function signal()
+	local handlers: { [any]: boolean } = {}
+	return {
+		Connect = function(_, handler)
+			handlers[handler] = true
+			return {
+				Disconnect = function()
+					handlers[handler] = nil
+				end,
+			}
+		end,
+		Fire = function(_, ...)
+			for handler in table.clone(handlers) do
+				handler(...)
+			end
+		end,
+	}
+end
+
+local function mockInstances(viewport: Vector2)
+	local instances: { any } = {}
+	return function(class: string)
+		local signals: { [string]: any } = {}
+		local object: any = {
+			ClassName = class,
+			Name = class,
+			AnchorPoint = roblox.Vector2.zero,
+			Position = roblox.UDim2.fromOffset(0, 0),
+			Size = roblox.UDim2.fromOffset(0, 0),
+			AbsoluteSize = viewport,
+			ZIndex = 1,
+			Visible = true,
+			Interactable = true,
+			Text = "",
+			GetChildren = function(self)
+				local children = {}
+				for _, child in instances do
+					if child.Parent == self then
+						table.insert(children, child)
+					end
+				end
+				return children
+			end,
+			GetPropertyChangedSignal = function(_, property)
+				signals[property] = signals[property] or signal()
+				return signals[property]
+			end,
+			IsA = function(self, name)
+				return self.ClassName == name
+			end,
+			FindFirstChild = function(self, name)
+				for _, child in self:GetChildren() do
+					if child.Name == name then
+						return child
+					end
+				end
+				return nil
+			end,
+		}
+		for _, event in
+			{
+				"Activated",
+				"MouseEnter",
+				"MouseLeave",
+				"InputBegan",
+				"InputEnded",
+				"Destroying",
+				"ChildAdded",
+				"ChildRemoved",
+				"OnClientEvent",
+			}
+		do
+			object[event] = signal()
+		end
+		table.insert(instances, object)
+		return object
+	end
+end
+
+local function query(node: any, property: string, value: string): any
+	for _, child in node:GetChildren() do
+		if child[property] == value then
+			return child
+		end
+	end
+	error("missing " .. value .. " under " .. node.Name)
+end
+
+local function rect(node: any, parent: any)
+	local size = node.Size
+	local width, height = parent.width * size.X.Scale + size.X.Offset, parent.height * size.Y.Scale + size.Y.Offset
+	for _, child in node:GetChildren() do
+		if child.ClassName == "UISizeConstraint" then
+			width = math.min(width, child.MaxSize.X)
+			height = math.min(height, child.MaxSize.Y)
+		end
+	end
+	return {
+		x = parent.x + parent.width * node.Position.X.Scale + node.Position.X.Offset - width * node.AnchorPoint.X,
+		y = parent.y + parent.height * node.Position.Y.Scale + node.Position.Y.Offset - height * node.AnchorPoint.Y,
+		width = width,
+		height = height,
+	}
+end
+
+local function checkHUD(width: number, height: number)
+	local viewport = roblox.Vector2.new(width, height)
+	local newInstance = mockInstances(viewport)
+	local replicated = newInstance("ReplicatedStorage")
+	replicated.Shared = { BobaCatalog = "Catalog" }
+	local services = {
+		ReplicatedStorage = replicated,
+		TweenService = {
+			Create = function()
+				return {}
+			end,
+		},
+		UserInputService = { InputBegan = signal() },
+		RunService = { Heartbeat = signal() },
+	}
+	local modules = { Catalog = catalog }
+	local environment = table.clone(roblox)
+	for key, value in
+		{
+			game = {
+				GetService = function(_, name)
+					return services[name]
+				end,
+			},
+			Instance = { new = newInstance },
+			require = function(name)
+				return assert(modules[name], "missing mock module " .. name)
+			end,
+			script = {
+				Parent = {
+					UITheme = "UITheme",
+					IndexModal = "IndexModal",
+					RebirthModal = "RebirthModal",
+					ShopModal = "ShopModal",
+				},
+			},
+			task = { delay = function() end },
+			TweenInfo = { new = function() end },
+		}
+	do
+		environment[key] = value
+	end
+	for _, name in { "UITheme", "IndexModal", "RebirthModal", "ShopModal", "HUDController" } do
+		modules[name] = luau.load(sources[name .. ".luau"], { environment = environment })()
+	end
+	local playerGui = newInstance("PlayerGui")
+	local hud = modules.HUDController.start({
+		playerGui = playerGui,
+		initial = empty,
+		requestUpgrade = function() end,
+		requestRebirth = function() end,
+	})
+	local area = { x = 0, y = 0, width = width, height = height }
+	local gui = query(playerGui, "Name", "BobaHUD")
+	local menu = query(gui, "Name", "MenuArea")
+	local modals = query(gui, "Name", "Modals")
+	local messages = query(gui, "Name", "Messages")
+	local toast = query(messages, "Name", "Toast")
+	local footerNode = query(query(gui, "Name", "HUD"), "Name", "Footer")
+	local footer = rect(footerNode, area)
+	local statsNode = query(footerNode, "Name", "Stats")
+	local stats = rect(statsNode, footer)
+	local speedRow = rect(query(statsNode, "Name", "SpeedRow"), stats)
+	local hotbar = rect(query(footerNode, "Name", "Hotbar"), footer)
+	local rush = rect(query(footerNode, "Text", "Rush Hour --:--"), footer)
+	assert(stats.x + stats.width <= hotbar.x, "stats overlap hotbar at width " .. width)
+	assert(speedRow.x + speedRow.width <= hotbar.x, "speed button overlaps hotbar at width " .. width)
+	assert(hotbar.x + hotbar.width <= rush.x, "hotbar overlaps Rush Hour at width " .. width)
+
+	query(menu, "Text", "Index").Activated:Fire()
+	hud.showToast("Welcome")
+	if width < theme.CompactWidth then
+		local banner = query(messages, "Name", "TutorialBanner")
+		local row = rect(menu, area)
+		local bannerRect = rect(banner, area)
+		assert(row.y + row.height < bannerRect.y, "compact menu overlaps the tutorial banner")
+		assert(bannerRect.y + bannerRect.height < rect(toast, area).y, "compact banner overlaps toast")
+		hud.update(normalize({ tutorialDone = true }))
+		assert(not banner.Visible and row.y + row.height < rect(toast, area).y, "compact menu overlaps toast")
+	end
+
+	local indexBody = query(query(modals, "Name", "IndexModal"), "Name", "Body")
+	local indexContent = query(indexBody, "Name", "Content")
+	local contentRect = rect(indexContent, rect(indexBody, area))
+	local track = query(indexContent, "Name", "Progress")
+	local trackRect = rect(track, contentRect)
+	local tabBottom = contentRect.y
+	for _, mutation in mutations do
+		local tab = rect(query(indexContent, "Text", mutation), contentRect)
+		assert(
+			tab.y >= tabBottom and tab.y + tab.height <= contentRect.y + contentRect.height,
+			"Index tabs overlap or overflow"
+		)
+		assert(tab.x + tab.width < trackRect.x, "Index tabs overlap the milestone bar")
+		tabBottom = tab.y + tab.height
+	end
+	hud.update(normalize({ index = { Gold = { classic_milk_tea = true, matcha_latte = true, taro_pearl = true } } }))
+	query(indexContent, "Text", "Gold").Activated:Fire()
+	local target = math.ceil(0.75 * #catalog.Bobas)
+	query(track, "Text", string.format("Collect 75%% Gold Bobas  (3 / %d)", target))
+	local fill = query(track, "Name", "Fill")
+	assert(math.abs(fill.Size.X.Scale - 3 / target) < 0.0001, "Index milestone fill disagrees with the count")
+	local complete = {}
+	for _, boba in catalog.Bobas do
+		complete[boba.id] = true
+	end
+	hud.update(normalize({ index = { Gold = complete } }))
+	query(track, "Text", string.format("Collect 75%% Gold Bobas  (%d / %d)", target, target))
+	assert(fill.Size.X.Scale == 1, "Index milestone should stay full after completion")
+
+	hud.update(empty)
+	query(menu, "Text", "Rebirth").Activated:Fire()
+	local body = query(query(modals, "Name", "REBIRTHModal"), "Name", "Body")
+	local content = query(body, "Name", "Content")
+	local available = rect(content, rect(body, area))
+	local cta = query(content, "Text", "Rebirth")
+	local progress = rect(query(content, "Name", "Progress"), available)
+	local gap = rect(cta, available).y - (progress.y + progress.height)
+	local row = query(content, "Name", "RequiredBobas")
+	assert(not row.Visible and gap > 0 and gap <= 12, "Rebirth cash-only spacing")
+	assert(not cta.Interactable, "Rebirth must start disabled with zero cash")
+	local requiredCash = catalog.getRebirthTier(1).requiredCash
+	hud.update(normalize({ cash = requiredCash }))
+	assert(cta.Interactable, "Rebirth should enable once the cash requirement is met")
+	hud.update(normalize({ cash = requiredCash, rebirthRequiredBobas = { "classic_milk_tea" } }))
+	available = rect(content, rect(body, area))
+	local rowRect = rect(row, available)
+	assert(row.Visible and rowRect.y + rowRect.height < rect(cta, available).y, "Rebirth row overlaps the CTA")
+	assert(not cta.Interactable, "Rebirth must stay disabled while required Bobas are missing")
+end
+
+local function checkRemoteBinding()
+	local newInstance = mockInstances(roblox.Vector2.zero)
+	local replicated = newInstance("ReplicatedStorage")
+	local folder = newInstance("Folder")
+	folder.Name = "Remotes"
+	local stateSync = newInstance("RemoteEvent")
+	stateSync.Name = "StateSync"
+	stateSync.Parent = folder
+	local stateUpdates, arrowUpdates, toasts = 0, 0, 0
+	local lastCash = 0
+	local clientScript = newInstance("LocalScript")
+	local wiring = luau.load(string.sub(init, last), {
+		environment = {
+			normalize = normalize,
+			Players = { LocalPlayer = { WaitForChild = function() end } },
+			ReplicatedStorage = replicated,
+			Remotes = { Definitions = definitions },
+			HUDController = {
+				start = function()
+					return {
+						update = function(snapshot)
+							stateUpdates += 1
+							lastCash = snapshot.cash
+						end,
+						showToast = function()
+							toasts += 1
+						end,
+					}
+				end,
+			},
+			TutorialArrows = {
+				start = function()
+					return {
+						update = function()
+							arrowUpdates += 1
+						end,
+						destroy = function() end,
+					}
+				end,
+			},
+			script = clientScript,
+			print = function() end,
+		},
+	})
+	wiring()
+	folder.Parent = replicated
+	replicated.ChildAdded:Fire(folder)
+	folder.ChildAdded:Fire(stateSync)
+	replicated.ChildAdded:Fire(folder)
+	stateSync.OnClientEvent:Fire({ cash = 123 })
+	assert(stateUpdates == 1 and arrowUpdates == 1 and lastCash == 123, "late folder must listen once and normalize")
+
+	local newStateSync = newInstance("RemoteEvent")
+	newStateSync.Name = "StateSync"
+	newStateSync.Parent = folder
+	folder.ChildAdded:Fire(newStateSync)
+	stateSync.Parent = nil
+	folder.ChildRemoved:Fire(stateSync)
+	stateSync.OnClientEvent:Fire({ Cash = 999 })
+	newStateSync.OnClientEvent:Fire({ Cash = 456 })
+	assert(
+		stateUpdates == 2 and arrowUpdates == 2 and lastCash == 456,
+		"re-created StateSync must replace the listener"
+	)
+
+	local newFolder = newInstance("Folder")
+	newFolder.Name = "Remotes"
+	newFolder.Parent = replicated
+	local toast = newInstance("RemoteEvent")
+	toast.Name = "Toast"
+	toast.Parent = newFolder
+	replicated.ChildAdded:Fire(newFolder)
+	folder.Parent = nil
+	replicated.ChildRemoved:Fire(folder)
+	newStateSync.OnClientEvent:Fire({ cash = 999 })
+	toast.OnClientEvent:Fire({ message = "Welcome" })
+	assert(stateUpdates == 2 and toasts == 1, "replacement folder must remove old listeners and receive events")
+	clientScript.Destroying:Fire()
+	toast.OnClientEvent:Fire("Welcome")
+	assert(toasts == 1, "script teardown must disconnect remote listeners")
+end
+
+checkArrows()
+checkHUD(667, 375)
+checkHUD(375, 667)
+checkRemoteBinding()
+
+local function replace(source: string, before: string, after: string): string
+	local lo, hi = string.find(source, before, 1, true)
+	assert(lo and hi, "negative test input missing " .. before)
+	return string.sub(source, 1, lo - 1) .. after .. string.sub(source, hi + 1)
+end
+
+local rejected = 0
+local function reject(file: string, before: string, after: string, reason: string)
+	local changed = table.clone(sources)
+	changed[file] = replace(changed[file], before, after)
+	local ok, failure = pcall(validate, changed)
+	assert(
+		not ok and string.find(tostring(failure), reason, 1, true),
+		"expected rejection for " .. reason .. ", got " .. tostring(failure)
+	)
+	rejected += 1
+end
+
+reject("UITheme.luau", "return Theme", '-- "RbXaSsEtId://1"\nreturn Theme', "banned text rbxasset")
+reject("UITheme.luau", "return Theme", '-- "rbxasset://textures/test"\nreturn Theme', "banned text rbxasset")
+reject("UITheme.luau", "return Theme", '-- "MarketplaceService"\nreturn Theme', "banned text marketplaceservice")
+reject("HUDController.luau", 'bindModal("Codes"', 'bindModal("Extras"', 'missing bindModal("Codes"')
+reject("HUDController.luau", '"Run back to YOUR BASE!"', '"Return now!"', "Run back to YOUR BASE!")
+reject("HUDController.luau", "Enum.KeyCode.Escape", "Enum.KeyCode.Tab", "Enum.KeyCode.Escape")
+reject("HUDController.luau", '"Codes"', '"Codes Egg"', "forbidden UI copy egg")
+reject("HUDController.luau", '"Codes"', '"Codes \u{8336}"', "contains CJK")
+reject("HUDController.luau", "frame.Name = name", 'frame.Name = "CupBody"', "decorative frame CupBody")
+reject("TutorialArrows.luau", '"Zone1_MilkTea"', '"Zone1"', "Zone1_MilkTea")
+reject("TutorialArrows.luau", "folder:Destroy()", "folder.Parent = nil", "folder:Destroy()")
+reject(
+	"init.client.luau",
+	"events.UpgradeSpeed:FireServer()",
+	"events.CreateMoney:FireServer()",
+	"unknown remote CreateMoney"
+)
+reject(
+	"init.client.luau",
+	"events.UpgradeSpeed:FireServer()",
+	"events.CollectCash:FireServer()",
+	"disallowed request CollectCash"
+)
+reject(
+	"init.client.luau",
+	"events.Rebirth:FireServer()",
+	"events.Rebirth:FireServer(1)",
+	"unsupported request receiver or arguments"
+)
+reject("init.client.luau", 'remote.Name == "StateSync"', 'remote.Name == "Toast"', "missing StateSync listener")
+reject("ShopModal.luau", "--!strict", "--!nonstrict", "missing --!strict")
+reject("IndexModal.luau", '"Collect 75% "', '"Collect 50% "', "Collect 75%")
+reject("IndexModal.luau", '"Diamond"', '"Silver"', 'missing "Diamond"')
+reject("UITheme.luau", 'Instance.new("UIStroke")', 'Instance.new("UICorner")', "missing UIStroke")
+reject("RebirthModal.luau", "Theme.modal(", "Theme.panel(", "Theme.modal(")
+reject("init.client.luau", "initial = normalize(nil)", "initial = {}", "initial = normalize(nil)")
+reject("TutorialArrows.luau", "glyph.Rotation = heading", "glyph.Rotation = 0", "glyph.Rotation = heading")
+reject("TutorialArrows.luau", "position.Z > boundary", "position.Z < boundary", "position.Z > boundary")
+reject(
+	"TutorialArrows.luau",
+	"remembered = nearest or remembered",
+	"remembered = remembered or nearest",
+	"remembered = nearest or remembered"
+)
+reject("HUDController.luau", "messageTop + toastTop", "toastTop", "messageTop + toastTop")
+reject(
+	"IndexModal.luau",
+	'string.format(" Bobas  (%d / %d)", progress, milestoneTarget)',
+	'" Bobas"',
+	"Index milestone progress"
+)
+reject("init.client.luau", "events[name] == remote", "false", "Remote instance guard")
+
+print(
+	string.format(
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 667x375 and 375x667, arrow and remote behavior, and %d negative cases",
+		#files,
+		rejected
+	)
+)
+print("ui_check: OK")

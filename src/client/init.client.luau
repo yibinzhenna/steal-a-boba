@@ -1,7 +1,266 @@
 --!strict
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Remotes = require(ReplicatedStorage.Shared.Remotes)
 
-Remotes.waitForRemotes()
+local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local Remotes = require(ReplicatedStorage.Shared.Remotes)
+local Theme = require(script.UITheme)
+local HUDController = require(script.HUDController)
+local TutorialArrows = require(script.TutorialArrows)
+
+local function matchingField(data: { [string]: any }, accepts: (any) -> boolean, ...: string): any
+	for index = 1, select("#", ...) do
+		local key = select(index, ...)
+		local value = rawget(data, key)
+		if accepts(value) then
+			return value
+		end
+	end
+	return nil
+end
+
+local function numberField(data: { [string]: any }, ...: string): number?
+	return matchingField(data, function(value)
+		return type(value) == "number" and value >= 0 and value < math.huge
+	end, ...)
+end
+
+local function tableField(data: { [string]: any }, ...: string): { [any]: any }?
+	return matchingField(data, function(value)
+		return type(value) == "table"
+	end, ...)
+end
+
+local function normalizeIndex(raw: { [any]: any }): Theme.Discoveries
+	local result: Theme.Discoveries = {}
+	local function mark(bobaId: any, mutationId: any)
+		if type(bobaId) ~= "string" or not Catalog.getBoba(bobaId) then
+			return
+		end
+		if type(mutationId) ~= "string" or not Catalog.getMutation(mutationId) then
+			return
+		end
+		local group = result[mutationId] or {}
+		result[mutationId] = group
+		group[bobaId] = true
+	end
+
+	for key, value in next, raw do
+		if type(key) == "number" and type(value) == "string" then
+			local bobaId, mutationId = string.match(value, "^([^:]+):([^:]+)$")
+			mark(bobaId or value, mutationId or "Normal")
+		elseif type(key) == "string" then
+			if value == true then
+				mark(key, "Normal")
+			elseif type(value) == "table" then
+				local mutationFirst = Catalog.getMutation(key) ~= nil
+				for innerKey, discovered in next, value do
+					if discovered == true then
+						if mutationFirst then
+							mark(innerKey, key)
+						else
+							mark(key, innerKey)
+						end
+					end
+				end
+			end
+		end
+	end
+	return result
+end
+
+local function normalize(payload: unknown): Theme.Snapshot
+	local data: { [string]: any } = if type(payload) == "table" then payload :: { [string]: any } else {}
+	local speedLevel = math.max(1, math.floor(numberField(data, "speedLevel", "SpeedLevel") or 1))
+	local speed = Catalog.getSpeedLevel(speedLevel)
+	local baseIndex: number? = matchingField(data, function(value)
+		return type(value) == "number" and value >= 1 and value <= 8 and value % 1 == 0
+	end, "baseIndex", "BaseIndex")
+	if not baseIndex then
+		local baseName = rawget(data, "baseName")
+		if type(baseName) == "string" then
+			baseIndex = tonumber(string.match(baseName, "^Base_([1-8])$") or "")
+		end
+	end
+
+	local rawGear = tableField(data, "ownedGear", "gear")
+	local ownedGear: { [string]: boolean } = {}
+	for _, gear in Theme.Gear do
+		ownedGear[gear.id] = rawGear == nil or rawget(rawGear, gear.id) == true
+	end
+	if rawGear then
+		for key, value in next, rawGear do
+			if type(key) == "number" and type(value) == "string" and ownedGear[value] ~= nil then
+				ownedGear[value] = true
+			end
+		end
+	end
+	local rawRequired = tableField(data, "rebirthRequiredBobas")
+	local requiredBobas: { string }? = nil
+	if rawRequired then
+		local ids = {}
+		local included: { [string]: boolean } = {}
+		for _, value in ipairs(rawRequired) do
+			if type(value) == "string" and not included[value] and Catalog.getBoba(value) then
+				included[value] = true
+				table.insert(ids, value)
+			end
+		end
+		requiredBobas = ids
+	end
+
+	local rawCarrying = matchingField(data, function(value)
+		local kind = type(value)
+		return kind == "boolean" or kind == "string" or kind == "table"
+	end, "carrying", "carryingBoba", "isCarrying")
+	local carrying = rawCarrying ~= nil and rawCarrying ~= false
+	local rawStep = rawget(data, "tutorialStep")
+	local step: "grab" | "return" = if rawStep == "return" or (rawStep ~= "grab" and carrying) then "return" else "grab"
+	local tutorialDone = matchingField(data, function(value)
+		return type(value) == "boolean"
+	end, "tutorialDone", "TutorialDone") == true
+
+	return {
+		cash = numberField(data, "cash", "Cash") or 0,
+		cashPerSecond = numberField(data, "cashPerSecond", "incomePerSecond", "CashPerSecond") or 0,
+		speedLevel = speedLevel,
+		walkSpeed = numberField(data, "walkSpeed", "WalkSpeed") or (if speed then speed.walkSpeed else 16),
+		rebirthTier = math.floor(numberField(data, "rebirthTier", "rebirths", "RebirthTier") or 0),
+		tutorialDone = tutorialDone,
+		carrying = carrying,
+		tutorialStep = step,
+		index = normalizeIndex(tableField(data, "index", "discovered", "Index") or {}),
+		rushHourEndsAt = numberField(data, "rushHourEndsAt", "RushHourEndsAt"),
+		rushHourRemaining = numberField(data, "rushHourRemaining"),
+		baseIndex = baseIndex,
+		ownedGear = ownedGear,
+		rebirthRequiredBobas = requiredBobas,
+	}
+end
+
+local events: { [string]: RemoteEvent } = {}
+local hud = HUDController.start({
+	playerGui = Players.LocalPlayer:WaitForChild("PlayerGui") :: PlayerGui,
+	initial = normalize(nil),
+	requestUpgrade = function()
+		if events.UpgradeSpeed then
+			events.UpgradeSpeed:FireServer()
+		end
+	end,
+	requestRebirth = function()
+		if events.Rebirth then
+			events.Rebirth:FireServer()
+		end
+	end,
+})
+
+local arrows = TutorialArrows.start()
+local remoteListeners: { [string]: RBXScriptConnection } = {}
+local folderListeners: { RBXScriptConnection } = {}
+local boundFolder: Folder? = nil
+
+local function unbindRemote(name: string)
+	local listener = remoteListeners[name]
+	if listener then
+		listener:Disconnect()
+		remoteListeners[name] = nil
+	end
+	events[name] = nil
+end
+
+local function bindRemote(remote: Instance)
+	local name = remote.Name
+	if
+		remote.Parent ~= boundFolder
+		or not remote:IsA("RemoteEvent")
+		or Remotes.Definitions[name] ~= "RemoteEvent"
+		or events[name] == remote
+	then
+		return
+	end
+	unbindRemote(name)
+	events[name] = remote
+	if remote.Name == "StateSync" then
+		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)
+			local snapshot = normalize(payload)
+			hud.update(snapshot)
+			arrows.update(snapshot)
+		end)
+	elseif remote.Name == "Toast" then
+		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)
+			local message = payload
+			if type(payload) == "table" then
+				local details = payload :: { [string]: unknown }
+				message = rawget(details, "message") or rawget(details, "text")
+			end
+			if type(message) == "string" and message ~= "" then
+				hud.showToast(message)
+			end
+		end)
+	end
+end
+
+local function unbindFolder()
+	for _, listener in folderListeners do
+		listener:Disconnect()
+	end
+	table.clear(folderListeners)
+	for name in events do
+		unbindRemote(name)
+	end
+	boundFolder = nil
+end
+
+local function bindFolder(folder: Instance)
+	if
+		folder.Name ~= "Remotes"
+		or not folder:IsA("Folder")
+		or folder.Parent ~= ReplicatedStorage
+		or boundFolder == folder
+	then
+		return
+	end
+	unbindFolder()
+	boundFolder = folder
+	table.insert(folderListeners, folder.ChildAdded:Connect(bindRemote))
+	table.insert(
+		folderListeners,
+		folder.ChildRemoved:Connect(function(remote)
+			if boundFolder == folder and remote.Parent ~= folder and events[remote.Name] == remote then
+				unbindRemote(remote.Name)
+				local replacement = folder:FindFirstChild(remote.Name)
+				if replacement then
+					bindRemote(replacement)
+				end
+			end
+		end)
+	)
+	for _, remote in folder:GetChildren() do
+		bindRemote(remote)
+	end
+end
+
+local function bindExistingFolder()
+	local folder = ReplicatedStorage:FindFirstChild("Remotes")
+	if folder then
+		bindFolder(folder)
+	end
+end
+
+local folderAdded = ReplicatedStorage.ChildAdded:Connect(bindFolder)
+local folderRemoved = ReplicatedStorage.ChildRemoved:Connect(function(folder)
+	if folder == boundFolder and folder.Parent ~= ReplicatedStorage then
+		unbindFolder()
+		bindExistingFolder()
+	end
+end)
+bindExistingFolder()
+
+script.Destroying:Connect(function()
+	folderAdded:Disconnect()
+	folderRemoved:Disconnect()
+	unbindFolder()
+	arrows.destroy()
+end)
 print("Steal a Boba client ready")
