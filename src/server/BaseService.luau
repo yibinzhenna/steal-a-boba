@@ -16,11 +16,13 @@ type Base = {
 	spawnPoint: BasePart?,
 	ownerLabel: Instance?,
 	anchors: { [number]: BasePart },
+	placePrompts: { [number]: ProximityPrompt },
 }
 
 local BASE_COUNT = 8
 local SLOT_COUNT = 10
 local DEPOSIT_DISTANCE = 20
+local PLACE_DISTANCE = 10
 local COLLECT_COOLDOWN = 0.25
 
 local catalog: Catalog
@@ -53,12 +55,36 @@ function BaseService.releaseBase<T>(assignments: { [string]: T }, id: string?, o
 	end
 end
 
+local function isOccupied(state: PlayerState, slot: number): boolean
+	for _, pedestal in state.pedestals do
+		if pedestal.slot == slot then
+			return true
+		end
+	end
+	return false
+end
+
+local function refreshPlacePrompts(base: Base, state: PlayerState?)
+	for slot, prompt in base.placePrompts do
+		prompt.Enabled = state ~= nil and not isOccupied(state, slot)
+	end
+end
+
 function BaseService.canDeposit(
 	state: PlayerState,
 	playerZ: number,
 	safeZoneZ: number,
-	distance: number
+	distance: number,
+	slotIndex: number?
 ): (number?, string?)
+	if slotIndex ~= nil then
+		if not (slotIndex >= 1 and slotIndex <= SLOT_COUNT and slotIndex % 1 == 0) then
+			return nil, "Choose a pedestal from 1 to 10."
+		end
+		if isOccupied(state, slotIndex) then
+			return nil, "That pedestal is occupied."
+		end
+	end
 	if not state.carrying then
 		return nil, "Grab a Boba first."
 	end
@@ -68,15 +94,11 @@ function BaseService.canDeposit(
 	if playerState.isOnRunway(playerZ, safeZoneZ) or not (distance <= DEPOSIT_DISTANCE) then
 		return nil, "Bring your Boba to your own Collect Zone."
 	end
+	if slotIndex then
+		return slotIndex, nil
+	end
 	for slot = 1, SLOT_COUNT do
-		local occupied = false
-		for _, pedestal in state.pedestals do
-			if pedestal.slot == slot then
-				occupied = true
-				break
-			end
-		end
-		if not occupied then
+		if not isOccupied(state, slot) then
 			return slot, nil
 		end
 	end
@@ -237,6 +259,7 @@ function BaseService.assignPlayer(player: Player, state: PlayerState)
 	setOwnerText(base.ownerLabel, player.DisplayName .. "'s Cafe")
 	preparePendingCashSign(base.collectZone)
 	updatePendingCashSign(base, state.pendingCash)
+	refreshPlacePrompts(base, state)
 end
 
 function BaseService.removePlayer(player: Player, state: PlayerState)
@@ -245,6 +268,7 @@ function BaseService.removePlayer(player: Player, state: PlayerState)
 	local id = state.baseId
 	local base = getOwnedBase(player, id)
 	if base then
+		refreshPlacePrompts(base, nil)
 		setOwnerText(base.ownerLabel, "OPEN CAFE")
 		local sign = getPendingCashSign(base.collectZone)
 		if sign then
@@ -301,25 +325,13 @@ local function cloneCustomer(slot: number, anchor: BasePart): Model?
 	return customer
 end
 
-function BaseService.deposit(player: Player, quiet: boolean?)
-	local state = playerState.getState(player)
-	local root = playerState.getLivingRoot(player)
-	if not state or not root then
-		return
-	end
-	local base = getOwnedBase(player, state.baseId)
-	local collectZone = base and base.collectZone
-	local distance = if collectZone then (root.Position - collectZone.Position).Magnitude else math.huge
-	local slot, rejection = BaseService.canDeposit(state, root.Position.Z, playerState.getSafeZoneZ(map), distance)
+local function placeBoba(player: Player, state: PlayerState, base: Base, slot: number)
 	local carrying = state.carrying
-	if not slot or not carrying then
-		if not quiet and rejection then
-			playerState.sendToast(player, rejection, "warning")
-		end
+	if not carrying then
 		return
 	end
 
-	local anchor = base and base.anchors[slot]
+	local anchor = base.anchors[slot]
 	local model = if anchor then bobaVisuals.cloneBoba(carrying.bobaId, carrying.mutation) else nil
 	if model and anchor then
 		local visuals = placed[player] or {}
@@ -340,7 +352,8 @@ function BaseService.deposit(player: Player, quiet: boolean?)
 	end
 	BaseService.depositState(state, slot)
 	bobaVisuals.clearCarriedVisual(player)
-	local effectAnchor = anchor or collectZone
+	refreshPlacePrompts(base, state)
+	local effectAnchor = anchor or base.collectZone
 	if effectAnchor then
 		bobaVisuals.playBurst("DepositBurst", effectAnchor.CFrame)
 	end
@@ -348,6 +361,24 @@ function BaseService.deposit(player: Player, quiet: boolean?)
 	playerState.syncPlayer(player)
 	local boba = catalog.getBoba(carrying.bobaId)
 	playerState.sendToast(player, "Deposited " .. (if boba then boba.name else "a Boba") .. "!", "success")
+end
+
+function BaseService.deposit(player: Player, slotIndex: number?)
+	local state = playerState.getState(player)
+	local root = playerState.getLivingRoot(player)
+	if not state or not root then
+		return
+	end
+	local base = getOwnedBase(player, state.baseId)
+	local collectZone = base and base.collectZone
+	local distance = if collectZone then (root.Position - collectZone.Position).Magnitude else math.huge
+	local slot, rejection =
+		BaseService.canDeposit(state, root.Position.Z, playerState.getSafeZoneZ(map), distance, slotIndex)
+	if base and slot then
+		placeBoba(player, state, base, slot)
+	elseif rejection then
+		playerState.sendToast(player, rejection, "warning")
+	end
 end
 
 function BaseService.collectCash(player: Player)
@@ -386,7 +417,11 @@ function BaseService.rebirth(player: Player)
 	local reborn, message = BaseService.rebirthState(state)
 	if reborn then
 		clearPlaced(player)
-		updatePendingCashSign(getOwnedBase(player, state.baseId), state.pendingCash)
+		local base = getOwnedBase(player, state.baseId)
+		if base then
+			refreshPlacePrompts(base, state)
+			updatePendingCashSign(base, state.pendingCash)
+		end
 		playerState.syncPlayer(player)
 	end
 	playerState.sendToast(player, message, if reborn then "success" else "warning")
@@ -413,6 +448,37 @@ local function findOwnerLabel(base: Instance): (TextLabel | TextButton)?
 	return nil
 end
 
+local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): ProximityPrompt
+	local existing = anchor:FindFirstChild("PlacePrompt")
+	local prompt = if existing and existing:IsA("ProximityPrompt") then existing else Instance.new("ProximityPrompt")
+	prompt.Name = "PlacePrompt"
+	prompt.ActionText = "Place"
+	prompt.ObjectText = "Pedestal " .. tostring(slot)
+	prompt.HoldDuration = 0
+	prompt.MaxActivationDistance = PLACE_DISTANCE
+	prompt.RequiresLineOfSight = false
+	prompt.Enabled = false
+	anchor.CanQuery = true
+	prompt.Triggered:Connect(function(player: Player)
+		local state = playerState.getState(player)
+		if not state or state.baseId ~= id or not state.carrying or isOccupied(state, slot) then
+			return
+		end
+		local base = getOwnedBase(player, id)
+		local root = playerState.getLivingRoot(player)
+		if
+			base
+			and root
+			and (root.Position - anchor.Position).Magnitude <= PLACE_DISTANCE
+			and not playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map))
+		then
+			placeBoba(player, state, base, slot)
+		end
+	end)
+	prompt.Parent = anchor
+	return prompt
+end
+
 function BaseService.init(
 	bobaCatalog: Catalog,
 	stateService: StateService,
@@ -435,12 +501,14 @@ function BaseService.init(
 		end
 		local collectZone = findPart(instance, "CollectZone")
 		local anchors: { [number]: BasePart } = {}
+		local placePrompts: { [number]: ProximityPrompt } = {}
 		local pedestals = instance:FindFirstChild("Pedestals")
 		for slot = 1, SLOT_COUNT do
 			local pedestal = pedestals and pedestals:FindFirstChild("Pedestal_" .. slot)
 			local anchor = pedestal and findPart(pedestal, "SlotAnchor")
 			if anchor then
 				anchors[slot] = anchor
+				placePrompts[slot] = preparePlacePrompt(id, slot, anchor)
 			end
 		end
 		bases[id] = {
@@ -448,13 +516,13 @@ function BaseService.init(
 			spawnPoint = findPart(instance, "SpawnPoint"),
 			ownerLabel = findOwnerLabel(instance),
 			anchors = anchors,
+			placePrompts = placePrompts,
 		}
 		if collectZone then
 			collectZone.Touched:Connect(function(hit: BasePart)
 				local character = hit:FindFirstAncestorOfClass("Model")
 				local player = character and players:GetPlayerFromCharacter(character)
 				if player and owners[id] == player then
-					BaseService.deposit(player, true)
 					BaseService.collectCash(player)
 				end
 			end)

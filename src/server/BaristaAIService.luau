@@ -18,9 +18,11 @@ type Barista = {
 	homeCFrame: CFrame,
 	walkSpeed: number,
 	lastBonkAt: number?,
+	wakeUntil: number?,
 }
 
 local STEP_INTERVAL = 0.2
+local WAKE_DELAY = 0.4
 local BONK_DISTANCE = 5
 local BONK_COOLDOWN = 1.5
 local TUMBLE_DURATION = 0.6
@@ -192,7 +194,7 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 	local model = template:Clone()
 	local humanoid = model:FindFirstChildOfClass("Humanoid")
 	local root = model:FindFirstChild("HumanoidRootPart")
-	local speed = 12 + index * 1.5
+	local speed = if index == 1 then 9 else 12 + index * 1.5
 	if humanoid and humanoid.WalkSpeed ~= speed then
 		humanoid.WalkSpeed = speed
 	end
@@ -279,6 +281,9 @@ local function setState(barista: Barista, state: BaristaState, speed: number)
 	barista.state = state
 	local chasing = state == "chasing"
 	local sleeping = state == "sleeping"
+	if not chasing then
+		barista.wakeUntil = nil
+	end
 	if barista.aggroAlert and chasing ~= (previous == "chasing") then
 		barista.aggroAlert.Enabled = chasing
 	end
@@ -363,8 +368,23 @@ function BaristaAIService.init(
 			end
 			if target then
 				local speed = BaristaAIService.chaseSpeed(barista.walkSpeed)
+				if barista.state == "sleeping" then
+					barista.wakeUntil = now + WAKE_DELAY
+				end
 				setState(barista, "chasing", speed)
-				moveBarista(barista, target.position, step, speed)
+				local wakeUntil = barista.wakeUntil
+				if wakeUntil and now < wakeUntil then
+					local position = barista.zone.position
+					local offset = horizontalOffset(position, target.position)
+					if offset.Magnitude > 0 then
+						barista.model:PivotTo(CFrame.lookAt(position, position + offset))
+					end
+				else
+					-- Fallback models only move for the portion of this step after the wake beat.
+					local chaseStep = if wakeUntil then math.min(step, now - wakeUntil) else step
+					barista.wakeUntil = nil
+					moveBarista(barista, target.position, chaseStep, speed)
+				end
 			elseif horizontalOffset(barista.zone.position, barista.homePosition).Magnitude > HOME_DISTANCE then
 				setState(barista, "returning", barista.walkSpeed)
 				moveBarista(barista, barista.homePosition, step, barista.walkSpeed)

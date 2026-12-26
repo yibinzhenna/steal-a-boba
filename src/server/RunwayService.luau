@@ -46,7 +46,7 @@ type Pickup = {
 	pad: BasePart?,
 }
 
-type CarriedVisual = { character: Model, model: Model }
+type CarriedVisual = { character: Model, tool: Tool, handle: BasePart }
 
 local GRAB_DISTANCE = 12
 local BONK_DISTANCE = 8
@@ -62,7 +62,6 @@ local catalog: Catalog
 local playerState: StateService
 local map: Instance
 local activeBobas: Folder
-local carriedBobas: Folder
 local assets: Instance
 local players: Players
 
@@ -467,37 +466,92 @@ local function fillZones(isRushHour: boolean)
 	end
 end
 
-local function attachBoba(model: Model, mount: BasePart)
-	local primary = assert(model.PrimaryPart, "Carried Boba requires a PrimaryPart")
-	local offset = model:GetAttribute("CarryOffset")
-	model:PivotTo(mount.CFrame * CFrame.new(if typeof(offset) == "Vector3" then offset else Vector3.new(0, 2.8, 0)))
+local function scaleCarriedBoba(model: Model)
+	local scaled = pcall(function()
+		model:ScaleTo(0.5)
+	end)
+	if scaled then
+		return
+	end
+	local pivot = model:GetPivot()
+	for _, part in model:GetDescendants() do
+		if part:IsA("BasePart") then
+			local offset = pivot:ToObjectSpace(part.CFrame)
+			local pivotOffset = part.PivotOffset
+			part.Size *= 0.5
+			part.CFrame = pivot * (offset.Rotation + offset.Position * 0.5)
+			part.PivotOffset = pivotOffset.Rotation + pivotOffset.Position * 0.5
+		end
+	end
+end
+
+local function createCarriedVisual(model: Model, carrying: Carrying, character: Model, frame: CFrame): CarriedVisual
+	local boba = assert(catalog.getBoba(carrying.bobaId))
+	local tool = Instance.new("Tool")
+	tool.Name = if carrying.mutation == "Normal"
+		then boba.name
+		else string.format("[%s] %s", carrying.mutation, boba.name)
+	tool.CanBeDropped = false
+	tool.RequiresHandle = true
+	tool:SetAttribute("CarriedBobaTool", true)
+	tool:SetAttribute("BobaId", carrying.bobaId)
+	tool:SetAttribute("Mutation", carrying.mutation)
+
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Size = Vector3.new(0.6, 0.6, 0.6)
+	handle.Transparency = 1
+	handle.CanCollide = false
+	handle.CanTouch = false
+	handle.CanQuery = false
+	handle.Massless = true
+	handle.Anchored = false
+	handle.CFrame = frame
+	handle.Parent = tool
+
+	scaleCarriedBoba(model)
+	model:PivotTo(handle.CFrame)
 	for _, instance in model:GetDescendants() do
 		if instance:IsA("BasePart") then
 			instance.Massless = true
+			instance.CanCollide = false
+			instance.CanTouch = false
 			instance.CanQuery = false
 			instance.Anchored = false
-			if instance ~= primary then
-				local weld = Instance.new("WeldConstraint")
-				weld.Part0 = primary
-				weld.Part1 = instance
-				weld.Parent = primary
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = handle
+			weld.Part1 = instance
+			weld.Parent = instance
+		elseif instance:IsA("ProximityPrompt") then
+			instance:Destroy()
+		end
+	end
+	model.Parent = tool
+	return { character = character, tool = tool, handle = handle }
+end
+
+local function clearCarriedTools(container: Instance?)
+	if container then
+		for _, child in container:GetChildren() do
+			if child:IsA("Tool") and child:GetAttribute("CarriedBobaTool") == true then
+				child:Destroy()
 			end
 		end
 	end
-	local weld = Instance.new("WeldConstraint")
-	weld.Part0 = mount
-	weld.Part1 = primary
-	weld.Parent = primary
-	model.Parent = carriedBobas
 end
 
 function RunwayService.clearCarriedVisual(player: Player)
 	carriedOrigins[player] = nil
 	local visual = carriedVisuals[player]
+	carriedVisuals[player] = nil
 	if visual then
-		visual.model:Destroy()
-		carriedVisuals[player] = nil
+		visual.tool:Destroy()
+		if visual.character ~= player.Character then
+			clearCarriedTools(visual.character)
+		end
 	end
+	clearCarriedTools(player.Character)
+	clearCarriedTools(player:FindFirstChildOfClass("Backpack"))
 end
 
 local function findPickup(payload: string | Instance): Pickup?
@@ -550,14 +604,24 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	end
 	carriedOrigins[player] = { zone = pickup.zone, pad = pickup.pad, cframe = pickup.model:GetPivot() }
 	removePickup(pickup)
-	local head = character:FindFirstChild("Head")
-	attachBoba(model, if head and head:IsA("BasePart") then head else root)
-	carriedVisuals[player] = { character = character, model = model }
+	local visual = createCarriedVisual(model, carrying, character, root.CFrame)
+	carriedVisuals[player] = visual
 	state.carrying = carrying
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	visual.tool.Parent = backpack or character
+	if backpack and humanoid then
+		pcall(function()
+			humanoid:EquipTool(visual.tool)
+		end)
+	end
+	if visual.tool.Parent ~= character then
+		visual.tool.Parent = character
+	end
 	playerState.recalcStats(state)
 	playerState.applyWalkSpeed(player)
 	playerState.syncPlayer(player)
-	playerState.sendToast(player, "Bring your Boba back to your Collect Zone.", "success")
+	playerState.sendToast(player, "Place your Boba on an empty pedestal at your cafe.", "success")
 end
 
 local function dropSpot(position: Vector3): (Zone?, CFrame?)
@@ -597,7 +661,7 @@ end
 local DROP_MESSAGES = {
 	manual = "You dropped your Boba.",
 	bonk = "A straw bat knocked your Boba loose!",
-	barista = "An Angry Barista knocked your Boba loose!",
+	barista = "An Angry Bobarista knocked your Boba loose!",
 	death = "You dropped your Boba when you fell.",
 }
 
@@ -638,7 +702,7 @@ function RunwayService.dropCarriedBoba(
 	local position = if dropCFrame
 		then dropCFrame.Position
 		elseif root then root.Position
-		elseif visual then visual.model:GetPivot().Position
+		elseif visual then visual.handle.Position
 		else Vector3.new(0, 0, playerState.getSafeZoneZ(map))
 	local origin = carriedOrigins[player]
 	if reason == "barista" and origin then
@@ -813,8 +877,9 @@ function RunwayService.onCharacterRemoving(player: Player, character: Model)
 end
 
 function RunwayService.removePlayer(player: Player)
-	RunwayService.dropCarriedBoba(player, "leave")
-	carriedOrigins[player] = nil
+	if not RunwayService.dropCarriedBoba(player, "leave") then
+		RunwayService.clearCarriedVisual(player)
+	end
 	clearBat(player)
 	lockedUntil[player] = nil
 	lastBonkAt[player] = nil
@@ -825,15 +890,13 @@ function RunwayService.init(
 	stateService: StateService,
 	worldMap: Instance,
 	assetRoot: Instance,
-	pickupFolder: Folder,
-	carryFolder: Folder
+	pickupFolder: Folder
 )
 	catalog = bobaCatalog
 	playerState = stateService
 	map = worldMap
 	assets = assetRoot
 	activeBobas = pickupFolder
-	carriedBobas = carryFolder
 	players = game:GetService("Players")
 
 	local runway = map:FindFirstChild("Runway")
