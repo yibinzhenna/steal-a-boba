@@ -53,6 +53,8 @@ local forbiddenCodepoints = {
 local artNames = { "cup", "coin", "straw", "pearl", "lid" }
 local mutations = { "Normal", "Gold", "Diamond", "Rainbow", "Galaxy" }
 local allowedRequests = { UpgradeSpeed = true, Rebirth = true }
+local shopTitle = "ROBUX SHOP"
+local speedShopTitle = "SPEED SHOP"
 
 local function expect(source: string, fragment: string, reason: string)
 	assert(string.find(source, fragment, 1, true), reason .. " missing " .. fragment)
@@ -241,7 +243,7 @@ local function validate(sources: Sources)
 		expect(rebirth, fragment, "Rebirth")
 	end
 	local shop = sources["ShopModal.luau"]
-	for _, fragment in { "Catalog.SpeedLevels", "Theme.Gear", '"Owned"', '"MAX"', "Activated:Connect(requestUpgrade)" } do
+	for _, fragment in { "Catalog.SpeedLevels", "Theme.Gear", '"Owned"', '"MAX"' } do
 		expect(shop, fragment, "Shop")
 	end
 
@@ -729,10 +731,13 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 	end
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
+	local requests = { upgrades = 0 }
 	local hud = modules.HUDController.start({
 		playerGui = playerGui,
 		initial = empty,
-		requestUpgrade = function() end,
+		requestUpgrade = function()
+			requests.upgrades += 1
+		end,
 		requestRebirth = function() end,
 		initialShakeEnabled = true,
 		setShakeEnabled = function(enabled)
@@ -740,7 +745,7 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 		end,
 	})
 	local gui = query(playerGui, "Name", "BobaHUD")
-	return hud, gui, services, newInstance, environment, shakeChanges
+	return hud, gui, services, newInstance, environment, shakeChanges, requests
 end
 
 local function checkArrowTrail(clientSources: Sources)
@@ -869,18 +874,30 @@ local function checkArrowTrail(clientSources: Sources)
 end
 
 local function checkHUD(clientSources: Sources, width: number, height: number, minVerticalButtonHeight: number?)
-	local hud, gui, services, _, _, shakeChanges = startHUD(clientSources, width, height)
+	local hud, gui, services, _, _, shakeChanges, requests = startHUD(clientSources, width, height)
 	local area = { x = 0, y = 0, width = width, height = height }
 	local menu = query(gui, "Name", "MenuArea")
 	local modals = query(gui, "Name", "Modals")
 	local messages = query(gui, "Name", "Messages")
 	local toast = query(messages, "Name", "Toast")
 	local modalBodies: { [any]: boolean } = {}
-	for _, title in { "Shop", "Index", "REBIRTH", "Codes", "Settings" } do
+	for _, title in { shopTitle, speedShopTitle, "Index", "REBIRTH", "Codes", "Settings" } do
 		local root = query(modals, "Name", title .. "Modal")
 		assert(root.BackgroundTransparency == 1, root.Name .. " must be fully transparent")
 		assert(root.Active ~= true, root.Name .. " must let clicks pass through")
-		modalBodies[query(root, "Name", "Body")] = true
+		local body = query(root, "Name", "Body")
+		modalBodies[body] = true
+		if title == shopTitle or title == speedShopTitle then
+			local bounds = rect(body, rect(root, area))
+			local scale = query(body, "ClassName", "UIScale").Scale
+			local scaledWidth, scaledHeight = bounds.width * scale, bounds.height * scale
+			local x = bounds.x + (bounds.width - scaledWidth) * body.AnchorPoint.X
+			local y = bounds.y + (bounds.height - scaledHeight) * body.AnchorPoint.Y
+			assert(
+				x >= 0 and y >= 0 and x + scaledWidth <= width and y + scaledHeight <= height,
+				root.Name .. " must fit in the viewport"
+			)
+		end
 	end
 	local function checkLayers(parent: any, parentRect: any)
 		for _, child in parent:GetChildren() do
@@ -906,7 +923,8 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	local statsNode = query(footerNode, "Name", "Stats")
 	local stats = rect(statsNode, footer)
 	local speedRow = query(statsNode, "Name", "SpeedRow")
-	local speedButton = rect(query(speedRow, "Text", "+"), rect(speedRow, stats))
+	local plus = query(speedRow, "Text", "+")
+	local speedButton = rect(plus, rect(speedRow, stats))
 	local rush = rect(query(footerNode, "Text", "Rush Hour --:--"), footer)
 	local bandLeft, bandRight = width * 0.3, width * 0.7
 	local statsRight = stats.x + stats.width
@@ -973,20 +991,41 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 
 	checkMenu(false)
 	local shopButton = query(menu, "Text", "Shop")
-	local shopRoot = query(modals, "Name", "ShopModal")
-	local shopHeader = query(query(shopRoot, "Name", "Body"), "Name", "Header")
+	local shopRoot = query(modals, "Name", shopTitle .. "Modal")
+	local shopBody = query(shopRoot, "Name", "Body")
+	local shopHeader = query(shopBody, "Name", "Header")
+	local shopContent = query(shopBody, "Name", "Content")
+	assert(query(shopHeader, "Text", shopTitle).ClassName == "TextLabel", "Shop must render its title")
+	query(shopContent, "Text", "COMING SOON!")
+	query(shopContent, "Text", "Special Robux items, boosts & perks are brewing! Come back soon.")
+	local shopX = query(shopHeader, "Text", "X")
+	local shopClose = query(shopContent, "Text", "Close")
+	assert(shopClose.ClassName == "TextButton" and shopX.ClassName == "TextButton", "Shop needs both close buttons")
+	for _, child in shopRoot:GetDescendants() do
+		if child.ClassName == "TextButton" or child.ClassName == "ImageButton" then
+			assert(child == shopX or child == shopClose, "Shop must only have Close and X buttons")
+		end
+		local copy = child.Text
+		assert(
+			type(copy) ~= "string" or not (string.find(copy, "[Rr]%$") or string.find(copy, "%$%s*%d")),
+			"Shop must have no prices"
+		)
+	end
 	shopButton.Activated:Fire()
-	assert(shopRoot.Visible, "Shop button must open its modal")
+	assert(shopRoot.Visible, "Shop button must open the Coming Soon modal")
 	checkMenu(true)
 	shopButton.Activated:Fire()
 	assert(not shopRoot.Visible, "Shop button must close its open modal")
 	checkMenu(false)
 	shopButton.Activated:Fire()
-	query(shopHeader, "Text", "X").Activated:Fire()
+	shopX.Activated:Fire()
 	assert(not shopRoot.Visible, "X must close the modal")
 	shopButton.Activated:Fire()
 	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
 	assert(not shopRoot.Visible, "Escape must close the modal")
+	shopButton.Activated:Fire()
+	shopClose.Activated:Fire()
+	assert(not shopRoot.Visible, "Close must dismiss the Shop modal")
 
 	local settingsButton = query(menu, "Text", "Settings")
 	local settingsRoot = query(modals, "Name", "SettingsModal")
@@ -1079,6 +1118,55 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	local rowRect = rect(row, available)
 	assert(row.Visible and rowRect.y + rowRect.height < rect(cta, available).y, "Rebirth row overlaps the CTA")
 	assert(not cta.Interactable, "Rebirth must stay disabled while required Bobas are missing")
+
+	local speedRoot = query(modals, "Name", speedShopTitle .. "Modal")
+	local speedBody = query(speedRoot, "Name", "Body")
+	local speedHeader = query(speedBody, "Name", "Header")
+	local speedContent = query(speedBody, "Name", "Content")
+	local speedUpgrade = query(speedContent, "Name", "SpeedUpgrade")
+	query(speedHeader, "Text", speedShopTitle)
+	hud.update(normalize({ cash = 100, ownedGear = { BobaStrawBat = true } }))
+	plus.Activated:Fire()
+	assert(speedRoot.Visible, "Speed + must open SpeedShop")
+	assert(requests.upgrades == 0, "Speed + must not request an upgrade")
+	checkMenu(true)
+	query(speedUpgrade, "Text", "Speed Level 1")
+	query(speedUpgrade, "Text", "Speed 16 → 18")
+	local upgrade = query(speedUpgrade, "Text", "Upgrade $100")
+	upgrade.Activated:Fire()
+	assert(requests.upgrades == 1, "Upgrade must call requestUpgrade once")
+	local gearStatuses = { ["Boba Straw Bat"] = "Owned", ["Tapioca Trap"] = "Unavailable" }
+	for _, child in speedContent:GetDescendants() do
+		local status = gearStatuses[child.Text]
+		if status then
+			query(child.Parent, "Text", status)
+			gearStatuses[child.Text] = nil
+		end
+	end
+	assert(next(gearStatuses) == nil, "SpeedShop must show both gear items")
+	hud.update(normalize({ speedLevel = 2 }))
+	query(speedUpgrade, "Text", "Speed Level 2")
+	query(speedUpgrade, "Text", "Speed 18 → 20")
+	assert(tostring(upgrade.Text) == "Upgrade $300", "SpeedShop must update the Cash cost")
+	hud.update(normalize({ speedLevel = #catalog.SpeedLevels }))
+	assert(tostring(upgrade.Text) == "MAX" and not upgrade.Interactable, "max Speed must disable Upgrade")
+
+	local otherModals: { [string]: string } =
+		{ Shop = shopTitle, Index = "Index", Rebirth = "REBIRTH", Codes = "Codes", Settings = "Settings" }
+	for label, title in otherModals do
+		local otherRoot = query(modals, "Name", title .. "Modal")
+		local otherButton = query(menu, "Text", label)
+		otherButton.Activated:Fire()
+		assert(otherRoot.Visible and not speedRoot.Visible, label .. " must replace SpeedShop")
+		plus.Activated:Fire()
+		assert(speedRoot.Visible and not otherRoot.Visible, "SpeedShop must replace " .. label)
+	end
+	query(speedHeader, "Text", "X").Activated:Fire()
+	assert(not speedRoot.Visible, "X must close SpeedShop")
+	plus.Activated:Fire()
+	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	assert(not speedRoot.Visible, "Escape must close SpeedShop")
+	checkMenu(false)
 end
 
 local function checkBooths(clientSources: Sources)
@@ -1150,11 +1238,11 @@ local function checkBooths(clientSources: Sources)
 	tags[treadmill] = true
 	local listener = boothsModule.start(deps) -- Map is absent at boot.
 	treadmill.Triggered:Fire(player)
-	expectModal("ShopModal", "existing tagged TreadmillZone must open Shop")
+	expectModal(speedShopTitle .. "Modal", "existing tagged TreadmillZone must open SpeedShop")
 	treadmill.Triggered:Fire(player)
-	expectModal("ShopModal", "retrigger must keep Shop open")
+	expectModal(speedShopTitle .. "Modal", "retrigger must keep SpeedShop open")
 	assert(hud.openModal("Unknown") == false, "unknown modal key must return false")
-	expectModal("ShopModal", "unknown modal key must preserve the active modal")
+	expectModal(speedShopTitle .. "Modal", "unknown modal key must preserve the active modal")
 	assert(
 		query(menu, "ClassName", "UIListLayout").FillDirection == roblox.Enum.FillDirection.Horizontal,
 		"booth opening must use the compact layout"
@@ -1165,7 +1253,7 @@ local function checkBooths(clientSources: Sources)
 	tags[sell] = true
 	added:Fire(sell)
 	sell.Triggered:Fire(player)
-	expectModal("REBIRTHModal", "streamed tagged SellBooth must switch Shop to Rebirth")
+	expectModal("REBIRTHModal", "streamed tagged SellBooth must switch SpeedShop to Rebirth")
 	closeModal()
 	sell.Triggered:Fire(newInstance("Player"))
 	expectModal(nil, "another player must not open a modal")
@@ -1200,14 +1288,14 @@ local function checkBooths(clientSources: Sources)
 	added:Fire(gear)
 	local before = opened
 	gear.Triggered:Fire(player)
-	expectModal("ShopModal", "GearBooth without BoothId must open Shop")
+	expectModal(speedShopTitle .. "Modal", "GearBooth without BoothId must open SpeedShop")
 	assert(opened == before + 1, "tag and fallback must bind the prompt only once")
 	tags[gear] = nil
 	removed:Fire(gear)
 	assert(gear.Triggered:count() == 1, "tag removal must keep one valid fallback binding")
 	closeModal()
 	gear.Triggered:Fire(player)
-	expectModal("ShopModal", "prompt must still open through fallback after tag removal")
+	expectModal(speedShopTitle .. "Modal", "prompt must still open through fallback after tag removal")
 
 	local decoy = named("Part", "BoothPrompt", nil)
 	stream(decoy, gearAnchor)
@@ -1659,6 +1747,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local lastHudShake: boolean? = nil
 	local lastUrgencyShake: boolean? = nil
 	local toggleShake: ((boolean) -> ())? = nil
+	local requestUpgrade: (() -> ())? = nil
 	local function openModal()
 		return true
 	end
@@ -1674,6 +1763,7 @@ local function checkRemoteBinding(clientSources: Sources)
 				start = function(deps)
 					initialShake = deps.initialShakeEnabled
 					toggleShake = deps.setShakeEnabled
+					requestUpgrade = deps.requestUpgrade
 					return {
 						openModal = openModal,
 						setShakeEnabled = function(value)
@@ -1744,8 +1834,21 @@ local function checkRemoteBinding(clientSources: Sources)
 		"Settings must update urgency, the local attribute and its displayed state"
 	)
 	assert(boothStarts == 1, "client startup must bind booth prompts")
+	local upgradeRemote = newInstance("RemoteEvent")
+	upgradeRemote.Name = "UpgradeSpeed"
+	upgradeRemote.Parent = folder
+	local upgradeCalls = 0
+	upgradeRemote.FireServer = function(_, ...)
+		assert(select("#", ...) == 0, "UpgradeSpeed must have no arguments")
+		upgradeCalls += 1
+	end
+	local upgrade = assert(requestUpgrade, "HUD must receive the upgrade request callback")
+	upgrade()
+	assert(upgradeCalls == 0, "requestUpgrade must tolerate an unavailable remote")
 	folder.Parent = replicated
 	replicated.ChildAdded:Fire(folder)
+	upgrade()
+	assert(upgradeCalls == 1, "requestUpgrade must fire UpgradeSpeed")
 	folder.ChildAdded:Fire(stateSync)
 	replicated.ChildAdded:Fire(folder)
 	stateSync.OnClientEvent:Fire({ cash = 123 })
@@ -1830,7 +1933,65 @@ local function reject(file: string, before: string, after: string, reason: strin
 	rejected += 1
 end
 
-reject("BoothPrompts.luau", 'SellBooth = "Rebirth"', 'SellBooth = "Shop"', "must switch Shop to Rebirth", checkBooths)
+reject(
+	"HUDController.luau",
+	'bindModal("Shop", 1, palette.shop, shop)',
+	'bindModal("Shop", 1, palette.shop, speedShop)',
+	"Shop button must open the Coming Soon modal"
+)
+reject(
+	"HUDController.luau",
+	"shopDismiss.Activated:Connect(closeModal)",
+	'Theme.button(shopContent, "Buy", palette.shop, 22)\n\tshopDismiss.Activated:Connect(closeModal)',
+	"Shop must only have Close and X buttons"
+)
+reject(
+	"HUDController.luau",
+	"shopDismiss.Activated:Connect(closeModal)",
+	'Theme.label(shopContent, "R$50", 22)\n\tshopDismiss.Activated:Connect(closeModal)',
+	"Shop must have no prices"
+)
+reject(
+	"HUDController.luau",
+	"shopDismiss.Activated:Connect(closeModal)",
+	'game:GetService("MarketplaceService")\n\tshopDismiss.Activated:Connect(closeModal)',
+	"banned text marketplaceservice"
+)
+reject("HUDController.luau", 'openModal("SpeedShop")', 'openModal("Shop")', "Speed + must open SpeedShop")
+reject(
+	"HUDController.luau",
+	'openModal("SpeedShop")',
+	'openModal("SpeedShop")\n\t\tdeps.requestUpgrade()',
+	"Speed + must not request an upgrade"
+)
+reject(
+	"BoothPrompts.luau",
+	'TreadmillZone = "SpeedShop"',
+	'TreadmillZone = "Shop"',
+	"existing tagged TreadmillZone must open SpeedShop",
+	checkBooths
+)
+reject(
+	"BoothPrompts.luau",
+	'GearBooth = "SpeedShop"',
+	'GearBooth = "Shop"',
+	"GearBooth without BoothId must open SpeedShop",
+	checkBooths
+)
+reject(
+	"ShopModal.luau",
+	"button.Activated:Connect(requestUpgrade)",
+	"button.Activated:Connect(function() end)",
+	"Upgrade must call requestUpgrade once"
+)
+
+reject(
+	"BoothPrompts.luau",
+	'SellBooth = "Rebirth"',
+	'SellBooth = "Shop"',
+	"must switch SpeedShop to Rebirth",
+	checkBooths
+)
 reject(
 	"BoothPrompts.luau",
 	"triggeringPlayer ~= deps.localPlayer",
@@ -1842,14 +2003,14 @@ reject(
 	"BoothPrompts.luau",
 	"CollectionService:GetTagged(TAG) do",
 	"{} do",
-	"existing tagged TreadmillZone must open Shop",
+	"existing tagged TreadmillZone must open SpeedShop",
 	checkBooths
 )
 reject(
 	"BoothPrompts.luau",
 	"GetInstanceAddedSignal(TAG):Connect(bind)",
 	"GetInstanceAddedSignal(TAG):Connect(function() end)",
-	"must switch Shop to Rebirth",
+	"must switch SpeedShop to Rebirth",
 	checkBooths
 )
 reject(
@@ -1863,7 +2024,7 @@ reject(
 	"HUDController.luau",
 	"if active == modal then\n\t\t\treturn true",
 	"if active == modal then\n\t\t\tcloseModal()\n\t\t\treturn true",
-	"retrigger must keep Shop open",
+	"retrigger must keep SpeedShop open",
 	checkBooths
 )
 
@@ -2088,9 +2249,9 @@ reject(
 	"UITheme.luau",
 	"root.BackgroundTransparency = 1",
 	"root.BackgroundTransparency = 0.35",
-	"ShopModal must be fully transparent"
+	shopTitle .. "Modal must be fully transparent"
 )
-reject("UITheme.luau", "root.Active = false", "root.Active = true", "ShopModal must let clicks pass through")
+reject("UITheme.luau", "root.Active = false", "root.Active = true", shopTitle .. "Modal must let clicks pass through")
 reject(
 	"HUDController.luau",
 	'local stats = layer(footer, "Stats", 1)',

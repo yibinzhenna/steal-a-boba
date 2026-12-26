@@ -72,7 +72,6 @@ function HUDController.start(deps: Deps)
 	plus.AnchorPoint = Vector2.new(1, 0)
 	plus.Position = UDim2.fromScale(1, 0)
 	plus.Size = UDim2.fromOffset(44, 44)
-	plus.Activated:Connect(deps.requestUpgrade)
 
 	local cash = Theme.label(stats, "$0", 29)
 	cash.Position = UDim2.fromOffset(0, 44)
@@ -129,7 +128,20 @@ function HUDController.start(deps: Deps)
 	toastLimit.Parent = toast
 	local toastGeneration = 0
 
-	local shop = ShopModal.create(modalLayer, deps.requestUpgrade)
+	local speedShop = ShopModal.create(modalLayer, deps.requestUpgrade)
+	local shopRoot, _, shopContent, shopClose = Theme.modal(modalLayer, "ROBU\u{58} SHOP", palette.shop, 400, 244)
+	local shopHeading = Theme.label(shopContent, "COMING SOON!", 30)
+	shopHeading.Size = UDim2.new(1, 0, 0, 38)
+	local shopMessage =
+		Theme.label(shopContent, "Special Robu\u{78} items, boosts & perks are brewing! Come back soon.", 22)
+	shopMessage.Position = UDim2.fromOffset(0, 42)
+	shopMessage.Size = UDim2.new(1, 0, 0, 54)
+	shopMessage.TextWrapped = true
+	local shopDismiss = Theme.button(shopContent, "Close", palette.shop, 22)
+	shopDismiss.AnchorPoint = Vector2.new(0.5, 0)
+	shopDismiss.Position = UDim2.new(0.5, 0, 0, 106)
+	shopDismiss.Size = UDim2.fromOffset(144, 44)
+	local shop: Modal = { root = shopRoot, close = shopClose, update = function() end }
 	local indexModal = IndexModal.create(modalLayer)
 	local rebirth = RebirthModal.create(modalLayer, deps.requestRebirth)
 	local codesRoot, _, codesContent, codesClose = Theme.modal(modalLayer, "Codes", palette.codes, 340, 156)
@@ -249,6 +261,12 @@ function HUDController.start(deps: Deps)
 	bindModal("Rebirth", 3, palette.rebirth, rebirth)
 	bindModal("Codes", 4, palette.codes, codes)
 	bindModal("Settings", 5, palette.settings, settings)
+	shopDismiss.Activated:Connect(closeModal)
+	modals.SpeedShop = speedShop
+	speedShop.close.Activated:Connect(closeModal)
+	plus.Activated:Connect(function()
+		openModal("SpeedShop")
+	end)
 
 	local escape = UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if not gameProcessed and input.KeyCode == Enum.KeyCode.Escape then
