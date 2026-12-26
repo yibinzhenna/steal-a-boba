@@ -54,7 +54,8 @@ function HUDController.start(deps: Deps)
 	footer.Size = UDim2.new(1, -24, 0, 84)
 
 	local stats = layer(footer, "Stats", 1)
-	stats.Size = UDim2.new(0.31, -4, 1, 0)
+	-- Keep the middle 40% clear for the native Backpack, including room for the outlines.
+	stats.Size = UDim2.new(0.3, -8, 1, 0)
 	local speedRow = layer(stats, "SpeedRow", 1)
 	speedRow.Size = UDim2.new(1, 0, 0, 44)
 	local speedLimit = Instance.new("UISizeConstraint")
@@ -87,34 +88,10 @@ function HUDController.start(deps: Deps)
 	income.TextXAlignment = Enum.TextXAlignment.Left
 	Theme.fitText(income, 17)
 
-	local hotbar = layer(footer, "Hotbar", 1)
-	hotbar.AnchorPoint = Vector2.new(0.5, 1)
-	hotbar.Position = UDim2.fromScale(0.5, 1)
-	hotbar.Size = UDim2.new(0.36, 0, 0, 48)
-	local hotbarLimit = Instance.new("UISizeConstraint")
-	hotbarLimit.MaxSize = Vector2.new(272, 48)
-	hotbarLimit.Parent = hotbar
-	local slots: { [string]: { frame: Frame, text: TextLabel } } = {}
-	for index, gear in Theme.Gear do
-		local slot = Theme.panel(hotbar, "Slot" .. index, palette.body, 11, 3)
-		slot.Position = UDim2.new((index - 1) * 0.5, if index == 1 then 0 else 4, 0, 0)
-		slot.Size = UDim2.new(0.5, -4, 1, 0)
-		local key = Theme.label(slot, tostring(index), 17)
-		key.Position = UDim2.fromOffset(3, 2)
-		key.Size = UDim2.fromOffset(17, 19)
-		key.TextColor3 = palette.index
-		local name = Theme.label(slot, gear.name, 17)
-		name.Position = UDim2.fromOffset(23, 2)
-		name.Size = UDim2.new(1, -27, 1, -4)
-		name.TextWrapped = true
-		Theme.fitText(name, 17)
-		slots[gear.id] = { frame = slot, text = name }
-	end
-
 	local rush = Theme.label(footer, "Rush Hour --:--", 17)
 	rush.AnchorPoint = Vector2.new(1, 1)
 	rush.Position = UDim2.fromScale(1, 1)
-	rush.Size = UDim2.new(0.29, 0, 0, 44)
+	rush.Size = UDim2.new(0.3, -8, 0, 44)
 	rush.BackgroundColor3 = palette.body
 	rush.BackgroundTransparency = 0
 	Theme.round(rush, 14)
@@ -256,11 +233,6 @@ function HUDController.start(deps: Deps)
 		speed.Text = string.format("Speed %g", state.walkSpeed)
 		cash.Text = Theme.money(state.cash)
 		income.Text = "+" .. Theme.money(state.cashPerSecond) .. "/s"
-		for id, slot in slots do
-			local owned = state.ownedGear[id] == true
-			slot.text.TextColor3 = if owned then palette.speed else palette.muted
-			slot.frame.BackgroundColor3 = if owned then palette.body else palette.dark
-		end
 		banner.Visible = not state.tutorialDone
 		banner.Text = if state.tutorialStep == "return"
 			then "Run back to YOUR BASE!"

@@ -308,9 +308,8 @@ function Theme.modal(
 	local root = Instance.new("Frame")
 	root.Name = title .. "Modal"
 	root.Size = UDim2.fromScale(1, 1)
-	root.BackgroundColor3 = Theme.Palette.outline
-	root.BackgroundTransparency = 0.35
-	root.Active = true
+	root.BackgroundTransparency = 1
+	root.Active = false
 	root.Visible = false
 	root.Parent = parent
 

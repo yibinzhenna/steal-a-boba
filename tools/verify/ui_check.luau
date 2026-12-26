@@ -75,6 +75,10 @@ local function validateSource(file: string, source: string)
 	for _, word in { "brainrot", "egg", "eggs" } do
 		assert(not string.find(lower, "%f[%a]" .. word .. "%f[^%a]"), file .. " forbidden UI copy " .. word)
 	end
+	for _, coreGui in { "Backpack", "All" } do
+		local call = "SetCoreGuiEnabled%s*%(%s*Enum%s*%.%s*CoreGuiType%s*%.%s*" .. coreGui .. "%s*,%s*false%s*,?%s*%)"
+		assert(not string.find(source, call), file .. " disables CoreGui " .. coreGui)
+	end
 	for _, codepoint in utf8.codes(source) do
 		for _, range in forbiddenCodepoints do
 			assert(codepoint < range[1] or codepoint > range[2], file .. " contains CJK characters")
@@ -172,6 +176,12 @@ local function validate(sources: Sources)
 	end
 
 	local hud = sources["HUDController.luau"]
+	for _, name in { "HUDController.luau", "init.client.luau", "UITheme.luau" } do
+		assert(
+			not string.find(string.lower(sources[name]), "%f[%w_]hotbar%f[^%w_]"),
+			name .. " contains custom hotbar construction"
+		)
+	end
 	for _, fragment in
 		{
 			'"BobaHUD"',
@@ -187,7 +197,6 @@ local function validate(sources: Sources)
 			'"$0"',
 			'"+$0/s"',
 			"tutorialDone",
-			"Theme.Gear",
 			"Enum.KeyCode.Escape",
 			"not gameProcessed",
 			"GetServerTimeNow",
@@ -257,6 +266,7 @@ local function validate(sources: Sources)
 	assert(not string.find(arrows, "Instance.new", tickStart, true), "arrow animation creates instances")
 
 	local init = sources["init.client.luau"]
+	expect(init, "Theme.Gear", "Gear normalization")
 	local start = string.find(init, "HUDController.start(", 1, true)
 	local watch = string.find(init, "ReplicatedStorage.ChildAdded:Connect(bindFolder)", 1, true)
 	local listen = string.find(init, "OnClientEvent:Connect", 1, true)
@@ -584,7 +594,7 @@ local function rect(node: any, parent: any)
 	}
 end
 
-local function checkHUD(width: number, height: number)
+local function checkHUD(clientSources: Sources, width: number, height: number)
 	local viewport = roblox.Vector2.new(width, height)
 	local newInstance = mockInstances(viewport)
 	local replicated = newInstance("ReplicatedStorage")
@@ -627,7 +637,7 @@ local function checkHUD(width: number, height: number)
 		environment[key] = value
 	end
 	for _, name in { "UITheme", "IndexModal", "RebirthModal", "ShopModal", "HUDController" } do
-		modules[name] = luau.load(sources[name .. ".luau"], { environment = environment })()
+		modules[name] = luau.load(clientSources[name .. ".luau"], { environment = environment })()
 	end
 	local playerGui = newInstance("PlayerGui")
 	local hud = modules.HUDController.start({
@@ -642,16 +652,64 @@ local function checkHUD(width: number, height: number)
 	local modals = query(gui, "Name", "Modals")
 	local messages = query(gui, "Name", "Messages")
 	local toast = query(messages, "Name", "Toast")
+	local modalBodies: { [any]: boolean } = {}
+	for _, title in { "Shop", "Index", "REBIRTH", "Codes" } do
+		local root = query(modals, "Name", title .. "Modal")
+		assert(root.BackgroundTransparency == 1, root.Name .. " must be fully transparent")
+		assert(root.Active ~= true, root.Name .. " must let clicks pass through")
+		modalBodies[query(root, "Name", "Body")] = true
+	end
+	local function checkLayers(parent: any, parentRect: any)
+		for _, child in parent:GetChildren() do
+			local name = child.Name
+			assert(name ~= "Hotbar" and name ~= "Slot1" and name ~= "Slot2", "custom hotbar instance " .. name)
+			local childRect = nil
+			if parentRect and not modalBodies[child] then
+				childRect = rect(child, parentRect)
+				local coversScreen = childRect.x <= 0
+					and childRect.y <= 0
+					and childRect.x + childRect.width >= width
+					and childRect.y + childRect.height >= height
+				assert(not coversScreen or child.BackgroundTransparency == 1, "full-screen backdrop " .. name)
+			end
+			checkLayers(child, childRect)
+		end
+	end
+	checkLayers(gui, area)
+
 	local footerNode = query(query(gui, "Name", "HUD"), "Name", "Footer")
 	local footer = rect(footerNode, area)
 	local statsNode = query(footerNode, "Name", "Stats")
 	local stats = rect(statsNode, footer)
-	local speedRow = rect(query(statsNode, "Name", "SpeedRow"), stats)
-	local hotbar = rect(query(footerNode, "Name", "Hotbar"), footer)
+	local speedRow = query(statsNode, "Name", "SpeedRow")
+	local speedButton = rect(query(speedRow, "Text", "+"), rect(speedRow, stats))
 	local rush = rect(query(footerNode, "Text", "Rush Hour --:--"), footer)
-	assert(stats.x + stats.width <= hotbar.x, "stats overlap hotbar at width " .. width)
-	assert(speedRow.x + speedRow.width <= hotbar.x, "speed button overlaps hotbar at width " .. width)
-	assert(hotbar.x + hotbar.width <= rush.x, "hotbar overlaps Rush Hour at width " .. width)
+	local bandLeft, bandRight = width * 0.3, width * 0.7
+	local statsRight = stats.x + stats.width
+	assert(stats.x >= 0 and statsRight <= bandLeft, "stats intrude into Backpack band at width " .. width)
+	assert(
+		speedButton.x >= 0 and speedButton.x + speedButton.width <= bandLeft,
+		"speed button intrudes into Backpack band at width " .. width
+	)
+	assert(
+		rush.x >= bandRight and rush.x + rush.width <= width,
+		"Rush Hour intrudes into Backpack band at width " .. width
+	)
+	assert(statsRight <= rush.x, "stats overlap Rush Hour at width " .. width)
+
+	local shopButton = query(menu, "Text", "Shop")
+	local shopRoot = query(modals, "Name", "ShopModal")
+	local shopHeader = query(query(shopRoot, "Name", "Body"), "Name", "Header")
+	shopButton.Activated:Fire()
+	assert(shopRoot.Visible, "Shop button must open its modal")
+	shopButton.Activated:Fire()
+	assert(not shopRoot.Visible, "Shop button must close its open modal")
+	shopButton.Activated:Fire()
+	query(shopHeader, "Text", "X").Activated:Fire()
+	assert(not shopRoot.Visible, "X must close the modal")
+	shopButton.Activated:Fire()
+	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	assert(not shopRoot.Visible, "Escape must close the modal")
 
 	query(menu, "Text", "Index").Activated:Fire()
 	hud.showToast("Welcome")
@@ -798,8 +856,9 @@ local function checkRemoteBinding()
 end
 
 checkArrows()
-checkHUD(667, 375)
-checkHUD(375, 667)
+checkHUD(sources, 1280, 720)
+checkHUD(sources, 667, 375)
+checkHUD(sources, 375, 667)
 checkRemoteBinding()
 
 local function replace(source: string, before: string, after: string): string
@@ -812,7 +871,10 @@ local rejected = 0
 local function reject(file: string, before: string, after: string, reason: string)
 	local changed = table.clone(sources)
 	changed[file] = replace(changed[file], before, after)
-	local ok, failure = pcall(validate, changed)
+	local ok, failure = pcall(function()
+		validate(changed)
+		checkHUD(changed, 375, 667)
+	end)
 	assert(
 		not ok and string.find(tostring(failure), reason, 1, true),
 		"expected rejection for " .. reason .. ", got " .. tostring(failure)
@@ -872,10 +934,44 @@ reject(
 	"Index milestone progress"
 )
 reject("init.client.luau", "events[name] == remote", "false", "Remote instance guard")
+reject(
+	"UITheme.luau",
+	"root.BackgroundTransparency = 1",
+	"root.BackgroundTransparency = 0.35",
+	"ShopModal must be fully transparent"
+)
+reject("UITheme.luau", "root.Active = false", "root.Active = true", "ShopModal must let clicks pass through")
+reject(
+	"HUDController.luau",
+	'local stats = layer(footer, "Stats", 1)',
+	'layer(footer, "Hotbar", 1)\n\tlocal stats = layer(footer, "Stats", 1)',
+	"contains custom hotbar construction"
+)
+reject(
+	"HUDController.luau",
+	'local stats = layer(footer, "Stats", 1)',
+	'layer(footer, "Hot" .. "bar", 1)\n\tlocal stats = layer(footer, "Stats", 1)',
+	"custom hotbar instance Hotbar"
+)
+reject(
+	"UITheme.luau",
+	"root.Parent = parent",
+	'root.Parent = parent\n\tlocal scrim = Instance.new("Frame")\n\tscrim.Name = "Scrim"\n'
+		.. "\tscrim.Size = UDim2.fromScale(1, 1)\n\tscrim.BackgroundTransparency = 0.35\n\tscrim.Parent = root",
+	"full-screen backdrop Scrim"
+)
+for _, coreGui in { "Backpack", "All" } do
+	reject(
+		"init.client.luau",
+		"local Players",
+		'game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.' .. coreGui .. ", false)\nlocal Players",
+		"disables CoreGui " .. coreGui
+	)
+end
 
 print(
 	string.format(
-		"Verified %d client files, snapshot normalization, HUD and modal geometry at 667x375 and 375x667, arrow and remote behavior, and %d negative cases",
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375 and 375x667, arrow and remote behavior, and %d negative cases",
 		#files,
 		rejected
 	)
