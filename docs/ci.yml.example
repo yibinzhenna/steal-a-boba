@@ -1,0 +1,17 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: CompeyDev/setup-rokit@v0.1.2
+      - name: Build Roblox place
+        run: rojo build -o build.rbxlx
+      - name: Verify scaffold and catalog
+        run: lune run tools/verify/catalog_check.luau

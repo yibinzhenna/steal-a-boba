@@ -1,0 +1,222 @@
+--!strict
+
+export type Rarity = "Common" | "Rare" | "Epic" | "Legendary" | "Mythic" | "Secret"
+
+export type Zone = {
+	id: string,
+	index: number,
+	name: string,
+	rarities: { Rarity },
+	baristaScale: number,
+	color: Color3,
+}
+
+export type Boba = {
+	id: string,
+	name: string,
+	zoneId: string,
+	rarity: Rarity,
+	baseIncome: number,
+	color: Color3,
+	assetName: string,
+}
+
+export type Mutation = { id: string, incomeMultiplier: number, color: Color3, vfxName: string? }
+export type SpeedLevel = { level: number, cost: number, walkSpeed: number }
+export type RebirthTier = { tier: number, requiredCash: number, cashMultiplier: number }
+
+local rgb = Color3.fromRGB
+
+local Zones: { Zone } = {
+	{
+		id = "Zone1_MilkTea",
+		index = 1,
+		name = "Milk Tea",
+		rarities = { "Common", "Rare" },
+		baristaScale = 1.2,
+		color = rgb(232, 192, 146),
+	},
+	{
+		id = "Zone2_Matcha",
+		index = 2,
+		name = "Matcha",
+		rarities = { "Epic" },
+		baristaScale = 1.3,
+		color = rgb(146, 209, 96),
+	},
+	{
+		id = "Zone3_Taro",
+		index = 3,
+		name = "Taro",
+		rarities = { "Legendary" },
+		baristaScale = 1.4,
+		color = rgb(194, 160, 224),
+	},
+	{
+		id = "Zone4_BrownSugar",
+		index = 4,
+		name = "Brown Sugar",
+		rarities = { "Mythic" },
+		baristaScale = 1.5,
+		color = rgb(218, 146, 60),
+	},
+	{
+		id = "Zone5_MidnightGalaxy",
+		index = 5,
+		name = "Midnight Galaxy",
+		rarities = { "Secret" },
+		baristaScale = 1.6,
+		color = rgb(62, 62, 128),
+	},
+}
+
+local function cup(id: string, name: string, zone: Zone, rarity: Rarity, baseIncome: number, color: Color3): Boba
+	return {
+		id = id,
+		name = name,
+		zoneId = zone.id,
+		rarity = rarity,
+		baseIncome = baseIncome,
+		color = color,
+		assetName = id,
+	}
+end
+
+local Bobas = {
+	cup("classic_milk_tea", "Classic Milk Tea", Zones[1], "Common", 5, rgb(229, 188, 144)),
+	cup("honey_pearl_tea", "Honey Pearl Tea", Zones[1], "Rare", 12, rgb(243, 197, 109)),
+	cup("matcha_latte", "Matcha Latte", Zones[2], "Epic", 28, rgb(150, 193, 103)),
+	cup("matcha_cream_boba", "Matcha Cream Boba", Zones[2], "Epic", 34, rgb(174, 217, 125)),
+	cup("taro_pearl", "Taro Pearl", Zones[3], "Legendary", 65, rgb(187, 151, 219)),
+	cup("ube_cloud_boba", "Ube Cloud Boba", Zones[3], "Legendary", 78, rgb(168, 130, 213)),
+	cup("brown_sugar_tiger", "Brown Sugar Tiger", Zones[4], "Mythic", 145, rgb(195, 119, 57)),
+	cup("caramel_pearls", "Caramel Pearls", Zones[4], "Mythic", 165, rgb(232, 159, 75)),
+	cup("midnight_galaxy", "Midnight Galaxy", Zones[5], "Secret", 320, rgb(78, 68, 145)),
+	cup("stardust_boba", "Stardust Boba", Zones[5], "Secret", 375, rgb(124, 103, 200)),
+}
+
+local Rarities: { { id: Rarity, vfxName: string } } = {
+	{ id = "Common", vfxName = "RarityAura_Common" },
+	{ id = "Rare", vfxName = "RarityAura_Rare" },
+	{ id = "Epic", vfxName = "RarityAura_Epic" },
+	{ id = "Legendary", vfxName = "RarityAura_Legendary" },
+	{ id = "Mythic", vfxName = "RarityAura_Mythic" },
+	{ id = "Secret", vfxName = "RarityAura_Secret" },
+}
+
+local Mutations: { Mutation } = {
+	{ id = "Normal", incomeMultiplier = 1, color = rgb(245, 235, 218) },
+	{ id = "Gold", incomeMultiplier = 1.5, color = rgb(255, 202, 64), vfxName = "Mutation_Gold" },
+	{ id = "Diamond", incomeMultiplier = 2.25, color = rgb(131, 232, 248), vfxName = "Mutation_Diamond" },
+	{ id = "Rainbow", incomeMultiplier = 3.5, color = rgb(255, 129, 183), vfxName = "Mutation_Rainbow" },
+	{ id = "Galaxy", incomeMultiplier = 5, color = rgb(134, 107, 235), vfxName = "Mutation_Galaxy" },
+}
+
+local SpeedLevels: { SpeedLevel } = {
+	{ level = 1, cost = 0, walkSpeed = 16 },
+	{ level = 2, cost = 100, walkSpeed = 18 },
+	{ level = 3, cost = 300, walkSpeed = 20 },
+	{ level = 4, cost = 750, walkSpeed = 23 },
+	{ level = 5, cost = 1600, walkSpeed = 26 },
+}
+
+local RebirthTiers: { RebirthTier } = {
+	{ tier = 0, requiredCash = 0, cashMultiplier = 1 },
+	{ tier = 1, requiredCash = 5000, cashMultiplier = 1.5 },
+	{ tier = 2, requiredCash = 15000, cashMultiplier = 2 },
+	{ tier = 3, requiredCash = 40000, cashMultiplier = 3 },
+}
+
+local zonesById: { [string]: Zone } = {}
+local bobasById: { [string]: Boba } = {}
+local bobasByZone: { [string]: { Boba } } = {}
+local bobasByRarity: { [string]: { Boba } } = {}
+local mutationsById: { [string]: Mutation } = {}
+local emptyBobas: { Boba } = table.freeze({})
+
+for _, zone in Zones do
+	table.freeze(zone.rarities)
+	table.freeze(zone)
+	zonesById[zone.id] = zone
+	bobasByZone[zone.id] = {}
+end
+for _, rarity in Rarities do
+	table.freeze(rarity)
+	bobasByRarity[rarity.id] = {}
+end
+for _, boba in Bobas do
+	table.freeze(boba)
+	bobasById[boba.id] = boba
+	table.insert(bobasByZone[boba.zoneId], boba)
+	table.insert(bobasByRarity[boba.rarity], boba)
+end
+for _, mutation in Mutations do
+	table.freeze(mutation)
+	mutationsById[mutation.id] = mutation
+end
+for _, speedLevel in SpeedLevels do
+	table.freeze(speedLevel)
+end
+for _, rebirthTier in RebirthTiers do
+	table.freeze(rebirthTier)
+end
+for _, groups in { bobasByZone, bobasByRarity } do
+	for _, group in groups do
+		table.freeze(group)
+	end
+end
+
+local function getBoba(id: string): Boba?
+	return bobasById[id]
+end
+
+local function getZone(id: string): Zone?
+	return zonesById[id]
+end
+
+local function getBobasByZone(zoneId: string): { Boba }
+	return bobasByZone[zoneId] or emptyBobas
+end
+
+local function getBobasByRarity(rarity: string): { Boba }
+	return bobasByRarity[rarity] or emptyBobas
+end
+
+local function getMutation(id: string): Mutation?
+	return mutationsById[id]
+end
+
+local function getSpeedLevel(level: number): SpeedLevel?
+	return SpeedLevels[level]
+end
+
+local function getRebirthTier(tier: number): RebirthTier?
+	return RebirthTiers[tier + 1]
+end
+
+local function computeIncome(bobaId: string, mutationId: string, rebirthTier: number): number?
+	local boba = getBoba(bobaId)
+	local mutation = getMutation(mutationId)
+	local rebirth = getRebirthTier(rebirthTier)
+	if boba and mutation and rebirth then
+		return boba.baseIncome * mutation.incomeMultiplier * rebirth.cashMultiplier
+	end
+	return nil
+end
+
+return table.freeze({
+	Zones = table.freeze(Zones),
+	Bobas = table.freeze(Bobas),
+	Rarities = table.freeze(Rarities),
+	Mutations = table.freeze(Mutations),
+	SpeedLevels = table.freeze(SpeedLevels),
+	RebirthTiers = table.freeze(RebirthTiers),
+	getBoba = getBoba,
+	getZone = getZone,
+	getBobasByZone = getBobasByZone,
+	getBobasByRarity = getBobasByRarity,
+	getMutation = getMutation,
+	getSpeedLevel = getSpeedLevel,
+	getRebirthTier = getRebirthTier,
+	computeIncome = computeIncome,
+})

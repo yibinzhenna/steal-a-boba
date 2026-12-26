@@ -1,0 +1,290 @@
+--!strict
+
+local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local roblox = require("@lune/roblox")
+local serde = require("@lune/serde")
+
+local PROJECT_PATH = "default.project.json"
+local CATALOG_PATH = "src/shared/BobaCatalog.luau"
+local FALLBACK_PATH = "src/server/AssetFallback.luau"
+local REMOTES_PATH = "src/shared/Remotes.luau"
+local BOOTSTRAP_PATH = "src/server/Bootstrap.server.luau"
+
+local zoneIds = { "Zone1_MilkTea", "Zone2_Matcha", "Zone3_Taro", "Zone4_BrownSugar", "Zone5_MidnightGalaxy" }
+local starterIds = { "classic_milk_tea", "matcha_latte", "taro_pearl", "brown_sugar_tiger", "midnight_galaxy" }
+local zoneBands = { { "Common", "Rare" }, { "Epic" }, { "Legendary" }, { "Mythic" }, { "Secret" } }
+local scales = { 1.2, 1.3, 1.4, 1.5, 1.6 }
+local rarityIds = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Secret" }
+local mutationIds = { "Normal", "Gold", "Diamond", "Rainbow", "Galaxy" }
+
+local function validateProject(project: any)
+	local tree = project.tree
+	assert(project.name == "steal-a-boba" and tree["$className"] == "DataModel", "Wrong project name or root")
+	assert(tree.ReplicatedStorage.Shared["$path"] == "src/shared", "Wrong shared path")
+	assert(tree.ServerScriptService.Server["$path"] == "src/server", "Wrong server path")
+	assert(tree.StarterPlayer.StarterPlayerScripts.Client["$path"] == "src/client", "Wrong client path")
+
+	for _, name in { "ReplicatedStorage", "Workspace", "Lighting", "StarterPlayer" } do
+		assert(tree[name]["$ignoreUnknownInstances"] == true, name .. " must preserve unknown instances")
+	end
+	assert(
+		tree.StarterPlayer.StarterPlayerScripts["$ignoreUnknownInstances"] == true,
+		"Client parent must preserve unknown instances"
+	)
+	assert(tree.Workspace.Map == nil, "Map must be Studio-owned")
+	assert(tree.ReplicatedStorage.Assets == nil, "Assets must be Studio-owned")
+	assert(tree.ReplicatedStorage.Remotes == nil, "Remotes must be server-owned")
+	for name in tree.Lighting do
+		assert(name == "$ignoreUnknownInstances" or name == "$className", "Lighting contents must be Studio-owned")
+	end
+end
+
+local function validateSource(path: string, source: string)
+	local lower = string.lower(source)
+	for _, word in { "rbxassetid", "robux", "gamepass", "developerproduct", "productid" } do
+		assert(not string.find(lower, word, 1, true), path .. " contains " .. word)
+	end
+
+	if path == FALLBACK_PATH or path == REMOTES_PATH or path == BOOTSTRAP_PATH then
+		assert(not string.find(source, ":%s*Destroy%s*%("), path .. " contains a Destroy call")
+	end
+	if path == FALLBACK_PATH then
+		local findChild = string.find(source, ":%s*FindFirstChild%s*%(")
+		local create = string.find(source, "Instance%.new%s*%(")
+		assert(
+			findChild and create and findChild < create,
+			"AssetFallback must check for existing children before creating"
+		)
+	end
+end
+
+local function validateCatalog(catalog: any)
+	local zones, bobas, rarities, mutations = catalog.Zones, catalog.Bobas, catalog.Rarities, catalog.Mutations
+	assert(#zones == #zoneIds, "Expected 5 zones")
+	assert(#bobas == 10, "Expected 10 bobas")
+	assert(#rarities == #rarityIds, "Expected 6 rarities")
+	assert(#mutations == #mutationIds, "Expected 5 mutations")
+
+	local zoneIndices: { [string]: number } = {}
+	local zoneCounts: { [string]: number } = {}
+	local incomeBands: { [string]: { minimum: number, maximum: number } } = {}
+	for index, id in zoneIds do
+		local zone = zones[index]
+		assert(zone.id == id and zone.index == index, "Wrong zone order or id")
+		assert(zone.baristaScale == scales[index], "Wrong barista scale in " .. id)
+		assert(type(zone.name) == "string" and typeof(zone.color) == "Color3", "Invalid zone display data")
+		assert(#zone.rarities == #zoneBands[index], "Wrong zone rarity count for " .. id)
+		for bandIndex, rarity in zoneBands[index] do
+			assert(zone.rarities[bandIndex] == rarity, "Wrong rarity band for " .. id)
+		end
+		zoneIndices[id] = index
+		zoneCounts[id] = 0
+	end
+	for index, id in rarityIds do
+		local rarity = rarities[index]
+		assert(rarity.id == id and rarity.vfxName == "RarityAura_" .. id, "Wrong rarity order or aura")
+		incomeBands[id] = { minimum = math.huge, maximum = 0 }
+	end
+
+	local bobasById: { [string]: any } = {}
+	for _, boba in bobas do
+		local zoneIndex = zoneIndices[boba.zoneId]
+		assert(zoneIndex, "Invalid boba zoneId")
+		assert(table.find(zoneBands[zoneIndex], boba.rarity), "Invalid rarity for boba zone")
+		assert(type(boba.id) == "string" and string.match(boba.id, "^[a-z][a-z0-9_]*$"), "Invalid boba id")
+		assert(not bobasById[boba.id], "Duplicate boba id")
+		assert(boba.assetName == boba.id, "Boba assetName must equal its id")
+		assert(type(boba.name) == "string" and typeof(boba.color) == "Color3", "Invalid boba display data")
+		assert(
+			type(boba.baseIncome) == "number" and boba.baseIncome > 0 and boba.baseIncome < math.huge,
+			"Invalid baseIncome"
+		)
+		bobasById[boba.id] = boba
+		zoneCounts[boba.zoneId] += 1
+		local band = incomeBands[boba.rarity]
+		band.minimum = math.min(band.minimum, boba.baseIncome)
+		band.maximum = math.max(band.maximum, boba.baseIncome)
+	end
+	for index, id in starterIds do
+		local boba = bobasById[id]
+		assert(boba and boba.zoneId == zoneIds[index], "Missing or misplaced starter " .. id)
+		assert(zoneCounts[zoneIds[index]] == 2, "Expected two bobas in each zone")
+	end
+	local lastIncome = 0
+	for _, id in rarityIds do
+		local band = incomeBands[id]
+		assert(band.maximum > 0, "Missing rarity " .. id)
+		assert(band.minimum > lastIncome, "Income must increase by rarity")
+		lastIncome = band.maximum
+	end
+
+	local lastMutation = 0
+	for index, id in mutationIds do
+		local mutation = mutations[index]
+		local multiplier = mutation.incomeMultiplier
+		assert(mutation.id == id and typeof(mutation.color) == "Color3", "Wrong mutation order or color")
+		assert(
+			type(multiplier) == "number" and multiplier > lastMutation and multiplier < math.huge,
+			"Mutation multipliers must increase"
+		)
+		if index == 1 then
+			assert(multiplier == 1 and mutation.vfxName == nil, "Normal must have multiplier 1 and no VFX")
+		else
+			assert(mutation.vfxName == "Mutation_" .. id, "Wrong mutation VFX")
+		end
+		lastMutation = multiplier
+	end
+
+	assert(#catalog.SpeedLevels >= 2, "Missing speed upgrades")
+	local lastCost, lastSpeed = -1, 0
+	for index, speed in catalog.SpeedLevels do
+		assert(speed.level == index, "Wrong speed level order")
+		assert(speed.cost > lastCost and speed.cost < math.huge, "Speed costs must increase")
+		assert(speed.walkSpeed > lastSpeed and speed.walkSpeed < math.huge, "Walk speed must increase")
+		assert(index ~= 1 or speed.cost == 0, "Starting speed cost must be 0")
+		lastCost, lastSpeed = speed.cost, speed.walkSpeed
+	end
+
+	assert(#catalog.RebirthTiers >= 2, "Missing rebirth upgrades")
+	local lastRequirement, lastMultiplier = -1, 0
+	for index, rebirth in catalog.RebirthTiers do
+		local requirement = rebirth.requiredCash or rebirth.requiredSpeed
+		assert(rebirth.tier == index - 1, "Wrong rebirth tier order")
+		assert(requirement > lastRequirement and requirement < math.huge, "Rebirth requirements must increase")
+		assert(
+			rebirth.cashMultiplier > lastMultiplier and rebirth.cashMultiplier < math.huge,
+			"Rebirth multipliers must increase"
+		)
+		assert(index ~= 1 or rebirth.cashMultiplier == 1, "Starting rebirth multiplier must be 1")
+		lastRequirement, lastMultiplier = requirement, rebirth.cashMultiplier
+	end
+end
+
+local function validateHelpers(catalog: any)
+	for _, zone in catalog.Zones do
+		assert(catalog.getZone(zone.id) == zone and #catalog.getBobasByZone(zone.id) == 2, "Broken zone lookup")
+	end
+	for _, speed in catalog.SpeedLevels do
+		assert(catalog.getSpeedLevel(speed.level) == speed, "Broken speed lookup")
+	end
+	for _, boba in catalog.Bobas do
+		assert(catalog.getBoba(boba.id) == boba, "Broken boba lookup")
+		assert(table.find(catalog.getBobasByZone(boba.zoneId), boba), "Missing boba in zone lookup")
+		assert(table.find(catalog.getBobasByRarity(boba.rarity), boba), "Missing boba in rarity lookup")
+		for _, mutation in catalog.Mutations do
+			assert(catalog.getMutation(mutation.id) == mutation, "Broken mutation lookup")
+			for _, rebirth in catalog.RebirthTiers do
+				assert(catalog.getRebirthTier(rebirth.tier) == rebirth, "Broken rebirth lookup")
+				local expected = boba.baseIncome * mutation.incomeMultiplier * rebirth.cashMultiplier
+				assert(catalog.computeIncome(boba.id, mutation.id, rebirth.tier) == expected, "Incorrect income")
+			end
+		end
+	end
+	for _, income in
+		{
+			catalog.computeIncome("unknown", "Normal", 0) or 0,
+			catalog.computeIncome(starterIds[1], "unknown", 0) or 0,
+			catalog.computeIncome(starterIds[1], "Normal", -1) or 0,
+		}
+	do
+		assert(income == 0, "Unknown income inputs must be safe")
+	end
+end
+
+local projectSource = fs.readFile(PROJECT_PATH)
+validateSource(PROJECT_PATH, projectSource)
+local project = serde.decode("json", projectSource)
+validateProject(project)
+
+local function verifySources(directory: string): number
+	local compiled = 0
+	for _, name in fs.readDir(directory) do
+		local path = directory .. "/" .. name
+		if fs.isDir(path) then
+			compiled += verifySources(path)
+		else
+			local source = fs.readFile(path)
+			validateSource(path, source)
+			if string.match(name, "%.luau$") then
+				luau.compile(source)
+				compiled += 1
+			end
+		end
+	end
+	return compiled
+end
+
+local compiled = verifySources("src")
+local catalog = luau.load(fs.readFile(CATALOG_PATH), { environment = { Color3 = roblox.Color3 } })()
+validateCatalog(catalog)
+validateHelpers(catalog)
+luau.load(fs.readFile(REMOTES_PATH))()
+
+local function copy(value: any): any
+	if type(value) ~= "table" then
+		return value
+	end
+	local result = {}
+	for key, child in value do
+		result[key] = copy(child)
+	end
+	return result
+end
+
+local rejected = 0
+local function expectRejected(reason: string, validate: () -> ())
+	local ok, failure = pcall(validate)
+	assert(not ok and string.find(tostring(failure), reason, 1, true), "Expected rejection for " .. reason)
+	rejected += 1
+end
+
+local function rejectCatalog(reason: string, mutate: (any) -> ())
+	local changed = copy(catalog)
+	mutate(changed)
+	expectRejected(reason, function()
+		validateCatalog(changed)
+	end)
+end
+
+rejectCatalog("Invalid boba zoneId", function(data)
+	data.Bobas[1].zoneId = "unknown"
+end)
+rejectCatalog("Duplicate boba id", function(data)
+	data.Bobas[2].id = data.Bobas[1].id
+end)
+rejectCatalog("Invalid baseIncome", function(data)
+	data.Bobas[1].baseIncome = 0
+end)
+rejectCatalog("Expected 5 mutations", function(data)
+	table.remove(data.Mutations)
+end)
+rejectCatalog("Normal must have multiplier 1", function(data)
+	data.Mutations[1].incomeMultiplier = 1.25
+end)
+rejectCatalog("Speed costs must increase", function(data)
+	data.SpeedLevels[2].cost = data.SpeedLevels[1].cost
+end)
+expectRejected("Workspace must preserve unknown instances", function()
+	local changed = copy(project)
+	changed.tree.Workspace["$ignoreUnknownInstances"] = nil
+	validateProject(changed)
+end)
+expectRejected("contains rbxassetid", function()
+	validateSource(CATALOG_PATH, fs.readFile(CATALOG_PATH) .. '\nreturn "rbxassetid://1"')
+end)
+expectRejected("contains a Destroy call", function()
+	validateSource(FALLBACK_PATH, fs.readFile(FALLBACK_PATH) .. "\nscript:Destroy()")
+end)
+
+print(
+	string.format(
+		"Verified %d zones, %d bobas, %d mutations, %d Luau files, and %d negative cases",
+		#catalog.Zones,
+		#catalog.Bobas,
+		#catalog.Mutations,
+		compiled,
+		rejected
+	)
+)
+print("catalog_check: OK")
