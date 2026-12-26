@@ -201,7 +201,7 @@ local function validate(sources: Sources)
 			'bindModal("Codes"',
 			'"Codes coming soon!"',
 			'"Cross the line and grab a Boba!"',
-			'"Run back to YOUR BASE!"',
+			'"Place on an empty pedestal in YOUR CAFE!"',
 			'"Rush Hour',
 			'"Speed 16"',
 			'"$0"',
@@ -332,6 +332,21 @@ local normalize = luau.load(string.sub(init, first, last - 1) .. "\nreturn norma
 })()
 
 local empty = normalize(nil)
+assert(next(empty.pedestals) == nil, "missing pedestal data must leave every slot empty")
+local arrayPedestals = normalize({
+	pedestals = { { slot = 4 }, { Slot = 10 }, { slot = 11 }, { slot = 0 }, { slot = 1.5 }, { slot = "6" } },
+}).pedestals
+assert(arrayPedestals[4] and arrayPedestals[10], "pedestal entries must use their numeric slot fields")
+for slot in arrayPedestals do
+	assert(slot == 4 or slot == 10, "pedestal entries must ignore invalid slots and array indices")
+end
+local mappedPedestals = normalize({
+	pedestals = { ["2"] = true, ["7"] = {}, [8] = "classic_milk_tea", ["3"] = false, ["11"] = true },
+}).pedestals
+assert(mappedPedestals[2] and mappedPedestals[7] and mappedPedestals[8], "pedestal occupancy maps must normalize")
+for slot in mappedPedestals do
+	assert(slot == 2 or slot == 7 or slot == 8, "pedestal maps must ignore false and out-of-range slots")
+end
 assert(
 	empty.cash == 0 and empty.cashPerSecond == 0 and empty.speedLevel == 1 and empty.walkSpeed == 16,
 	"incorrect default cash or speed"
@@ -802,8 +817,16 @@ local function checkArrowTrail(clientSources: Sources)
 	end
 	milkTea:SetAttribute("ZoneId", "Zone1_MilkTea")
 	local character = child("Model", "Character", workspace)
-	child("Part", "HumanoidRootPart", character).Position = vector(0, 0, 0)
-	local player = { Character = character, CharacterAdded = signal(), CharacterRemoving = signal() }
+	local root = child("Part", "HumanoidRootPart", character)
+	root.Position = vector(0, 0, 0)
+	local player = {
+		Character = character,
+		CharacterAdded = signal(),
+		CharacterRemoving = signal(),
+		UserId = 42,
+		Name = "TestPlayer",
+		DisplayName = "Test Player",
+	}
 	services.Players = { LocalPlayer = player }
 	services.Workspace = workspace
 	local controller = luau.load(clientSources["TutorialArrows.luau"], { environment = environment })().start()
@@ -827,7 +850,7 @@ local function checkArrowTrail(clientSources: Sources)
 	end
 	local function expectTarget(x: number, reason: string)
 		local positions = visiblePositions()
-		assert(#positions > 0 and math.abs(positions[1] + positions[#positions] - x) < 0.01, reason)
+		assert(#positions > 0 and math.abs(positions[1] + positions[#positions] - root.Position.X - x) < 0.01, reason)
 	end
 	step(0)
 	expectTarget(12, "grab must target the nearest Zone 1 boba ahead of a closer Zone 2 boba")
@@ -868,6 +891,67 @@ local function checkArrowTrail(clientSources: Sources)
 	nearby.Position = vector(4.49, 0, 0)
 	controller.update(normalize({ tutorialStep = "grab" }))
 	assert(#visiblePositions() == 0, "a trail shorter than 4.5 studs must hide all arrows")
+
+	local function pedestal(parent: any, slot: number, position: Vector3): any
+		local anchor = child("Part", "SlotAnchor", child("Model", "Pedestal_" .. slot, parent))
+		anchor.Position = position
+		return anchor
+	end
+	local otherBase = child("Model", "Base_2", bases)
+	otherBase:SetAttribute("OwnerUserId", 99)
+	pedestal(child("Folder", "Pedestals", otherBase), 2, vector(8, 0, 0))
+	child("TextLabel", "OwnerLabel", base).Text = "Test Player's Cafe"
+	local pedestals = child("Folder", "Pedestals", base)
+	pedestal(pedestals, 1, vector(10, 0, 0))
+	local slot2 = pedestal(pedestals, 2, vector(20, 100, 0))
+	pedestal(pedestals, 3, vector(50, 0, 0))
+	for slot = 4, 10 do
+		pedestal(pedestals, slot, vector(15, 0, 30 * slot))
+	end
+	local function carry(occupied: any, baseId: string?)
+		controller.update(normalize({ tutorialStep = "return", baseId = baseId, pedestals = occupied }))
+	end
+	local slot1Occupied = { { slot = 1 } }
+	carry(slot1Occupied, "Base_1")
+	expectTarget(20, "return must target the nearest empty pedestal in the assigned cafe by horizontal distance")
+	carry(slot1Occupied, nil)
+	expectTarget(20, "return without baseId must target the cafe identified by its owner label")
+	root.Position = vector(35, 0, 0)
+	step(1)
+	expectTarget(20, "equal horizontal pedestal distances must favor the lower slot")
+	root.Position = vector(65, 0, 0)
+	step(1)
+	expectTarget(50, "moving toward another empty pedestal must update the trail on Heartbeat")
+	carry({ ["1"] = true, ["3"] = "classic_milk_tea" }, nil)
+	expectTarget(20, "string-keyed occupancy changes must retarget the trail synchronously")
+
+	root.Position = vector(0, 0, 0)
+	local prompt = child("Part", "PromptPoint", slot2)
+	prompt.Position = vector(30, 0, 0)
+	step(1)
+	expectTarget(30, "pedestal trail must use the PromptPoint part position")
+	prompt.Parent = nil
+	local attachment = child("Attachment", "PromptPoint", slot2)
+	attachment.WorldPosition = vector(40, 0, 0)
+	step(1)
+	expectTarget(40, "pedestal trail must use the PromptPoint attachment world position")
+	attachment.Parent = nil
+
+	local full = {}
+	for slot = 1, 10 do
+		full[slot] = { slot = slot }
+	end
+	carry(full, nil)
+	expectTarget(-24, "a full cafe must fall back to CollectZone")
+	pedestals.Parent = nil
+	carry(nil, nil)
+	expectTarget(-24, "a cafe with no SlotAnchors must fall back to CollectZone")
+	pedestal(base, 2, vector(20, 0, 0))
+	step(1)
+	expectTarget(20, "pedestals directly under a cafe must work without a Pedestals folder")
+	child("Part", "SlotAnchor", base).Position = vector(10, 0, 0)
+	step(1)
+	expectTarget(10, "a SlotAnchor directly under the cafe must work without a Pedestals folder")
 	controller.destroy()
 	assert(
 		trail.Parent == nil and services.RunService.Heartbeat:count() == 1,
@@ -886,6 +970,17 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	local modals = query(gui, "Name", "Modals")
 	local messages = query(gui, "Name", "Messages")
 	local toast = query(messages, "Name", "Toast")
+	local tutorial = messages:FindFirstChild("TutorialBanner")
+		or query(query(gui, "Name", "HUD"), "Name", "TutorialBanner")
+	assert(tutorial.Text == "Cross the line and grab a Boba!", "tutorial must show the grab instructions")
+	hud.update(normalize({ tutorialStep = "return" }))
+	assert(
+		tutorial.Visible
+			and string.find(tutorial.Text, "empty pedestal", 1, true)
+			and string.find(tutorial.Text, "YOUR CAFE", 1, true),
+		"carrying tutorial must direct the player to an empty pedestal in YOUR CAFE"
+	)
+	hud.update(empty)
 	local modalBodies: { [any]: boolean } = {}
 	for _, title in { shopTitle, speedShopTitle, "GEAR SHOP", "Index", "REBIRTH", "Codes", "Settings" } do
 		local root = query(modals, "Name", title .. "Modal")
@@ -2134,7 +2229,12 @@ reject("UITheme.luau", "return Theme", '-- "RbXaSsEtId://1"\nreturn Theme', "ban
 reject("UITheme.luau", "return Theme", '-- "rbxasset://textures/test"\nreturn Theme', "banned text rbxasset")
 reject("UITheme.luau", "return Theme", '-- "MarketplaceService"\nreturn Theme', "banned text marketplaceservice")
 reject("HUDController.luau", 'bindModal("Codes"', 'bindModal("Extras"', 'missing bindModal("Codes"')
-reject("HUDController.luau", '"Run back to YOUR BASE!"', '"Return now!"', "Run back to YOUR BASE!")
+reject(
+	"HUDController.luau",
+	'"Place on an empty pedestal in YOUR CAFE!"',
+	'"Return now!"',
+	"Place on an empty pedestal in YOUR CAFE!"
+)
 reject("HUDController.luau", "Enum.KeyCode.Escape", "Enum.KeyCode.Tab", "Enum.KeyCode.Escape")
 reject("HUDController.luau", '"Codes"', '"Codes Egg"', "forbidden UI copy egg")
 reject("HUDController.luau", '"Codes"', '"Codes \u{8336}"', "contains CJK")
@@ -2190,6 +2290,31 @@ reject(
 )
 for _, mutation in
 	{
+		{
+			"if occupied[slot] then",
+			"if false then",
+			"return must target the nearest empty pedestal in the assigned cafe",
+		},
+		{
+			"local distance = dx * dx + dz * dz",
+			"local distance = -(dx * dx + dz * dz)",
+			"return must target the nearest empty pedestal in the assigned cafe",
+		},
+		{
+			'local promptPoint = anchor:FindFirstChild("PromptPoint")',
+			"local promptPoint = nil",
+			"pedestal trail must use the PromptPoint part position",
+		},
+		{
+			"nearestEmptyPedestal(base, characterRoot.Position, occupied)",
+			'nearestEmptyPedestal(base.Parent:FindFirstChild("Base_2") or base, characterRoot.Position, occupied)',
+			"return must target the nearest empty pedestal in the assigned cafe",
+		},
+		{
+			"or (nextReturning and occupancyChanged(occupied, snapshot.pedestals))",
+			"",
+			"string-keyed occupancy changes must retarget the trail synchronously",
+		},
 		{ 'boba:GetAttribute("ZoneId") == FIRST_ZONE', "false", "grab must target the nearest Zone 1 boba" },
 		{
 			"inFirstZone == bestInFirstZone and distance < bestDistance",
