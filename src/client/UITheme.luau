@@ -1,6 +1,8 @@
 --!strict
 
 export type Discoveries = { [string]: { [string]: boolean } }
+export type CarriedBoba = { bobaId: string, mutation: string }
+export type PedestalBoba = CarriedBoba & { slot: number }
 
 export type Snapshot = {
 	cash: number,
@@ -10,6 +12,7 @@ export type Snapshot = {
 	rebirthTier: number,
 	tutorialDone: boolean,
 	carrying: boolean,
+	carriedBoba: CarriedBoba?,
 	tutorialStep: "grab" | "return",
 	index: Discoveries,
 	rushHourEndsAt: number?,
@@ -17,6 +20,7 @@ export type Snapshot = {
 	baseId: string?,
 	baseIndex: number?,
 	pedestals: { [number]: boolean },
+	pedestalBobas: { PedestalBoba },
 	ownedGear: { [string]: boolean },
 	rebirthRequiredBobas: { string }?,
 }
@@ -25,6 +29,22 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Theme = {}
+
+function Theme.samePedestalBobas(previous: { PedestalBoba }?, current: { PedestalBoba }): boolean
+	if not previous or #previous ~= #current then
+		return false
+	end
+
+	-- State normalization sorts pedestal Bobas by slot.
+	for index, boba in current do
+		local old = previous[index]
+		if old.slot ~= boba.slot or old.bobaId ~= boba.bobaId or old.mutation ~= boba.mutation then
+			return false
+		end
+	end
+	return true
+end
+
 local rgb = Color3.fromRGB
 Theme.Palette = table.freeze({
 	outline = rgb(12, 14, 23),
@@ -156,6 +176,42 @@ function Theme.panel(parent: Instance, name: string, color: Color3, radius: numb
 	Theme.outline(frame, thickness)
 	frame.Parent = parent
 	return frame
+end
+
+function Theme.scrollList(parent: Instance, name: string, color: Color3): ScrollingFrame
+	local list = Instance.new("ScrollingFrame")
+	list.Name = name
+	list.BackgroundTransparency = 1
+	list.BorderSizePixel = 0
+	list.CanvasSize = UDim2.fromOffset(0, 0)
+	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	list.ScrollingDirection = Enum.ScrollingDirection.Y
+	list.ScrollBarThickness = 6
+	list.ScrollBarImageColor3 = color
+
+	local layout = Instance.new("UIListLayout")
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Padding = UDim.new(0, 7)
+	layout.Parent = list
+	local padding = Instance.new("UIPadding")
+	padding.PaddingTop = UDim.new(0, 4)
+	padding.PaddingBottom = UDim.new(0, 4)
+	padding.PaddingLeft = UDim.new(0, 4)
+	padding.PaddingRight = UDim.new(0, 10)
+	padding.Parent = list
+	list.Parent = parent
+	return list
+end
+
+function Theme.mutationBadge(parent: Instance, text: string, color: Color3): TextLabel
+	local badge = Theme.label(parent, text, 15)
+	badge.Size = UDim2.fromOffset(88, 26)
+	badge.BackgroundColor3 = color
+	badge.BackgroundTransparency = 0
+	Theme.round(badge, 8)
+	Theme.outline(badge, 2)
+	Theme.fitText(badge, 15)
+	return badge
 end
 
 function Theme.button(parent: Instance, text: string, color: Color3, textSize: number): TextButton

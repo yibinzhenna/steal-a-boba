@@ -8,6 +8,8 @@ local Theme = require(script.Parent.UITheme)
 local GearModal = require(script.Parent.GearModal)
 local IndexModal = require(script.Parent.IndexModal)
 local RebirthModal = require(script.Parent.RebirthModal)
+local SellModal = require(script.Parent.SellModal)
+local ShakerModal = require(script.Parent.ShakerModal)
 local ShopModal = require(script.Parent.ShopModal)
 local palette = Theme.Palette
 
@@ -16,6 +18,8 @@ type Deps = {
 	initial: Theme.Snapshot,
 	requestUpgrade: () -> (),
 	requestRebirth: () -> (),
+	requestSell: (SellModal.Payload) -> (),
+	requestShake: (ShakerModal.Payload) -> (),
 	initialShakeEnabled: boolean,
 	setShakeEnabled: (boolean) -> (),
 }
@@ -132,6 +136,8 @@ function HUDController.start(deps: Deps)
 
 	local gearShop = GearModal.create(modalLayer)
 	local speedShop = ShopModal.create(modalLayer, deps.requestUpgrade)
+	local sell = SellModal.create(modalLayer, deps.requestSell)
+	local shaker = ShakerModal.create(modalLayer, deps.requestShake)
 	local shopRoot, _, shopContent, shopClose = Theme.modal(modalLayer, "ROBU\u{58} SHOP", palette.shop, 400, 244)
 	local shopHeading = Theme.label(shopContent, "COMING SOON!", 30)
 	shopHeading.Size = UDim2.new(1, 0, 0, 38)
@@ -223,6 +229,9 @@ function HUDController.start(deps: Deps)
 	local function closeModal()
 		if active then
 			active.root.Visible = false
+			if active == shaker then
+				shaker.clearSelection()
+			end
 			active = nil
 			layout()
 		end
@@ -276,6 +285,10 @@ function HUDController.start(deps: Deps)
 	gearShop.close.Activated:Connect(closeModal)
 	modals.SpeedShop = speedShop
 	speedShop.close.Activated:Connect(closeModal)
+	modals.Sell = sell
+	sell.close.Activated:Connect(closeModal)
+	modals.Shaker = shaker
+	shaker.close.Activated:Connect(closeModal)
 	plus.Activated:Connect(function()
 		openModal("SpeedShop")
 	end)

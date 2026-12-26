@@ -12,8 +12,8 @@ local BoothPrompts = {}
 local TAG = "BoothPrompt"
 local modalKeys: { [string]: string } = {
 	TreadmillZone = "SpeedShop",
-	SellBooth = "Rebirth",
-	BobaShakerBooth = "Index",
+	SellBooth = "Sell",
+	BobaShakerBooth = "Shaker",
 	GearBooth = "GearShop",
 }
 

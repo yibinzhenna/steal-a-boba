@@ -96,6 +96,45 @@ local function normalizePedestals(raw: { [any]: any }): { [number]: boolean }
 	return occupied
 end
 
+local function normalizeBoba(raw: unknown): Theme.CarriedBoba?
+	if type(raw) ~= "table" then
+		return nil
+	end
+	local entry = raw :: { [string]: unknown }
+	local bobaId = rawget(entry, "bobaId")
+	if type(bobaId) ~= "string" or not Catalog.getBoba(bobaId) then
+		return nil
+	end
+	local mutation = rawget(entry, "mutation")
+	return {
+		bobaId = bobaId,
+		mutation = if type(mutation) == "string" and Catalog.getMutation(mutation) then mutation else "Normal",
+	}
+end
+
+local function normalizePedestalBobas(raw: { [any]: any }): { Theme.PedestalBoba }
+	local bobas: { Theme.PedestalBoba } = {}
+	local seen: { [number]: boolean } = {}
+	for _, entry in next, raw do
+		if type(entry) ~= "table" then
+			continue
+		end
+		local slot = rawget(entry, "slot")
+		if type(slot) ~= "number" or not (slot >= 1 and slot <= 10 and slot % 1 == 0) or seen[slot] then
+			continue
+		end
+		local boba = normalizeBoba(entry)
+		if boba then
+			seen[slot] = true
+			table.insert(bobas, { slot = slot, bobaId = boba.bobaId, mutation = boba.mutation })
+		end
+	end
+	table.sort(bobas, function(a, b)
+		return a.slot < b.slot
+	end)
+	return bobas
+end
+
 local function normalize(payload: unknown): Theme.Snapshot
 	local data: { [string]: any } = if type(payload) == "table" then payload :: { [string]: any } else {}
 	local speedLevel = math.max(1, math.floor(numberField(data, "speedLevel", "SpeedLevel") or 1))
@@ -149,6 +188,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 	local tutorialDone = matchingField(data, function(value)
 		return type(value) == "boolean"
 	end, "tutorialDone", "TutorialDone") == true
+	local pedestals = tableField(data, "pedestals") or {}
 
 	return {
 		cash = numberField(data, "cash", "Cash") or 0,
@@ -158,13 +198,15 @@ local function normalize(payload: unknown): Theme.Snapshot
 		rebirthTier = math.floor(numberField(data, "rebirthTier", "rebirths", "RebirthTier") or 0),
 		tutorialDone = tutorialDone,
 		carrying = carrying,
+		carriedBoba = normalizeBoba(rawget(data, "carrying")),
 		tutorialStep = step,
 		index = normalizeIndex(tableField(data, "index", "discovered", "Index") or {}),
 		rushHourEndsAt = numberField(data, "rushHourEndsAt", "RushHourEndsAt"),
 		rushHourRemaining = numberField(data, "rushHourRemaining"),
 		baseId = baseId,
 		baseIndex = baseIndex,
-		pedestals = normalizePedestals(tableField(data, "pedestals") or {}),
+		pedestals = normalizePedestals(pedestals),
+		pedestalBobas = normalizePedestalBobas(pedestals),
 		ownedGear = ownedGear,
 		rebirthRequiredBobas = requiredBobas,
 	}
@@ -198,6 +240,16 @@ local hud = HUDController.start({
 	requestRebirth = function()
 		if events.Rebirth then
 			events.Rebirth:FireServer()
+		end
+	end,
+	requestSell = function(payload)
+		if events.SellBoba then
+			events.SellBoba:FireServer(payload)
+		end
+	end,
+	requestShake = function(payload)
+		if events.ShakeBobas then
+			events.ShakeBobas:FireServer(payload)
 		end
 	end,
 })
