@@ -7,6 +7,15 @@ type Runway = typeof(require(script.Parent.RunwayService))
 type Carrier = { player: Player, position: Vector3, carrying: boolean, originZoneId: string? }
 type Zone = { id: string, position: Vector3, minZ: number?, maxZ: number? }
 type BaristaState = "sleeping" | "chasing" | "returning"
+type StrideJoint = { motor: Motor6D, restC0: CFrame, spaced: boolean }
+type StrideJoints = {
+	leftHip: StrideJoint?,
+	rightHip: StrideJoint?,
+	leftShoulder: StrideJoint?,
+	rightShoulder: StrideJoint?,
+	torso: StrideJoint?,
+	neck: StrideJoint?,
+}
 type Barista = {
 	zone: Zone,
 	model: Model,
@@ -19,6 +28,8 @@ type Barista = {
 	walkSpeed: number,
 	lastBonkAt: number?,
 	wakeUntil: number?,
+	strideJoints: StrideJoints?,
+	stridePhase: number,
 }
 
 local STEP_INTERVAL = 0.2
@@ -28,12 +39,43 @@ local BONK_COOLDOWN = 1.5
 local TUMBLE_DURATION = 0.6
 local HOME_DISTANCE = 2
 local CHASE_SPEED_MULTIPLIER = 1.18
+local STRIDE_CYCLE = 2 * math.pi
+local PHASE_SPEED: { [string]: number } = { sleeping = 1.8, chasing = 9, returning = 6 }
 
 local playerState: StateService
 local tumbleTokens: { [Humanoid]: number } = {}
 local nextTumbleToken = 0
 
 local BaristaAIService = {}
+
+local function strideAngles(phase: number, state: string, waking: boolean?): (number, number, number, number)
+	if state == "chasing" then
+		if waking == true then
+			return 0, 0, 0.12, 0
+		end
+		local swing = math.sin(phase)
+		return 0.72 * swing, 0.55 * swing, 0.16, 0
+	elseif state == "returning" then
+		local swing = math.sin(phase)
+		return 0.4 * swing, 0.3 * swing, 0.04, 0
+	end
+	return 0, 0, 0, 0.06 * math.sin(phase)
+end
+
+function BaristaAIService.computeStrideAngles(phase: number, state: BaristaState, waking: boolean?)
+	if typeof(phase) ~= "number" or not (math.abs(phase) < math.huge) then
+		phase = 0
+	end
+	local hip, arm, lean, head = strideAngles(phase, state, waking)
+	return {
+		leftHip = hip,
+		rightHip = -hip,
+		leftShoulder = -arm,
+		rightShoulder = arm,
+		torsoLean = lean,
+		headPitch = head,
+	}
+end
 
 function BaristaAIService.chaseSpeed(walkSpeed: number): number
 	return walkSpeed * CHASE_SPEED_MULTIPLIER
@@ -185,6 +227,95 @@ local function resolveHome(zone: Instance): BasePart?
 	return waypoints[1]
 end
 
+local function findStrideJoint(model: Model, name: string, alternate: string?, spacedAlternate: boolean?): StrideJoint?
+	local motor = model:FindFirstChild(name, true)
+	if motor and motor:IsA("Motor6D") then
+		return { motor = motor, restC0 = motor.C0, spaced = false }
+	end
+	if alternate then
+		motor = model:FindFirstChild(alternate, true)
+		if motor and motor:IsA("Motor6D") then
+			return { motor = motor, restC0 = motor.C0, spaced = spacedAlternate == true }
+		end
+	end
+	return nil
+end
+
+local function cacheStrideJoints(model: Model): StrideJoints?
+	local joints = {
+		leftHip = findStrideJoint(model, "LeftHip", "Left Hip", true),
+		rightHip = findStrideJoint(model, "RightHip", "Right Hip", true),
+		leftShoulder = findStrideJoint(model, "LeftShoulder", "Left Shoulder", true),
+		rightShoulder = findStrideJoint(model, "RightShoulder", "Right Shoulder", true),
+		neck = findStrideJoint(model, "Neck"),
+		torso = findStrideJoint(model, "Waist") or findStrideJoint(model, "RootJoint", "Root"),
+	}
+	return if next(joints) then joints else nil
+end
+
+local function isDescendantOf(instance: Instance, ancestor: Instance): boolean
+	return instance:IsDescendantOf(ancestor)
+end
+
+local function poseJoint(model: Model, joint: StrideJoint?, angle: number, torso: boolean?)
+	if not joint then
+		return
+	end
+	-- The verifier invalidates destroyed Instance handles.
+	local ok, attached = pcall(isDescendantOf, joint.motor, model)
+	if not ok or not attached then
+		return
+	end
+	local restC0 = joint.restC0
+	local pose = restC0
+	if angle ~= 0 then
+		if torso then
+			-- Rotate about the parent part's X axis so positive lean tips up toward rig front (-Z).
+			pose *= CFrame.fromAxisAngle(restC0:VectorToObjectSpace(Vector3.xAxis), -angle)
+		elseif joint.spaced then
+			-- R6 limbs swing about local Z. The mirrored mounts point Z in opposite directions.
+			local sign = if restC0.ZVector.X < 0 then -1 else 1
+			pose *= CFrame.Angles(0, 0, sign * angle)
+		else
+			-- R15 limbs and the Neck pitch about local X.
+			pose *= CFrame.Angles(angle, 0, 0)
+		end
+	end
+	if joint.motor.C0 ~= pose then
+		joint.motor.C0 = pose
+	end
+end
+
+local function animateStride(barista: Barista, delta: number, now: number)
+	local joints = barista.strideJoints
+	local model = barista.model
+	if not joints then
+		return
+	end
+	local wakeUntil = barista.wakeUntil
+	local waking = barista.state == "chasing" and wakeUntil ~= nil and now < wakeUntil
+	local state = barista.state
+	if not waking then
+		barista.stridePhase = (barista.stridePhase + delta * PHASE_SPEED[state]) % STRIDE_CYCLE
+	end
+	local hip, arm, lean, head = strideAngles(barista.stridePhase, state, waking)
+	poseJoint(model, joints.leftHip, hip)
+	poseJoint(model, joints.rightHip, -hip)
+	poseJoint(model, joints.leftShoulder, -arm)
+	poseJoint(model, joints.rightShoulder, arm)
+	poseJoint(model, joints.torso, lean, true)
+	poseJoint(model, joints.neck, head)
+end
+
+local function hasParent(model: Model): boolean
+	return model.Parent ~= nil
+end
+
+local function isSpawned(model: Model): boolean
+	local ok, parented = pcall(hasParent, model)
+	return ok and parented
+end
+
 local function spawnBarista(zone: Instance, index: number, template: Model, folder: Folder, runway: Runway): Barista?
 	local home = resolveHome(zone)
 	if not home then
@@ -252,6 +383,8 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 		homeCFrame = homeCFrame,
 		walkSpeed = speed,
 		lastBonkAt = nil,
+		strideJoints = if rigged then cacheStrideJoints(model) else nil,
+		stridePhase = 0,
 	}
 end
 
@@ -279,6 +412,7 @@ local function setState(barista: Barista, state: BaristaState, speed: number)
 		return
 	end
 	barista.state = state
+	barista.stridePhase = 0
 	local chasing = state == "chasing"
 	local sleeping = state == "sleeping"
 	if not chasing then
@@ -333,13 +467,18 @@ function BaristaAIService.init(
 	local carriers: { Carrier } = {}
 	runService.Heartbeat:Connect(function(delta)
 		elapsed += delta
+		local now = os.clock()
 		if elapsed < STEP_INTERVAL then
+			for _, barista in baristas do
+				if barista.strideJoints and isSpawned(barista.model) then
+					animateStride(barista, delta, now)
+				end
+			end
 			return
 		end
 		local step = elapsed
 		elapsed = 0
 		local safeZoneZ = playerState.getSafeZoneZ(map)
-		local now = os.clock()
 		table.clear(carriers)
 		for _, player in players:GetPlayers() do
 			local state = playerState.getState(player)
@@ -356,6 +495,9 @@ function BaristaAIService.init(
 			end
 		end
 		for _, barista in baristas do
+			if not isSpawned(barista.model) then
+				continue
+			end
 			barista.zone.position = barista.model:GetPivot().Position
 			local target, distance = BaristaAIService.decideTarget(barista.zone, carriers, safeZoneZ)
 			if target and BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt) then
@@ -391,6 +533,7 @@ function BaristaAIService.init(
 			else
 				setState(barista, "sleeping", barista.walkSpeed)
 			end
+			animateStride(barista, delta, now)
 		end
 	end)
 end
