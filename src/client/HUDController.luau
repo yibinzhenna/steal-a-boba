@@ -15,6 +15,8 @@ type Deps = {
 	initial: Theme.Snapshot,
 	requestUpgrade: () -> (),
 	requestRebirth: () -> (),
+	initialShakeEnabled: boolean,
+	setShakeEnabled: (boolean) -> (),
 }
 type Modal = { root: Frame, close: TextButton, update: (Theme.Snapshot) -> () }
 
@@ -25,6 +27,7 @@ local function layer(parent: Instance, name: string, depth: number): Frame
 	frame.Name = name
 	frame.Size = UDim2.fromScale(1, 1)
 	frame.BackgroundTransparency = 1
+	frame.Active = false
 	frame.ZIndex = depth
 	frame.Parent = parent
 	return frame
@@ -45,7 +48,6 @@ function HUDController.start(deps: Deps)
 	local menu = Instance.new("UIListLayout")
 	menu.VerticalAlignment = Enum.VerticalAlignment.Center
 	menu.SortOrder = Enum.SortOrder.LayoutOrder
-	menu.Padding = UDim.new(0, 7)
 	menu.Parent = menuArea
 
 	local footer = layer(hud, "Footer", 1)
@@ -134,6 +136,27 @@ function HUDController.start(deps: Deps)
 	local codesMessage = Theme.label(codesContent, "Codes coming soon!", 26)
 	codesMessage.Size = UDim2.fromScale(1, 1)
 	local codes: Modal = { root = codesRoot, close = codesClose, update = function() end }
+	local settingsRoot, _, settingsContent, settingsClose =
+		Theme.modal(modalLayer, "Settings", palette.settings, 340, 156)
+	local toggleRows = Instance.new("UIListLayout")
+	toggleRows.SortOrder = Enum.SortOrder.LayoutOrder
+	toggleRows.Padding = UDim.new(0, 8)
+	toggleRows.Parent = settingsContent
+	local shakeToggle = Theme.button(settingsContent, "", palette.settings, 24)
+	shakeToggle.Size = UDim2.new(1, 0, 0, 48)
+	shakeToggle.LayoutOrder = 1
+	Theme.fitText(shakeToggle, 24)
+	local shakeEnabled = deps.initialShakeEnabled
+	local function setShakeEnabled(enabled: boolean)
+		shakeEnabled = enabled
+		shakeToggle.Text = if enabled then "Camera Shake: ON" else "Camera Shake: OFF"
+	end
+	setShakeEnabled(shakeEnabled)
+	shakeToggle.Activated:Connect(function()
+		setShakeEnabled(not shakeEnabled)
+		deps.setShakeEnabled(shakeEnabled)
+	end)
+	local settings: Modal = { root = settingsRoot, close = settingsClose, update = function() end }
 	local active: Modal? = nil
 	local snapshot = deps.initial
 	local known: Theme.Discoveries = {}
@@ -148,8 +171,17 @@ function HUDController.start(deps: Deps)
 		menuArea.Position = if compact then UDim2.fromOffset(10, 7) else UDim2.fromOffset(12, 12)
 		menuArea.Size = if compact then UDim2.new(1, -20, 0, 44) else UDim2.new(0, 100, 1, -107)
 		menu.FillDirection = if compact then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical
+		-- The top bar and safe-area insets can reduce the height available on short screens.
+		local buttonHeight, padding = 44, 7
+		if not compact and #menuButtons > 1 then
+			local available = hud.AbsoluteSize.Y + menuArea.Size.Y.Offset
+			local gaps = #menuButtons - 1
+			padding = math.clamp(math.floor((available - buttonHeight * #menuButtons) / gaps), 3, padding)
+			buttonHeight = math.clamp(math.floor((available - padding * gaps) / #menuButtons), 0, buttonHeight)
+		end
+		menu.Padding = UDim.new(0, padding)
 		for _, button in menuButtons do
-			button.Size = if compact then UDim2.new(0.25, -6, 0, 44) else UDim2.fromOffset(100, 44)
+			button.Size = if compact then UDim2.new(0.2, -6, 0, 44) else UDim2.fromOffset(100, buttonHeight)
 		end
 		local messageTop = if compact then Theme.CompactMenuHeight else 0
 		banner.Parent = if compact then messages else hud
@@ -198,6 +230,7 @@ function HUDController.start(deps: Deps)
 	local function bindModal(label: string, order: number, color: Color3, modal: Modal): TextButton
 		modals[label] = modal
 		local button = Theme.button(menuArea, label, color, 21)
+		Theme.fitText(button, 21)
 		button.LayoutOrder = order
 		table.insert(menuButtons, button)
 		button.Activated:Connect(function()
@@ -215,6 +248,7 @@ function HUDController.start(deps: Deps)
 	badge = Theme.badge(bindModal("Index", 2, palette.index, indexModal))
 	bindModal("Rebirth", 3, palette.rebirth, rebirth)
 	bindModal("Codes", 4, palette.codes, codes)
+	bindModal("Settings", 5, palette.settings, settings)
 
 	local escape = UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if not gameProcessed and input.KeyCode == Enum.KeyCode.Escape then
@@ -263,6 +297,7 @@ function HUDController.start(deps: Deps)
 
 	return {
 		openModal = openModal,
+		setShakeEnabled = setShakeEnabled,
 		update = function(state: Theme.Snapshot)
 			snapshot = state
 			for mutation, group in state.index do

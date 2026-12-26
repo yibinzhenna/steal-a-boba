@@ -133,6 +133,11 @@ local function validateRemotes(sources: Sources)
 			requests[name] = (requests[name] or 0) + 1
 			found += 1
 		end
+		if file == "HeistUrgency.luau" then
+			expect(source, 'local dropRemote = Remotes.getRemote("DropBoba")', "DropBoba lookup")
+			expect(source, "dropRemote:FireServer()", "DropBoba request with no arguments")
+			found += 1
+		end
 		local _, fireCount = string.gsub(source, "%f[%w_]FireServer%f[^%w_]", "")
 		assert(fireCount == found, file .. " has an unsupported request receiver or arguments")
 	end
@@ -266,9 +271,13 @@ local function validate(sources: Sources)
 	assert(not string.find(arrows, "Instance.new", tickStart, true), "arrow animation creates instances")
 
 	local urgency = sources["HeistUrgency.luau"]
-	local renderStart =
-		assert(string.find(urgency, "RunService:BindToRenderStep", 1, true), "missing urgency animation")
-	assert(not string.find(urgency, "Instance%.new", renderStart), "urgency animation creates instances")
+	local renderStart = assert(string.find(urgency, "local function render(", 1, true), "missing urgency animation")
+	local renderEnd =
+		assert(string.find(urgency, "RunService:BindToRenderStep", renderStart, true), "missing urgency binding")
+	assert(
+		not string.find(string.sub(urgency, renderStart, renderEnd), "Instance%.new"),
+		"urgency animation creates instances"
+	)
 	assert(not string.find(urgency, "UDim2%.fromScale%s*%(%s*1%s*,%s*1%s*%)"), "full-screen urgency backdrop")
 	expect(urgency, "edge.Active = false", "urgency edges must let clicks pass through")
 
@@ -572,8 +581,25 @@ local function mockInstances(viewport: Vector2)
 			GetAttribute = function(_, name)
 				return attributes[name]
 			end,
+			GetAttributeChangedSignal = function(_, name)
+				local key = "attribute:" .. name
+				signals[key] = signals[key] or signal()
+				return signals[key]
+			end,
 			SetAttribute = function(_, name, value)
+				local changed = attributes[name] ~= value
 				attributes[name] = value
+				local event = signals["attribute:" .. name]
+				if changed and event then
+					event:Fire()
+				end
+			end,
+			Destroy = function(self)
+				for _, child in self:GetChildren() do
+					child:Destroy()
+				end
+				self.Destroying:Fire()
+				self.Parent = nil
 			end,
 			IsDescendantOf = function(self, ancestor)
 				local parent = self.Parent
@@ -596,6 +622,8 @@ local function mockInstances(viewport: Vector2)
 			end,
 			IsA = function(self, name)
 				return self.ClassName == name
+					or (name == "BasePart" and self.ClassName == "Part")
+					or (name == "PVInstance" and (self.ClassName == "Part" or self.ClassName == "Model"))
 			end,
 			FindFirstChild = function(self, name)
 				for _, child in self:GetChildren() do
@@ -670,56 +698,185 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 		UserInputService = { InputBegan = signal() },
 		RunService = { Heartbeat = signal() },
 	}
-	local modules = { Catalog = catalog }
-	local environment = table.clone(roblox)
-	for key, value in
-		{
-			game = {
-				GetService = function(_, name)
-					return services[name]
-				end,
-			},
-			Instance = { new = newInstance },
-			require = function(name)
-				return assert(modules[name], "missing mock module " .. name)
+	local modules: { [string]: any } = { Catalog = catalog }
+	local environment: { [string]: any } = table.clone(roblox)
+	local overrides: { [string]: any } = {
+		game = {
+			GetService = function(_, name)
+				return services[name]
 			end,
-			script = {
-				Parent = {
-					UITheme = "UITheme",
-					IndexModal = "IndexModal",
-					RebirthModal = "RebirthModal",
-					ShopModal = "ShopModal",
-				},
+		},
+		Instance = { new = newInstance },
+		require = function(name: string)
+			return assert(modules[name], "missing mock module " .. name)
+		end,
+		script = {
+			Parent = {
+				UITheme = "UITheme",
+				IndexModal = "IndexModal",
+				RebirthModal = "RebirthModal",
+				ShopModal = "ShopModal",
 			},
-			task = { delay = function() end },
-			TweenInfo = { new = function() end },
-		}
-	do
+		},
+		task = { delay = function() end },
+		TweenInfo = { new = function() end },
+	}
+	for key, value in overrides do
 		environment[key] = value
 	end
 	for _, name in { "UITheme", "IndexModal", "RebirthModal", "ShopModal", "HUDController" } do
 		modules[name] = luau.load(clientSources[name .. ".luau"], { environment = environment })()
 	end
 	local playerGui = newInstance("PlayerGui")
+	local shakeChanges: { boolean } = {}
 	local hud = modules.HUDController.start({
 		playerGui = playerGui,
 		initial = empty,
 		requestUpgrade = function() end,
 		requestRebirth = function() end,
+		initialShakeEnabled = true,
+		setShakeEnabled = function(enabled)
+			table.insert(shakeChanges, enabled)
+		end,
 	})
 	local gui = query(playerGui, "Name", "BobaHUD")
-	return hud, gui, services, newInstance, environment
+	return hud, gui, services, newInstance, environment, shakeChanges
 end
 
-local function checkHUD(clientSources: Sources, width: number, height: number)
-	local hud, gui, services = startHUD(clientSources, width, height)
+local function checkArrowTrail(clientSources: Sources)
+	local _, _, services, newInstance, environment = startHUD(clientSources, 667, 375)
+	local vector = roblox.Vector3.new
+	local function child(class: string, name: string, parent: any): any
+		local item = newInstance(class)
+		item.Name = name
+		item.Parent = parent
+		return item
+	end
+	local workspace = newInstance("Workspace")
+	workspace.CurrentCamera = {
+		WorldToViewportPoint = function(_, position)
+			return vector(position.X, position.Y, 100)
+		end,
+	}
+	local map = child("Folder", "Map", workspace)
+	local zone = child("Folder", "Zone1_MilkTea", child("Folder", "Runway", map))
+	local floor = child("Part", "Floor", zone)
+	floor.GetPivot = function()
+		return roblox.CFrame.new(90, 0, 0)
+	end
+	local pads = child("Folder", "SpawnPads", zone)
+	local left = child("Part", "Left", pads)
+	left.Position = vector(12, 0, 0)
+	local right = child("Part", "Right", child("Folder", "Nested", pads))
+	right.Position = vector(36, 0, 0)
+	local padScans = 0
+	local getDescendants = pads.GetDescendants
+	pads.GetDescendants = function(self)
+		padScans += 1
+		return getDescendants(self)
+	end
+	local bases = child("Folder", "Bases", map)
+	local base = child("Model", "Base_1", bases)
+	child("Part", "CollectZone", base).Position = vector(-24, 0, 0)
+	local runtime = child("Folder", "Runtime", workspace)
+	local active = child("Folder", "ActiveBobas", runtime)
+	local carried = child("Folder", "CarriedBobas", runtime)
+	local farOther = child("Part", "FarZone2Cup", active)
+	farOther.Position = vector(18, 0, 0)
+	local farther = child("Part", "FartherMilkTea", active)
+	farther.Position = vector(30, 0, 0)
+	farther:SetAttribute("ZoneId", "Zone1_MilkTea")
+	local nearby = child("Part", "Zone2Cup", active)
+	nearby.Position = vector(9, 0, 0)
+	nearby:SetAttribute("ZoneId", "Zone2_Matcha")
+	local milkTea = child("Model", "MilkTea", active)
+	milkTea.GetPivot = function()
+		return roblox.CFrame.new(12, 0, 0)
+	end
+	milkTea:SetAttribute("ZoneId", "Zone1_MilkTea")
+	local character = child("Model", "Character", workspace)
+	child("Part", "HumanoidRootPart", character).Position = vector(0, 0, 0)
+	local player = { Character = character, CharacterAdded = signal(), CharacterRemoving = signal() }
+	services.Players = { LocalPlayer = player }
+	services.Workspace = workspace
+	local controller = luau.load(clientSources["TutorialArrows.luau"], { environment = environment })().start()
+	local trail = query(workspace, "Name", "LocalTutorialArrows")
+	assert(#trail:GetChildren() == 8, "arrows must reuse their eight pooled billboards")
+	environment.Instance.new = function()
+		error("arrow animation creates instances")
+	end
+	local function step(dt: number)
+		services.RunService.Heartbeat:Fire(dt)
+	end
+	local function visiblePositions(): { number }
+		local positions = {}
+		for _, part in trail:GetChildren() do
+			if query(part, "ClassName", "BillboardGui").Enabled then
+				table.insert(positions, part.Position.X)
+			end
+		end
+		table.sort(positions)
+		return positions
+	end
+	local function expectTarget(x: number, reason: string)
+		local positions = visiblePositions()
+		assert(#positions > 0 and math.abs(positions[1] + positions[#positions] - x) < 0.01, reason)
+	end
+	step(0)
+	expectTarget(12, "grab must target the nearest Zone 1 boba ahead of a closer Zone 2 boba")
+	local positions = visiblePositions()
+	assert(#positions == 2, "a 12-stud trail must show two arrows")
+	assert(positions[2] - positions[1] >= 4.5, "visible arrows must be at least 4.5 studs apart")
+	controller.update(normalize({ tutorialStep = "return", baseId = "Base_1" }))
+	expectTarget(-24, "return must synchronously target the player's base")
+	controller.update(normalize({ tutorialStep = "return", baseId = "Base_2" }))
+	assert(#visiblePositions() == 0, "a changed baseId with no target must hide arrows synchronously")
+	controller.update(normalize({ tutorialStep = "return", baseId = "Base_1" }))
+	controller.update(normalize({ tutorialStep = "grab", baseId = "Base_1" }))
+	expectTarget(12, "return to grab must synchronously redraw toward the pickup")
+
+	milkTea.Parent = carried
+	step(0.016)
+	expectTarget(30, "reparented pickup must re-resolve on the next heartbeat")
+	farther.Parent = nil
+	step(0.016)
+	expectTarget(9, "without Zone 1, target the closest active boba overall")
+	nearby.Parent = nil
+	farOther.Parent = nil
+	step(0.016)
+	expectTarget(24, "empty ActiveBobas must target the SpawnPads centroid including nested pads")
+	step(0.016)
+	assert(padScans == 1, "valid SpawnPads fallback must not re-resolve every heartbeat")
+	active.Parent = nil
+	step(1)
+	expectTarget(24, "missing ActiveBobas must target the SpawnPads centroid")
+	left.Parent = nil
+	right.Parent = nil
+	step(1)
+	expectTarget(90, "an empty SpawnPads folder must fall back to the floor pivot")
+	controller.update(normalize({ tutorialStep = "return", baseId = "Base_2" }))
+	assert(#visiblePositions() == 0, "a missing assigned base must hide all arrows synchronously")
+	active.Parent = runtime
+	nearby.Parent = active
+	nearby.Position = vector(4.49, 0, 0)
+	controller.update(normalize({ tutorialStep = "grab" }))
+	assert(#visiblePositions() == 0, "a trail shorter than 4.5 studs must hide all arrows")
+	controller.destroy()
+	assert(
+		trail.Parent == nil and services.RunService.Heartbeat:count() == 1,
+		"arrow teardown must remove its pool and heartbeat"
+	)
+end
+
+local function checkHUD(clientSources: Sources, width: number, height: number, minVerticalButtonHeight: number?)
+	local hud, gui, services, _, _, shakeChanges = startHUD(clientSources, width, height)
 	local area = { x = 0, y = 0, width = width, height = height }
 	local menu = query(gui, "Name", "MenuArea")
 	local modals = query(gui, "Name", "Modals")
 	local messages = query(gui, "Name", "Messages")
 	local toast = query(messages, "Name", "Toast")
 	local modalBodies: { [any]: boolean } = {}
-	for _, title in { "Shop", "Index", "REBIRTH", "Codes" } do
+	for _, title in { "Shop", "Index", "REBIRTH", "Codes", "Settings" } do
 		local root = query(modals, "Name", title .. "Modal")
 		assert(root.BackgroundTransparency == 1, root.Name .. " must be fully transparent")
 		assert(root.Active ~= true, root.Name .. " must let clicks pass through")
@@ -737,6 +894,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number)
 					and childRect.x + childRect.width >= width
 					and childRect.y + childRect.height >= height
 				assert(not coversScreen or child.BackgroundTransparency == 1, "full-screen backdrop " .. name)
+				assert(not coversScreen or child.Active ~= true, "full-screen HUD layer intercepts input: " .. name)
 			end
 			checkLayers(child, childRect)
 		end
@@ -763,13 +921,66 @@ local function checkHUD(clientSources: Sources, width: number, height: number)
 	)
 	assert(statsRight <= rush.x, "stats overlap Rush Hour at width " .. width)
 
+	local function checkMenu(modalOpen: boolean)
+		local menuRect = rect(menu, area)
+		local layout = query(menu, "ClassName", "UIListLayout")
+		local horizontal = modalOpen and width < 550
+		local direction = if horizontal
+			then roblox.Enum.FillDirection.Horizontal
+			else roblox.Enum.FillDirection.Vertical
+		assert(
+			layout.FillDirection == direction
+				and menuRect.x == (if horizontal then 10 else 12)
+				and menuRect.y == (if horizontal then 7 else 12),
+			if modalOpen
+				then "menu must use the layout for this viewport while a modal is open"
+				else "menu must stay a left vertical stack while no modal is open"
+		)
+		assert(
+			menuRect.x + menuRect.width <= width and menuRect.y + menuRect.height <= height,
+			"menu area must stay within the viewport"
+		)
+		local buttons = 0
+		for _, child in menu:GetChildren() do
+			if child.ClassName == "TextButton" then
+				buttons += 1
+			end
+		end
+		assert(buttons == 5, "menu must have five buttons")
+		local extent = if horizontal then menuRect.width else menuRect.height
+		local padding = layout.Padding.Scale * extent + layout.Padding.Offset
+		assert(padding >= 0, "menu buttons must not overlap")
+		local total = padding * (buttons - 1)
+		local minHeight = if horizontal then 44 else minVerticalButtonHeight or 44
+		for index, label in { "Shop", "Index", "Rebirth", "Codes", "Settings" } do
+			local button = query(menu, "Text", label)
+			local bounds = rect(button, menuRect)
+			assert(
+				button.LayoutOrder == index and bounds.width >= 44 and bounds.height >= minHeight,
+				"menu button order and size"
+			)
+			assert(bounds.width <= menuRect.width and bounds.height <= menuRect.height, "menu button must fit its row")
+			total += if horizontal then bounds.width else bounds.height
+		end
+		assert(total <= extent, "five-button menu must fit without clipping")
+		if not horizontal then
+			assert(layout.VerticalAlignment == roblox.Enum.VerticalAlignment.Center, "vertical menu must be centered")
+			local stackBottom = menuRect.y + (menuRect.height + total) / 2
+			assert(stackBottom < stats.y, "vertical menu must clear the bottom-left stats")
+		end
+		return menuRect
+	end
+
+	checkMenu(false)
 	local shopButton = query(menu, "Text", "Shop")
 	local shopRoot = query(modals, "Name", "ShopModal")
 	local shopHeader = query(query(shopRoot, "Name", "Body"), "Name", "Header")
 	shopButton.Activated:Fire()
 	assert(shopRoot.Visible, "Shop button must open its modal")
+	checkMenu(true)
 	shopButton.Activated:Fire()
 	assert(not shopRoot.Visible, "Shop button must close its open modal")
+	checkMenu(false)
 	shopButton.Activated:Fire()
 	query(shopHeader, "Text", "X").Activated:Fire()
 	assert(not shopRoot.Visible, "X must close the modal")
@@ -777,16 +988,47 @@ local function checkHUD(clientSources: Sources, width: number, height: number)
 	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
 	assert(not shopRoot.Visible, "Escape must close the modal")
 
+	local settingsButton = query(menu, "Text", "Settings")
+	local settingsRoot = query(modals, "Name", "SettingsModal")
+	local settingsBody = query(settingsRoot, "Name", "Body")
+	local settingsContent = query(settingsBody, "Name", "Content")
+	local settingsHeader = query(settingsBody, "Name", "Header")
+	shopButton.Activated:Fire()
+	settingsButton.Activated:Fire()
+	assert(settingsRoot.Visible and not shopRoot.Visible, "Settings must replace the open Shop modal")
+	local toggle = query(settingsContent, "Text", "Camera Shake: ON")
+	toggle.Activated:Fire()
+	assert(
+		tostring(toggle.Text) == "Camera Shake: OFF" and shakeChanges[1] == false,
+		"Settings must turn camera shake off"
+	)
+	toggle.Activated:Fire()
+	assert(
+		tostring(toggle.Text) == "Camera Shake: ON" and shakeChanges[2] == true,
+		"Settings must turn camera shake on"
+	)
+	hud.setShakeEnabled(false)
+	assert(tostring(toggle.Text) == "Camera Shake: OFF", "Settings must reflect external shake preference changes")
+	settingsButton.Activated:Fire()
+	assert(not settingsRoot.Visible, "re-clicking Settings must close it")
+	settingsButton.Activated:Fire()
+	query(settingsHeader, "Text", "X").Activated:Fire()
+	assert(not settingsRoot.Visible, "X must close Settings")
+	settingsButton.Activated:Fire()
+	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	assert(not settingsRoot.Visible, "Escape must close Settings")
+	settingsButton.Activated:Fire()
 	query(menu, "Text", "Index").Activated:Fire()
+	assert(not settingsRoot.Visible, "opening Index must close Settings")
 	hud.showToast("Welcome")
-	if width < theme.CompactWidth then
+	local menuRect = checkMenu(true)
+	if width < 550 then
 		local banner = query(messages, "Name", "TutorialBanner")
-		local row = rect(menu, area)
 		local bannerRect = rect(banner, area)
-		assert(row.y + row.height < bannerRect.y, "compact menu overlaps the tutorial banner")
+		assert(menuRect.y + menuRect.height < bannerRect.y, "compact menu overlaps the tutorial banner")
 		assert(bannerRect.y + bannerRect.height < rect(toast, area).y, "compact banner overlaps toast")
 		hud.update(normalize({ tutorialDone = true }))
-		assert(not banner.Visible and row.y + row.height < rect(toast, area).y, "compact menu overlaps toast")
+		assert(not banner.Visible and menuRect.y + menuRect.height < rect(toast, area).y, "compact menu overlaps toast")
 	end
 
 	local indexBody = query(query(modals, "Name", "IndexModal"), "Name", "Body")
@@ -995,8 +1237,13 @@ local function checkBooths(clientSources: Sources)
 	listener.destroy()
 end
 
-local function checkUrgency(clientSources: Sources)
-	local _, hudGui, services, newInstance, environment = startHUD(clientSources, 375, 667)
+local function checkUrgency(clientSources: Sources, viewportWidth: number?, viewportHeight: number?)
+	local width, height = viewportWidth or 375, viewportHeight or 667
+	local insetY = 36
+	local hud, hudGui, services, newInstance, environment = startHUD(clientSources, width, height)
+	local hudLayer = query(hudGui, "Name", "HUD")
+	hudLayer.AbsoluteSize = roblox.Vector2.new(width, height - insetY)
+	hudLayer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
 	local playerGui = hudGui.Parent
 	local function child(class: string, name: string, parent: any): any
 		local item = newInstance(class)
@@ -1007,30 +1254,47 @@ local function checkUrgency(clientSources: Sources)
 	local workspace = newInstance("Workspace")
 	local map = child("Folder", "Map", workspace)
 	local safeZone = child("Folder", "SafeZone", map)
-	local line = child("BasePart", "SafeZoneLine", safeZone)
+	local line = child("Part", "SafeZoneLine", safeZone)
 	local vector = roblox.Vector3.new
 	line.Position = vector(0, 0, -4)
 	line:SetAttribute("SafeZoneZ", 10)
 	local character = newInstance("Model")
-	local root = child("BasePart", "HumanoidRootPart", character)
+	local root = child("Part", "HumanoidRootPart", character)
 	root.Position = vector(0, 0, 11)
 	local pose = roblox.CFrame.new(1, 2, 3)
 	local camera = { FieldOfView = 70, CFrame = pose }
 	workspace.CurrentCamera = camera
 	services.Workspace = workspace
-	services.Players = {
-		LocalPlayer = {
-			Character = character,
-			WaitForChild = function()
-				return playerGui
-			end,
-		},
-	}
+	local player = newInstance("Player")
+	player.Character = character
+	player.WaitForChild = function()
+		return playerGui
+	end
+	services.Players = { LocalPlayer = player }
 	services.GuiService = {
 		GetGuiInset = function()
-			return roblox.Vector2.new(0, 36)
+			return roblox.Vector2.new(0, insetY)
 		end,
 	}
+	local requests = 0
+	local remote = newInstance("RemoteEvent")
+	remote.FireServer = function(self, ...)
+		assert(self == remote and select("#", ...) == 0, "Drop must fire DropBoba with no arguments")
+		requests += 1
+	end
+	services.ReplicatedStorage.Shared.Remotes = "Remotes"
+	local requireModule = environment.require
+	environment.require = function(name)
+		if name == "Remotes" then
+			return {
+				getRemote = function(remoteName)
+					assert(remoteName == "DropBoba", "Drop must look up DropBoba")
+					return remote
+				end,
+			}
+		end
+		return requireModule(name)
+	end
 
 	local now = 0
 	local render: ((number) -> ())? = nil
@@ -1054,36 +1318,65 @@ local function checkUrgency(clientSources: Sources)
 	local urgencyModule = luau.load(clientSources["HeistUrgency.luau"], { environment = environment })()
 	local urgency = urgencyModule.start()
 	local gui = query(playerGui, "Name", "HeistUrgency")
-	gui.Destroy = function(self)
-		self.Parent = nil
-	end
-	local warning = query(gui, "Name", "BaristaWarning")
+	local banner = query(gui, "Name", "RunBanner")
+	local badge = query(banner, "Name", "BaristaWarning")
+	local drop = query(gui, "Name", "DropBoba")
 	local edge = query(gui, "Name", "UrgencyEdgeTop")
-	assert(not gui.ResetOnSpawn and not warning.Visible, "urgency must persist across respawns and start hidden")
-	assert(warning.Text == "BARISTA INCOMING! RUN!", "incorrect warning copy")
-	assert(query(warning, "ClassName", "UIStroke").Thickness >= 3, "warning needs a thick outline")
+	assert(gui.DisplayOrder == -1 and (hudGui.DisplayOrder or 0) == 0, "open modals must layer above urgency")
+	assert(not gui.ResetOnSpawn and not banner.Visible and not drop.Visible, "urgency must persist and start hidden")
+	assert(banner.Text == "RUN!!" and query(banner, "ClassName", "UIStroke").Thickness >= 3, "RUN!! pill style")
+	query(banner, "ClassName", "UICorner")
+	assert(
+		drop.Text == "Drop" and drop.Active and drop.Interactable and drop.Font == roblox.Enum.Font.GothamBlack,
+		"Drop button style and input"
+	)
+	query(drop, "ClassName", "UICorner")
+	query(drop, "ClassName", "UIStroke")
+	assert(
+		drop.AnchorPoint == roblox.Vector2.new(0.5, 1)
+			and drop.Position.X.Scale == 0.5
+			and drop.Position.X.Offset == 0
+			and drop.Position.Y.Scale == 1
+			and drop.Position.Y.Offset <= -86,
+		"Drop must clear the native Backpack bar"
+	)
 
 	local frameCount = 0
-	local viewport = { x = 0, y = 0, width = 375, height = 667 }
-	for _, item in gui:GetChildren() do
+	local viewport = { x = 0, y = 0, width = width, height = height }
+	local rotations = { Top = 90, Bottom = 270, Left = 0, Right = 180 }
+	for _, item in gui:GetDescendants() do
 		if item.ClassName == "Frame" then
 			frameCount += 1
+			local side = string.match(item.Name, "^UrgencyEdge(%a+)$")
+			assert(side and rotations[side], "urgency frame must be a named outer band")
 			local bounds = rect(item, viewport)
-			local horizontal = bounds.width == viewport.width
-				and bounds.height >= 0.08 * viewport.height
-				and bounds.height <= 0.12 * viewport.height
-				and (bounds.y == 0 or math.abs(bounds.y + bounds.height - viewport.height) < 0.01)
-			local vertical = bounds.height == viewport.height
-				and bounds.width >= 0.08 * viewport.width
-				and bounds.width <= 0.12 * viewport.width
-				and (bounds.x == 0 or math.abs(bounds.x + bounds.width - viewport.width) < 0.01)
-			assert(horizontal or vertical, "urgency frame must be an outer band")
+			local horizontal = side == "Top" or side == "Bottom"
+			local thickness = if horizontal then bounds.height / viewport.height else bounds.width / viewport.width
+			local spansEdge = if horizontal then bounds.width == viewport.width else bounds.height == viewport.height
+			local gap = if side == "Top"
+				then bounds.y
+				elseif side == "Bottom" then viewport.height - bounds.y - bounds.height
+				elseif side == "Left" then bounds.x
+				else viewport.width - bounds.x - bounds.width
+			assert(
+				spansEdge and math.abs(gap) < 0.01 and math.abs(thickness - 0.14) <= 0.015,
+				"urgency must use thin outer bands"
+			)
 			assert(item.Active == false and not item.Visible, "urgency edges must start hidden and pass clicks through")
-			local fade = query(item, "ClassName", "UIGradient").Transparency.Keypoints
-			assert(fade[1].Value == 0 and fade[#fade].Value == 1, "edge must fade to full transparency")
+			local gradient = query(item, "ClassName", "UIGradient")
+			local fade = gradient.Transparency.Keypoints
+			assert(
+				gradient.Rotation == rotations[side] and fade[1].Value == 0 and fade[#fade].Value == 1,
+				"edge must fade toward the center"
+			)
+			rotations[side] = nil
 		end
 	end
 	assert(frameCount == 4, "urgency must have four edges")
+	local new = environment.Instance.new
+	environment.Instance.new = function()
+		error("urgency animation creates instances")
+	end
 
 	local function step(dt: number)
 		assert(render, "urgency must bind a frame callback")(dt)
@@ -1091,108 +1384,225 @@ local function checkUrgency(clientSources: Sources)
 	local function carry(value: boolean)
 		urgency.update(normalize({ carrying = value }))
 	end
+	local function near(actual: number, expected: number): boolean
+		return math.abs(actual - expected) < 0.001
+	end
 	local baristaBonk = "An Angry Barista knocked your Boba loose!"
 	local batBonk = "A straw bat knocked your Boba loose!"
+	drop.Activated:Fire()
 	urgency.onToast(baristaBonk, "warning")
 	step(1)
+	assert(requests == 0, "Drop must only fire while carrying")
 	assert(not edge.Visible and camera.FieldOfView == 70 and camera.CFrame == pose, "urgency requires a carry")
 
 	carry(true)
-	step(1)
-	assert(edge.Visible and math.abs(camera.FieldOfView - 76) < 0.01, "runway carry must ramp FOV by six")
-	assert(not warning.Visible and camera.CFrame == pose, "missing baristas must not warn or shake")
+	assert(
+		banner.Visible and not badge.Visible and drop.Visible,
+		"RUN!! and Drop must show immediately on runway carry"
+	)
+	assert(edge.Visible and edge.BackgroundTransparency <= 0.55, "carry must immediately show a strong vignette")
+	assert(camera.FieldOfView == 78, "runway carry must immediately add eight FOV")
 	local farTransparency = edge.BackgroundTransparency
+	now = 0.12
+	step(0)
+	assert(
+		camera.CFrame ~= pose and edge.BackgroundTransparency ~= farTransparency,
+		"runway carry must pulse and shake twice per heartbeat"
+	)
+	now = 0.23
+	step(0)
+	assert(camera.CFrame == pose, "the heartbeat must pause between beats")
+	now = 0.33
+	step(0)
+	assert(camera.CFrame ~= pose, "the heartbeat must have a second beat")
+	now = 0
+	step(0)
+	drop.Activated:Fire()
+	drop.Activated:Fire()
+	assert(requests == 1, "Drop must debounce double taps")
 
 	local runtime = child("Folder", "Runtime", workspace)
 	local baristas = child("Folder", "ActiveBaristas", runtime)
-	local part = child("BasePart", "BaristaPart", baristas)
-	part.Position = root.Position + vector(44, 0, 0)
+	local part = child("Part", "BaristaPart", baristas)
+	part.Position = root.Position + vector(46, 0, 0)
 	step(1)
-	assert(camera.FieldOfView > 76 and edge.BackgroundTransparency < farTransparency, "urgency grows inside 45 studs")
-	assert(not warning.Visible and camera.CFrame == pose, "44 studs must not warn or shake")
-	part.Position = root.Position + vector(36, 0, 0)
-	step(1)
-	assert(not warning.Visible and camera.CFrame == pose, "warning must stay hidden outside 35 studs")
-	part.Position = root.Position + vector(26, 0, 0)
+	assert(not badge.Visible and camera.CFrame == pose, "46 studs must stay outside badge and micro-shake range")
+	assert(
+		camera.FieldOfView > 78 and edge.BackgroundTransparency < farTransparency,
+		"urgency must grow within 50 studs"
+	)
+	part.Position = root.Position + vector(44.6, 0, 0)
 	step(1)
 	assert(
-		warning.Visible and camera.CFrame == pose,
-		"warning must show inside 35 studs and shake stays off outside 25"
+		badge.Visible and tostring(badge.Text) == "BARISTA CHASING! 45m",
+		"chase badge must round the distance inside 45 studs"
 	)
-	part.Position = root.Position + vector(24, 0, 0)
+	part.Position = root.Position + vector(39, 0, 0)
 	step(1)
-	assert(camera.CFrame ~= pose, "micro-shake starts inside 25 studs")
-	local warningBounds = rect(warning, viewport)
+	assert(camera.CFrame ~= pose, "micro-shake must start inside 40 studs")
+	local bannerBounds = rect(banner, viewport)
+	local badgeBounds = rect(badge, bannerBounds)
+	local dropBounds = rect(drop, viewport)
+	local hudArea = { x = 0, y = insetY, width = width, height = height - insetY }
+	local menu = query(hudGui, "Name", "MenuArea")
+	local messages = query(hudGui, "Name", "Messages")
+	local toast = query(messages, "Name", "Toast")
+	hud.showToast("Welcome")
+	local toastBounds = rect(toast, hudArea)
 	assert(
-		warningBounds.x >= theme.MenuGutter and warningBounds.y > 36 + theme.CompactMenuHeight + theme.BannerHeight,
-		"warning must clear the tutorial banner and menu"
+		bannerBounds.y > toastBounds.y + toastBounds.height and badgeBounds.y > bannerBounds.y + bannerBounds.height,
+		"RUN!! and its badge must clear the inset, tutorial and toast"
 	)
+	if width >= 550 then
+		assert(
+			bannerBounds.x + bannerBounds.width / 2 == width / 2
+				and bannerBounds.y == toastBounds.y + toastBounds.height + theme.MessageGap,
+			"RUN!! must use the centered placement without the compact offset at widths of 550 and above"
+		)
+	end
+	local footer = query(hudLayer, "Name", "Footer")
+	local footerBounds = rect(footer, hudArea)
+	for _, layer in { hudLayer, menu, footer, messages, query(hudGui, "Name", "Modals") } do
+		assert(layer.BackgroundTransparency == 1 and layer.Active == false, "HUD layers must let Drop receive taps")
+	end
+	for _, bounds in { bannerBounds, badgeBounds, dropBounds } do
+		assert(bounds.x >= 0 and bounds.x + bounds.width <= width, "urgency controls must fit on screen")
+		for _, hudBounds in
+			{
+				rect(menu, hudArea),
+				rect(query(footer, "Name", "Stats"), footerBounds),
+				rect(query(footer, "Text", "Rush Hour --:--"), footerBounds),
+			}
+		do
+			assert(
+				bounds.x + bounds.width < hudBounds.x
+					or hudBounds.x + hudBounds.width < bounds.x
+					or bounds.y + bounds.height < hudBounds.y
+					or hudBounds.y + hudBounds.height < bounds.y,
+				"gameplay menu and stats must clear the urgency controls"
+			)
+		end
+	end
 
 	local model = child("Model", "BaristaModel", baristas)
 	model.GetPivot = function()
-		return roblox.CFrame.new(root.Position + vector(5, 0, 0))
+		return roblox.CFrame.new(root.Position)
 	end
-	now = 0.03
-	step(1)
+	now = math.pi / 12
+	step(2)
+	assert(near(camera.FieldOfView, 86), "nearest barista must drive the FOV up to +16")
 	assert(
-		camera.CFrame ~= pose and camera.FieldOfView > 81 and camera.FieldOfView <= 82,
-		"nearest barista must drive shake and FOV"
+		near(edge.BackgroundTransparency, 0.18) and badge.Text == "BARISTA CHASING! 1m",
+		"close barista must intensify the vignette and clamp badge distance"
 	)
+	assert(near((camera.CFrame.Position - pose.Position).Magnitude, 0.18), "close barista micro-shake must reach 0.18")
 	local shaken = camera.CFrame
 	step(1)
 	assert(camera.CFrame == shaken, "repeated frame offsets must not accumulate")
-
-	root.Position = vector(0, 0, 10)
-	step(0.05)
-	assert(
-		not warning.Visible and not edge.Visible and edge.BackgroundTransparency == 1 and camera.CFrame == pose,
-		"SafeZoneZ must hide urgency at the boundary"
-	)
-	assert(camera.FieldOfView > 70 and camera.FieldOfView < 81, "crossing the boundary must ease FOV back")
-	root.Position = vector(0, 0, 11)
+	urgency.setShakeEnabled(false)
+	assert(camera.CFrame == pose, "disabling shake must clear the current offset immediately")
 	step(1)
-	assert(camera.FieldOfView <= 82, "reentering mid-restore must reuse the captured FOV")
-
-	local replacementPose = roblox.CFrame.new(4, 5, 6)
-	local replacement = { FieldOfView = 60, CFrame = replacementPose }
-	workspace.CurrentCamera = replacement
-	step(1)
-	assert(camera.FieldOfView == 70 and camera.CFrame == pose, "replacing a camera must restore the old one")
 	assert(
-		replacement.FieldOfView > 71 and replacement.FieldOfView <= 72,
-		"replacement camera must capture its own FOV"
+		camera.CFrame == pose and banner.Visible and drop.Visible and edge.Visible and near(camera.FieldOfView, 86),
+		"method OFF must disable proximity shake while keeping all other urgency effects"
 	)
+	urgency.onToast(baristaBonk, "warning")
+	carry(false)
+	assert(
+		camera.CFrame == pose and edge.Visible and near(edge.BackgroundTransparency, 0.20),
+		"method OFF must preserve the flash without bonk shake"
+	)
+	now += 0.34
+	step(0.34)
+	assert(
+		edge.Visible and near(edge.BackgroundTransparency, 0.20) and camera.CFrame == pose,
+		"bonk flash must last 0.35 seconds after a toast-first bonk"
+	)
+	now += 0.02
+	step(0.02)
+	assert(not edge.Visible and edge.BackgroundTransparency == 1, "bonk flash must hide after 0.35 seconds")
 
+	carry(true)
+	urgency.setShakeEnabled(true)
+	step(2)
+	assert(camera.CFrame ~= pose, "method ON must restore shake")
+	player:SetAttribute("CameraShakeEnabled", false)
+	step(1)
+	assert(
+		camera.CFrame == pose and banner.Visible and drop.Visible and edge.Visible and near(camera.FieldOfView, 86),
+		"attribute OFF must disable proximity shake while keeping all other urgency effects"
+	)
+	carry(false)
+	urgency.onToast(baristaBonk, "warning")
+	assert(
+		camera.CFrame == pose and edge.Visible and near(edge.BackgroundTransparency, 0.20),
+		"attribute OFF must preserve the flash without bonk shake"
+	)
+	now += 0.4
+	step(1)
+	assert(
+		not edge.Visible and not banner.Visible and not badge.Visible and not drop.Visible,
+		"carry end must hide urgency and Drop after the flash"
+	)
+	assert(camera.FieldOfView == 70, "FOV must ease back to base after carry ends")
+	camera.FieldOfView = 64
+	step(1)
+	assert(camera.FieldOfView == 64, "restored FOV must stop receiving writes")
+
+	player:SetAttribute("CameraShakeEnabled", true)
+	carry(true)
+	step(1)
+	assert(camera.CFrame ~= pose, "attribute ON must restore shake")
 	carry(false)
 	urgency.onToast("You dropped your Boba.", nil)
 	urgency.onToast("You dropped your Boba when you fell.", "warning")
-	step(0.05)
-	assert(
-		not warning.Visible and not edge.Visible and replacement.CFrame == replacementPose,
-		"cleared carry must hide urgency and drop or death must not shake"
-	)
-	assert(replacement.FieldOfView > 60 and replacement.FieldOfView < 71, "cleared carry must ease FOV back")
+	assert(camera.CFrame == pose and not edge.Visible, "drop or death must not shake")
 	urgency.onToast(baristaBonk, "warning")
-	step(0.05)
-	assert(replacement.CFrame ~= replacementPose and not edge.Visible, "bonk must punch after carrying clears")
-	now += 0.41
+	assert(edge.Visible and near(edge.BackgroundTransparency, 0.20), "clear-before-toast bonk must still flash")
+	assert(near((camera.CFrame.Position - pose.Position).Magnitude, 0.45), "bonk must start with a 0.45-stud punch")
+	now += 0.2
+	step(0.2)
+	local punch = (camera.CFrame.Position - pose.Position).Magnitude
+	assert(punch > 0 and punch < 0.45, "bonk shake must decay")
+	now += 0.19
 	step(1)
-	assert(replacement.CFrame == replacementPose and replacement.FieldOfView == 60, "bonk and FOV must settle")
-	replacement.FieldOfView = 65
-	step(1)
-	assert(replacement.FieldOfView == 65, "restored FOV must stop receiving writes")
+	assert(camera.CFrame == pose and not edge.Visible, "bonk shake must finish cleanly")
 
 	carry(true)
 	urgency.onToast(batBonk, "warning")
 	carry(false)
-	step(0.05)
-	assert(replacement.CFrame ~= replacementPose, "bat bonk must punch if its toast arrives first")
+	assert(camera.CFrame ~= pose and edge.Visible, "bat bonk must shake and flash if its toast arrives first")
 	now += 1
 	urgency.onToast(batBonk, "warning")
 	step(1)
-	assert(replacement.CFrame == replacementPose, "stale carry must not trigger a punch")
-
+	assert(camera.CFrame == pose and not edge.Visible, "stale carry must not trigger a bonk effect")
+	root.Position = vector(0, 0, 11)
 	carry(true)
+	step(1)
+	root.Position = vector(0, 0, 10)
+	step(0.05)
+	assert(
+		not banner.Visible
+			and not badge.Visible
+			and not edge.Visible
+			and edge.BackgroundTransparency == 1
+			and camera.CFrame == pose
+			and drop.Visible,
+		"SafeZoneZ must hide urgency at the boundary and keep Drop available"
+	)
+	assert(camera.FieldOfView > 64 and camera.FieldOfView < 80, "crossing the boundary must ease FOV back")
+	drop.Activated:Fire()
+	assert(requests == 2, "Drop must work in the safe zone")
+	root.Position = vector(0, 0, 11)
+	step(2)
+	assert(near(camera.FieldOfView, 80), "reentering mid-restore must reuse the captured FOV")
+
+	local replacementPose = roblox.CFrame.new(4, 5, 6)
+	local replacement = { FieldOfView = 116, CFrame = replacementPose }
+	workspace.CurrentCamera = replacement
+	step(1)
+	assert(camera.FieldOfView == 64 and camera.CFrame == pose, "replacing a camera must restore the old one")
+	assert(replacement.FieldOfView == 120, "replacement camera must capture its own FOV and cap at 120")
 	line:SetAttribute("SafeZoneZ", nil)
 	root.Position = vector(0, 0, -4)
 	step(1)
@@ -1203,13 +1613,26 @@ local function checkUrgency(clientSources: Sources)
 	assert(not edge.Visible, "missing line must default to boundary zero")
 	root.Position = vector(0, 0, 1)
 	step(1)
-	assert(edge.Visible, "positive Z must activate when the boundary defaults to zero")
+	assert(edge.Visible, "positive Z must activate at the default boundary")
+
 	urgency.destroy()
 	assert(render == nil and gui.Parent == nil, "destroy must unbind animation and remove the GUI")
-	assert(replacement.FieldOfView == 65 and replacement.CFrame == replacementPose, "destroy must restore the camera")
+	assert(
+		drop.Activated:count() == 0 and player:GetAttributeChangedSignal("CameraShakeEnabled"):count() == 0,
+		"destroy must disconnect Drop and shake preference listeners"
+	)
+	assert(replacement.FieldOfView == 116 and replacement.CFrame == replacementPose, "destroy must restore the camera")
+
+	environment.Instance.new = new
+	player:SetAttribute("CameraShakeEnabled", false)
+	local restarted = urgencyModule.start()
+	restarted.update(normalize({ carrying = true }))
+	step(1)
+	assert(replacement.CFrame == replacementPose, "initial OFF attribute must prevent shake before it changes")
+	restarted.destroy()
 end
 
-local function checkRemoteBinding()
+local function checkRemoteBinding(clientSources: Sources)
 	local newInstance = mockInstances(roblox.Vector2.zero)
 	local replicated = newInstance("ReplicatedStorage")
 	local folder = newInstance("Folder")
@@ -1229,20 +1652,33 @@ local function checkRemoteBinding()
 	end
 	local lastCash = 0
 	local clientScript = newInstance("LocalScript")
-	local player = { WaitForChild = function() end }
+	local player = newInstance("Player")
+	player.WaitForChild = function() end
+	player:SetAttribute("CameraShakeEnabled", false)
+	local initialShake: boolean? = nil
+	local lastHudShake: boolean? = nil
+	local lastUrgencyShake: boolean? = nil
+	local toggleShake: ((boolean) -> ())? = nil
 	local function openModal()
 		return true
 	end
-	local wiring = luau.load(string.sub(init, last), {
+	local source = clientSources["init.client.luau"]
+	local bindingStart = assert(string.find(source, "local events:", 1, true))
+	local wiring = luau.load(string.sub(source, bindingStart), {
 		environment = {
 			normalize = normalize,
 			Players = { LocalPlayer = player },
 			ReplicatedStorage = replicated,
 			Remotes = { Definitions = definitions },
 			HUDController = {
-				start = function()
+				start = function(deps)
+					initialShake = deps.initialShakeEnabled
+					toggleShake = deps.setShakeEnabled
 					return {
 						openModal = openModal,
+						setShakeEnabled = function(value)
+							lastHudShake = value
+						end,
 						update = function(snapshot)
 							stateUpdates += 1
 							lastCash = snapshot.cash
@@ -1280,6 +1716,9 @@ local function checkRemoteBinding()
 			HeistUrgency = {
 				start = function()
 					return {
+						setShakeEnabled = function(value)
+							lastUrgencyShake = value
+						end,
 						update = function()
 							urgencyUpdates += 1
 						end,
@@ -1297,6 +1736,13 @@ local function checkRemoteBinding()
 		},
 	})
 	wiring()
+	assert(initialShake == false, "startup Settings must read the local attribute")
+	local changeShake = assert(toggleShake, "Settings must receive the shake preference callback")
+	changeShake(true)
+	assert(
+		player:GetAttribute("CameraShakeEnabled") == true and lastUrgencyShake == true and lastHudShake == true,
+		"Settings must update urgency, the local attribute and its displayed state"
+	)
 	assert(boothStarts == 1, "client startup must bind booth prompts")
 	folder.Parent = replicated
 	replicated.ChildAdded:Fire(folder)
@@ -1338,17 +1784,26 @@ local function checkRemoteBinding()
 	assert(stateUpdates == 2 and toasts == 2, "replacement folder must remove old listeners and receive events")
 	clientScript.Destroying:Fire()
 	assert(boothStops == 1 and urgencyStops == 1, "script teardown must destroy booths and urgency")
+	assert(
+		player:GetAttributeChangedSignal("CameraShakeEnabled"):count() == 0,
+		"script teardown must disconnect Settings"
+	)
 	toast.OnClientEvent:Fire("Welcome")
 	assert(toasts == 2, "script teardown must disconnect remote listeners")
 end
 
 checkArrows(sources)
+checkArrowTrail(sources)
 checkUrgency(sources)
+checkUrgency(sources, 667, 375)
+checkUrgency(sources, 1280, 720)
 checkHUD(sources, 1280, 720)
 checkHUD(sources, 667, 375)
 checkHUD(sources, 375, 667)
+checkHUD(sources, 667, 339) -- 375px landscape with a 36px top inset
+checkHUD(sources, 667, 317, 39) -- 375px landscape with a 58px top inset
 checkBooths(sources)
-checkRemoteBinding()
+checkRemoteBinding(sources)
 
 local function replace(source: string, before: string, after: string): string
 	local lo, hi = string.find(source, before, 1, true)
@@ -1470,6 +1925,45 @@ reject(
 	"assigned baseId must target its CollectZone",
 	checkArrows
 )
+for _, mutation in
+	{
+		{ 'boba:GetAttribute("ZoneId") == FIRST_ZONE', "false", "grab must target the nearest Zone 1 boba" },
+		{
+			"inFirstZone == bestInFirstZone and distance < bestDistance",
+			"inFirstZone and bestInFirstZone and distance < bestDistance",
+			"without Zone 1, target the closest active boba overall",
+		},
+		{ "return pads, sum / count", "count = 0", "empty ActiveBobas must target the SpawnPads centroid" },
+		{
+			"baseId = snapshot.baseId\n\t\t\t\t\tresolve()\n\t\t\t\t\tdraw()",
+			"baseId = snapshot.baseId\n\t\t\t\t\tif returning then resolve() draw() end",
+			"return to grab must synchronously redraw",
+		},
+		{ "or pickedUp or", "or (pickedUp and anchor == nil) or", "reparented pickup must re-resolve" },
+		{
+			"pickupFolder = nil\n\t\tif not characterRoot",
+			"pickupFolder = Workspace\n\t\tif not characterRoot",
+			"valid SpawnPads fallback must not re-resolve every heartbeat",
+		},
+		{
+			"math.min(ARROW_COUNT, math.floor(length / MIN_ARROW_SPACING))",
+			"ARROW_COUNT",
+			"a 12-stud trail must show two arrows",
+		},
+		{
+			"(index - 0.5) / visibleCount",
+			"0.25 + (index - 0.5) / (2 * visibleCount)",
+			"visible arrows must be at least 4.5 studs apart",
+		},
+		{
+			"math.floor(length / MIN_ARROW_SPACING)",
+			"math.max(1, math.floor(length / MIN_ARROW_SPACING))",
+			"a trail shorter than 4.5 studs must hide all arrows",
+		},
+	}
+do
+	reject("TutorialArrows.luau", mutation[1], mutation[2], mutation[3], checkArrowTrail)
+end
 reject(
 	"HeistUrgency.luau",
 	"position.Z > getSafeZoneZ()",
@@ -1479,17 +1973,108 @@ reject(
 )
 reject(
 	"HeistUrgency.luau",
-	"function(dt)\n\t\tlocal now",
-	'function(dt)\n\t\tInstance.new("Frame")\n\t\tlocal now',
+	"local function render(dt: number)\n\t\tlocal now",
+	'local function render(dt: number)\n\t\tInstance.new("Frame")\n\t\tlocal now',
 	"urgency animation creates instances"
 )
-reject("HeistUrgency.luau", "UDim2.fromScale(1, 0.1)", "UDim2.fromScale(1, 1)", "full-screen urgency backdrop")
+reject("HeistUrgency.luau", "UDim2.fromScale(1, 0.14)", "UDim2.fromScale(1, 1)", "full-screen urgency backdrop")
+reject("HeistUrgency.luau", "edge.Active = false", "edge.Active = true", "urgency edges must let clicks pass through")
+for _, mutation in
+	{
+		{ "UDim2.fromScale(1, 0.14)", "UDim2.fromScale(1, 0.24)", "urgency must use thin outer bands" },
+		{ "0.45 - 0.06 * pulse", "0.75 - 0.06 * pulse", "carry must immediately show a strong vignette" },
+		{ "0.21 * proximity else 1", "0 * proximity else 1", "urgency must grow within 50 studs" },
+		{
+			"banner.Visible = active",
+			"banner.Visible = active and distance < 10",
+			"RUN!! and Drop must show immediately",
+		},
+		{ "WARNING_RANGE = 45", "WARNING_RANGE = 35", "chase badge must round the distance inside 45 studs" },
+		{ "1, -86)", "1, -50)", "Drop must clear the native Backpack bar" },
+		{ "drop.Visible = carrying", "drop.Visible = true", "carry end must hide urgency and Drop" },
+		{ "now - lastDropAt < DROP_DEBOUNCE", "false", "Drop must debounce double taps" },
+		{ "initialFov + 8", "initialFov + 6", "runway carry must immediately add eight FOV" },
+		{ "base + 8 + 8 * proximity", "base + 8 + 4 * proximity", "nearest barista must drive the FOV up to +16" },
+		{
+			"bonkAge < BONK_FLASH_DURATION",
+			"active and bonkAge < BONK_FLASH_DURATION",
+			"method OFF must preserve the flash without bonk shake",
+		},
+		{ "BONK_FLASH_DURATION = 0.35", "BONK_FLASH_DURATION = 0.25", "bonk flash must last 0.35 seconds" },
+		{ "BONK_FLASH_DURATION = 0.35", "BONK_FLASH_DURATION = 0.5", "bonk flash must hide after 0.35 seconds" },
+		{ "shake = 0.45 *", "shake = 0.25 *", "bonk must start with a 0.45-stud punch" },
+		{ "if not shakeEnabled then", "if false then", "method OFF must disable proximity shake" },
+		{
+			'setShakeEnabled(player:GetAttribute("CameraShakeEnabled") ~= false)',
+			"setShakeEnabled(true)",
+			"attribute OFF must disable proximity shake",
+		},
+		{
+			'message == "An Angry Barista knocked your Boba loose!"',
+			'message == "You dropped your Boba."',
+			"method OFF must preserve the flash without bonk shake",
+		},
+	}
+do
+	reject("HeistUrgency.luau", mutation[1], mutation[2], mutation[3], checkUrgency)
+end
+reject("HeistUrgency.luau", "dropRemote:FireServer()", "dropRemote:FireServer(1)", "DropBoba request with no arguments")
 reject(
 	"HeistUrgency.luau",
-	'message == "An Angry Barista knocked your Boba loose!"',
-	'message == "You dropped your Boba."',
-	"drop or death must not shake",
+	"UDim2.new(0.5, math.round(bannerX - width / 2), 0, inset.Y + compactOffset + messageHeight)",
+	"UDim2.new(0.5, 0, 0, inset.Y + compactOffset + messageHeight)",
+	"gameplay menu and stats must clear the urgency controls",
 	checkUrgency
+)
+reject(
+	"UITheme.luau",
+	"Theme.CompactWidth = 550",
+	"Theme.CompactWidth = 700",
+	"menu must use the layout",
+	function(changed)
+		checkHUD(changed, 667, 375)
+	end
+)
+for _, mutation in
+	{
+		{
+			"active ~= nil and hud.AbsoluteSize.X < Theme.CompactWidth",
+			"hud.AbsoluteSize.X < Theme.CompactWidth",
+			"menu must stay a left vertical stack while no modal is open",
+		},
+		{ "0.2, -6, 0, 44", "0.25, -6, 0, 44", "five-button menu must fit without clipping" },
+		{ 'bindModal("Settings", 5, palette.settings, settings)', "", "menu must have five buttons" },
+		{
+			"setShakeEnabled(shakeEnabled)\n\tshakeToggle.Activated",
+			"setShakeEnabled(shakeEnabled)\n\tsettingsRoot.BackgroundTransparency = 0.4\n\tshakeToggle.Activated",
+			"SettingsModal must be fully transparent",
+		},
+		{
+			"closeModal()\n\t\tactive = modal",
+			'if key ~= "Settings" then closeModal() end\n\t\tactive = modal',
+			"Settings must replace the open Shop modal",
+		},
+		{
+			"modal.close.Activated:Connect(closeModal)",
+			'if label ~= "Settings" then modal.close.Activated:Connect(closeModal) end',
+			"X must close Settings",
+		},
+		{ "if not gameProcessed and", "if active ~= settings and not gameProcessed and", "Escape must close Settings" },
+		{
+			"if active == modal then\n\t\t\t\tcloseModal()",
+			"if active == modal and modal ~= settings then\n\t\t\t\tcloseModal()",
+			"re-clicking Settings must close it",
+		},
+	}
+do
+	reject("HUDController.luau", mutation[1], mutation[2], mutation[3])
+end
+reject(
+	"init.client.luau",
+	"urgency.setShakeEnabled(enabled)",
+	"urgency.setShakeEnabled(not enabled)",
+	"Settings must update urgency, the local attribute and its displayed state",
+	checkRemoteBinding
 )
 reject("HUDController.luau", "messageTop + toastTop", "toastTop", "messageTop + toastTop")
 reject(

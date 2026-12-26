@@ -2,20 +2,25 @@
 
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Theme = require(script.Parent.UITheme)
+local Remotes = require(ReplicatedStorage.Shared.Remotes)
 
 local HeistUrgency = {}
 local RENDER_STEP = "HeistUrgency"
-local PROXIMITY_RANGE = 45
-local WARNING_RANGE = 35
-local SHAKE_RANGE = 25
-local BONK_DURATION = 0.4
+local PROXIMITY_RANGE = 50
+local WARNING_RANGE = 45
+local SHAKE_RANGE = 40
+local BONK_FLASH_DURATION = 0.35
+local BONK_SHAKE_DURATION = 0.38
 local RECENT_CARRY_WINDOW = 0.75
-local AMBER = Color3.fromRGB(240, 137, 44)
-local CRIMSON = Color3.fromRGB(184, 22, 52)
+local DROP_DEBOUNCE = 0.3
+local DARK_RED = Color3.fromRGB(112, 8, 31)
+local CRIMSON = Color3.fromRGB(217, 18, 53)
+local BRIGHT_CRIMSON = Color3.fromRGB(255, 58, 83)
 
 local function getSafeZoneZ(): number
 	local map = Workspace:FindFirstChild("Map")
@@ -79,27 +84,49 @@ function HeistUrgency.start()
 	gui.Parent = player:WaitForChild("PlayerGui")
 
 	local edges = {
-		makeEdge(gui, "Top", 0, 0, UDim2.fromScale(1, 0.1), 90),
-		makeEdge(gui, "Bottom", 0, 0.9, UDim2.fromScale(1, 0.1), 270),
-		makeEdge(gui, "Left", 0, 0, UDim2.fromScale(0.1, 1), 0),
-		makeEdge(gui, "Right", 0.9, 0, UDim2.fromScale(0.1, 1), 180),
+		makeEdge(gui, "Top", 0, 0, UDim2.fromScale(1, 0.14), 90),
+		makeEdge(gui, "Bottom", 0, 0.86, UDim2.fromScale(1, 0.14), 270),
+		makeEdge(gui, "Left", 0, 0, UDim2.fromScale(0.14, 1), 0),
+		makeEdge(gui, "Right", 0.86, 0, UDim2.fromScale(0.14, 1), 180),
 	}
 
-	local warning = Theme.label(gui, "BARISTA INCOMING! RUN!", 30)
-	warning.Name = "BaristaWarning"
-	warning.AnchorPoint = Vector2.new(0.5, 0)
-	warning.Size = UDim2.new(1, -Theme.MenuGutter - 12, 0, 32)
-	warning.TextStrokeTransparency = 1
-	warning.Visible = false
-	warning.Active = false
-	Theme.fitText(warning, 30)
-	local stroke = Theme.outline(warning, 3)
-	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
-	stroke.Color = Color3.new(0, 0, 0)
+	local banner = Theme.label(gui, "RUN!!", 30)
+	banner.Name = "RunBanner"
+	banner.AnchorPoint = Vector2.new(0.5, 0)
+	banner.Size = UDim2.fromOffset(144, 42)
+	banner.BackgroundColor3 = DARK_RED
+	banner.BackgroundTransparency = 0
+	banner.Visible = false
+	banner.Active = false
+	Theme.round(banner, 21)
+	Theme.outline(banner, 3).Color = BRIGHT_CRIMSON
+
+	local badge = Theme.label(banner, "", 14)
+	badge.Name = "BaristaWarning"
+	badge.AnchorPoint = Vector2.new(0.5, 0)
+	badge.Position = UDim2.new(0.5, 0, 1, 6)
+	badge.Size = UDim2.fromOffset(204, 24)
+	badge.BackgroundColor3 = DARK_RED
+	badge.BackgroundTransparency = 0
+	badge.Visible = false
+	badge.Active = false
+	Theme.round(badge, 12)
+	Theme.outline(badge, 2).Color = CRIMSON
+
+	local drop = Theme.button(gui, "Drop", Theme.Palette.red, 24)
+	drop.Name = "DropBoba"
+	drop.Font = Enum.Font.GothamBlack
+	drop.AnchorPoint = Vector2.new(0.5, 1)
+	drop.Position = UDim2.new(0.5, 0, 1, -86)
+	drop.Size = UDim2.fromOffset(124, 46)
+	drop.Active = true
+	drop.Visible = false
 
 	local carrying = false
+	local lastDropAt = -math.huge
 	local carryClearedAt = -math.huge
-	local punchUntil = -math.huge
+	local bonkedAt = -math.huge
+	local shakeEnabled = player:GetAttribute("CameraShakeEnabled") ~= false
 	local camera: Camera? = nil
 	local baseFov: number? = nil
 	local unshakenCFrame: CFrame? = nil
@@ -121,7 +148,29 @@ function HeistUrgency.start()
 		baseFov = nil
 	end
 
-	RunService:BindToRenderStep(RENDER_STEP, Enum.RenderPriority.Camera.Value + 1, function(dt)
+	local function setShakeEnabled(enabled: boolean)
+		shakeEnabled = enabled
+		if not enabled then
+			clearShake(camera)
+		end
+	end
+
+	local shakeChanged = player:GetAttributeChangedSignal("CameraShakeEnabled"):Connect(function()
+		setShakeEnabled(player:GetAttribute("CameraShakeEnabled") ~= false)
+	end)
+	local dropActivated = drop.Activated:Connect(function()
+		local now = os.clock()
+		if not carrying or now - lastDropAt < DROP_DEBOUNCE then
+			return
+		end
+		lastDropAt = now
+		local dropRemote = Remotes.getRemote("DropBoba")
+		if carrying and dropRemote:IsA("RemoteEvent") then
+			dropRemote:FireServer()
+		end
+	end)
+
+	local function render(dt: number)
 		local now = os.clock()
 		local current = Workspace.CurrentCamera
 		clearShake(camera)
@@ -134,36 +183,50 @@ function HeistUrgency.start()
 		local root = if carrying and character then character:FindFirstChild("HumanoidRootPart") else nil
 		local position = if root and root:IsA("BasePart") then root.Position else nil
 		local active = position ~= nil and position.Z > getSafeZoneZ()
+		if position and not active then
+			bonkedAt = -math.huge
+		end
+		local bonkAge = now - bonkedAt
+		local flash = bonkAge < BONK_FLASH_DURATION
 		local distance = if active and position then nearestBaristaDistance(position) else math.huge
 		local proximity = math.clamp(1 - distance / PROXIMITY_RANGE, 0, 1)
 		local pulse = (math.sin(now * 6) + 1) / 2
-		local tint = AMBER:Lerp(CRIMSON, 0.35 + 0.65 * proximity)
+		local tint = DARK_RED:Lerp(CRIMSON, 0.35 + 0.45 * proximity + 0.2 * pulse)
+		local transparency = if flash then 0.20 elseif active then 0.45 - 0.06 * pulse - 0.21 * proximity else 1
 		for _, edge in edges do
-			edge.Visible = active
-			edge.BackgroundTransparency = if active then 0.88 - 0.2 * proximity - 0.05 * pulse else 1
-			if active then
-				edge.BackgroundColor3 = tint
-			end
+			edge.Visible = active or flash
+			edge.BackgroundTransparency = transparency
+			edge.BackgroundColor3 = if flash then CRIMSON else tint
 		end
-		warning.Visible = active and distance <= WARNING_RANGE
-		if warning.Visible then
+		banner.Visible = active
+		badge.Visible = active and distance <= WARNING_RANGE
+		if active then
 			local inset = GuiService:GetGuiInset()
-			local compactOffset = if gui.AbsoluteSize.X < Theme.CompactWidth then Theme.CompactMenuHeight else 0
+			local width = gui.AbsoluteSize.X
+			local compactOffset = if width < Theme.CompactWidth then Theme.CompactMenuHeight else 0
 			local messageHeight = 3 + Theme.BannerHeight + Theme.ToastHeight + 2 * Theme.MessageGap
-			warning.Position = UDim2.new(0.5, Theme.MenuGutter / 2, 0, inset.Y + compactOffset + messageHeight)
-			warning.TextTransparency = 0.14 * pulse
-			stroke.Transparency = warning.TextTransparency
+			-- Keep the pill and the wider chase badge clear of the left menu on portrait screens.
+			local badgeHalfWidth = badge.Size.X.Offset / 2 + 2
+			local bannerX = math.min(math.max(width / 2, Theme.MenuGutter + badgeHalfWidth), width - badgeHalfWidth)
+			banner.Position =
+				UDim2.new(0.5, math.round(bannerX - width / 2), 0, inset.Y + compactOffset + messageHeight)
+			banner.BackgroundColor3 = DARK_RED:Lerp(CRIMSON, 0.1 + 0.2 * proximity * pulse)
+			if badge.Visible then
+				badge.Text = string.format("BARISTA CHASING! %dm", math.max(1, math.floor(distance + 0.5)))
+			end
 		end
 
 		if not current then
 			return
 		end
 		if active and not baseFov then
-			baseFov = current.FieldOfView
+			local initialFov = current.FieldOfView
+			baseFov = initialFov
+			current.FieldOfView = math.min(120, initialFov + 8)
 		end
 		local base = baseFov
 		if base then
-			local target = if active then math.min(120, base + 6 + 6 * proximity) else base
+			local target = if active then math.min(120, base + 8 + 8 * proximity) else base
 			local nextFov = current.FieldOfView + (target - current.FieldOfView) * (1 - math.exp(-10 * dt))
 			if not active and math.abs(nextFov - base) < 0.02 then
 				restoreFov(current)
@@ -172,25 +235,41 @@ function HeistUrgency.start()
 			end
 		end
 
-		local micro = if active then math.clamp(1 - distance / SHAKE_RANGE, 0, 1) * 0.08 else 0
-		local punch = math.clamp((punchUntil - now) / BONK_DURATION, 0, 1) * 0.3
-		local shake = micro + punch
+		if not shakeEnabled then
+			return
+		end
+		local shake = 0
+		if bonkAge < BONK_SHAKE_DURATION then
+			shake = 0.45 * (1 - bonkAge / BONK_SHAKE_DURATION)
+		elseif active then
+			local phase = now % 1.1
+			local lub = math.max(0, 1 - math.abs(phase - 0.12) / 0.1)
+			local dub = math.max(0, 1 - math.abs(phase - 0.33) / 0.09)
+			local heartbeat = 0.05 * lub ^ 2 + 0.03 * dub ^ 2
+			local micro = math.clamp(1 - distance / SHAKE_RANGE, 0, 1) * 0.18
+			shake = math.max(heartbeat, micro)
+		end
 		if shake > 0 then
 			local pose = current.CFrame
 			unshakenCFrame = pose
 			current.CFrame = pose
-				* CFrame.new(shake * math.sin(now * 51), shake * math.cos(now * 43), 0)
+				* CFrame.new(shake * math.sin(now * 51), shake * math.cos(now * 51), 0)
 				* CFrame.Angles(0, 0, shake * 0.07 * math.sin(now * 46))
 			shakenCFrame = current.CFrame
 		end
-	end)
+	end
+	RunService:BindToRenderStep(RENDER_STEP, Enum.RenderPriority.Camera.Value + 1, render)
 
 	return {
 		update = function(snapshot: Theme.Snapshot)
-			if carrying and not snapshot.carrying then
-				carryClearedAt = os.clock()
+			if carrying ~= snapshot.carrying then
+				if not snapshot.carrying then
+					carryClearedAt = os.clock()
+				end
+				carrying = snapshot.carrying
+				drop.Visible = carrying
+				render(0)
 			end
-			carrying = snapshot.carrying
 		end,
 		onToast = function(message: string, _kind: string?)
 			local now = os.clock()
@@ -201,11 +280,16 @@ function HeistUrgency.start()
 					or message == "A straw bat knocked your Boba loose!"
 				)
 			then
-				punchUntil = now + BONK_DURATION
+				bonkedAt = now
 				carryClearedAt = -math.huge
+				render(0)
 			end
 		end,
+		setShakeEnabled = setShakeEnabled,
 		destroy = function()
+			carrying = false
+			dropActivated:Disconnect()
+			shakeChanged:Disconnect()
 			RunService:UnbindFromRenderStep(RENDER_STEP)
 			clearShake(camera)
 			restoreFov(camera)

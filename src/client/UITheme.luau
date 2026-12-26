@@ -31,6 +31,7 @@ Theme.Palette = table.freeze({
 	index = rgb(64, 176, 251),
 	rebirth = rgb(255, 190, 53),
 	codes = rgb(93, 112, 147),
+	settings = rgb(113, 82, 170),
 	cash = rgb(109, 247, 110),
 	speed = rgb(241, 246, 255),
 	body = rgb(33, 43, 64),
