@@ -11,6 +11,7 @@ local files = {
 	"init.client.luau",
 	"UITheme.luau",
 	"HUDController.luau",
+	"BoothPrompts.luau",
 	"RebirthModal.luau",
 	"IndexModal.luau",
 	"ShopModal.luau",
@@ -505,6 +506,13 @@ local function signal()
 				handler(...)
 			end
 		end,
+		count = function(_)
+			local total = 0
+			for _ in handlers do
+				total += 1
+			end
+			return total
+		end,
 	}
 end
 
@@ -512,6 +520,7 @@ local function mockInstances(viewport: Vector2)
 	local instances: { any } = {}
 	return function(class: string)
 		local signals: { [string]: any } = {}
+		local attributes: { [string]: any } = {}
 		local object: any = {
 			ClassName = class,
 			Name = class,
@@ -536,6 +545,31 @@ local function mockInstances(viewport: Vector2)
 				signals[property] = signals[property] or signal()
 				return signals[property]
 			end,
+			GetAttribute = function(_, name)
+				return attributes[name]
+			end,
+			SetAttribute = function(_, name, value)
+				attributes[name] = value
+			end,
+			IsDescendantOf = function(self, ancestor)
+				local parent = self.Parent
+				while parent do
+					if parent == ancestor then
+						return true
+					end
+					parent = parent.Parent
+				end
+				return false
+			end,
+			GetDescendants = function(self)
+				local descendants = {}
+				for _, child in instances do
+					if child:IsDescendantOf(self) then
+						table.insert(descendants, child)
+					end
+				end
+				return descendants
+			end,
 			IsA = function(self, name)
 				return self.ClassName == name
 			end,
@@ -556,6 +590,9 @@ local function mockInstances(viewport: Vector2)
 				"InputBegan",
 				"InputEnded",
 				"Destroying",
+				"AncestryChanged",
+				"DescendantAdded",
+				"Triggered",
 				"ChildAdded",
 				"ChildRemoved",
 				"OnClientEvent",
@@ -594,12 +631,12 @@ local function rect(node: any, parent: any)
 	}
 end
 
-local function checkHUD(clientSources: Sources, width: number, height: number)
+local function startHUD(clientSources: Sources, width: number, height: number)
 	local viewport = roblox.Vector2.new(width, height)
 	local newInstance = mockInstances(viewport)
 	local replicated = newInstance("ReplicatedStorage")
 	replicated.Shared = { BobaCatalog = "Catalog" }
-	local services = {
+	local services: { [string]: any } = {
 		ReplicatedStorage = replicated,
 		TweenService = {
 			Create = function()
@@ -646,8 +683,13 @@ local function checkHUD(clientSources: Sources, width: number, height: number)
 		requestUpgrade = function() end,
 		requestRebirth = function() end,
 	})
-	local area = { x = 0, y = 0, width = width, height = height }
 	local gui = query(playerGui, "Name", "BobaHUD")
+	return hud, gui, services, newInstance, environment
+end
+
+local function checkHUD(clientSources: Sources, width: number, height: number)
+	local hud, gui, services = startHUD(clientSources, width, height)
+	local area = { x = 0, y = 0, width = width, height = height }
 	local menu = query(gui, "Name", "MenuArea")
 	local modals = query(gui, "Name", "Modals")
 	local messages = query(gui, "Name", "Messages")
@@ -773,6 +815,162 @@ local function checkHUD(clientSources: Sources, width: number, height: number)
 	assert(not cta.Interactable, "Rebirth must stay disabled while required Bobas are missing")
 end
 
+local function checkBooths(clientSources: Sources)
+	local hud, gui, services, newInstance, environment = startHUD(clientSources, 375, 667)
+	local modals = query(gui, "Name", "Modals")
+	local menu = query(gui, "Name", "MenuArea")
+	local player = newInstance("Player")
+	services.Players = { LocalPlayer = player }
+	local workspace = newInstance("Workspace")
+	workspace.Parent = environment.game
+	services.Workspace = workspace
+
+	local added, removed = signal(), signal()
+	local tags: { [any]: boolean } = {}
+	services.CollectionService = {
+		GetTagged = function(_, tag)
+			assert(tag == "BoothPrompt", "initial scan must use the BoothPrompt tag")
+			local tagged = {}
+			for instance in tags do
+				table.insert(tagged, instance)
+			end
+			return tagged
+		end,
+		GetInstanceAddedSignal = function(_, tag)
+			assert(tag == "BoothPrompt", "added listener must use the BoothPrompt tag")
+			return added
+		end,
+		GetInstanceRemovedSignal = function(_, tag)
+			assert(tag == "BoothPrompt", "removed listener must use the BoothPrompt tag")
+			return removed
+		end,
+		HasTag = function(_, instance, tag)
+			return tag == "BoothPrompt" and tags[instance] == true
+		end,
+	}
+	local function named(class: string, name: string, parent: any)
+		local instance = newInstance(class)
+		instance.Name = name
+		instance.Parent = parent
+		return instance
+	end
+	local function stream(instance: any, parent: any)
+		instance.Parent = parent
+		workspace.DescendantAdded:Fire(instance)
+		for _, descendant in instance:GetDescendants() do
+			workspace.DescendantAdded:Fire(descendant)
+		end
+	end
+	local function expectModal(name: string?, reason: string)
+		for _, root in modals:GetChildren() do
+			assert(root.Visible == (root.Name == name), reason .. " (" .. root.Name .. ")")
+		end
+	end
+	local function closeModal()
+		services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	end
+	local opened = 0
+	local boothsModule = luau.load(clientSources["BoothPrompts.luau"], { environment = environment })()
+	local deps = {
+		localPlayer = services.Players.LocalPlayer,
+		openModal = function(key)
+			opened += 1
+			return hud.openModal(key)
+		end,
+	}
+
+	local treadmill = named("ProximityPrompt", "BoothPrompt", workspace)
+	treadmill:SetAttribute("BoothId", "TreadmillZone")
+	tags[treadmill] = true
+	local listener = boothsModule.start(deps) -- Map is absent at boot.
+	treadmill.Triggered:Fire(player)
+	expectModal("ShopModal", "existing tagged TreadmillZone must open Shop")
+	treadmill.Triggered:Fire(player)
+	expectModal("ShopModal", "retrigger must keep Shop open")
+	assert(hud.openModal("Unknown") == false, "unknown modal key must return false")
+	expectModal("ShopModal", "unknown modal key must preserve the active modal")
+	assert(
+		query(menu, "ClassName", "UIListLayout").FillDirection == roblox.Enum.FillDirection.Horizontal,
+		"booth opening must use the compact layout"
+	)
+
+	local sell = named("ProximityPrompt", "BoothPrompt", workspace)
+	sell:SetAttribute("BoothId", "SellBooth")
+	tags[sell] = true
+	added:Fire(sell)
+	sell.Triggered:Fire(player)
+	expectModal("REBIRTHModal", "streamed tagged SellBooth must switch Shop to Rebirth")
+	closeModal()
+	sell.Triggered:Fire(newInstance("Player"))
+	expectModal(nil, "another player must not open a modal")
+	sell:SetAttribute("BoothId", "Unknown")
+	sell.Triggered:Fire(player)
+	expectModal(nil, "unknown booth ID must not open a modal")
+	sell:SetAttribute("BoothId", "SellBooth")
+	tags[sell] = nil
+	removed:Fire(sell)
+	sell.Triggered:Fire(player)
+	expectModal(nil, "tag removal must disconnect a tag-only prompt")
+
+	local map = named("Folder", "Map", nil)
+	stream(map, workspace)
+	local booths = named("Folder", "Booths", nil)
+	local shakerAnchor = named("Part", "PromptAnchor", named("Model", "BobaShakerBooth", booths))
+	local shaker = named("ProximityPrompt", "BoothPrompt", shakerAnchor)
+	shaker:SetAttribute("BoothId", 42)
+	stream(booths, map)
+	hud.update(empty)
+	hud.update(normalize({ index = { classic_milk_tea = true } }))
+	local badge = query(query(menu, "Text", "Index"), "ClassName", "TextLabel")
+	assert(badge.Visible, "new discovery must show the Index badge")
+	shaker.Triggered:Fire(player)
+	expectModal("IndexModal", "late untagged BobaShakerBooth must fall back to its model name")
+	assert(not badge.Visible, "booth opening must clear the Index badge")
+
+	local gearAnchor = named("Part", "PromptAnchor", named("Model", "GearBooth", booths))
+	local gear = named("ProximityPrompt", "BoothPrompt", nil)
+	tags[gear] = true
+	stream(gear, gearAnchor)
+	added:Fire(gear)
+	local before = opened
+	gear.Triggered:Fire(player)
+	expectModal("ShopModal", "GearBooth without BoothId must open Shop")
+	assert(opened == before + 1, "tag and fallback must bind the prompt only once")
+	tags[gear] = nil
+	removed:Fire(gear)
+	assert(gear.Triggered:count() == 1, "tag removal must keep one valid fallback binding")
+	closeModal()
+	gear.Triggered:Fire(player)
+	expectModal("ShopModal", "prompt must still open through fallback after tag removal")
+
+	local decoy = named("Part", "BoothPrompt", nil)
+	stream(decoy, gearAnchor)
+	tags[decoy] = true
+	added:Fire(decoy)
+	assert(decoy.Triggered:count() == 0, "non-prompts must not bind")
+
+	closeModal()
+	gearAnchor.Parent = nil
+	gear.AncestryChanged:Fire(gear, gearAnchor)
+	gear.Triggered:Fire(player)
+	expectModal(nil, "removal from the game must disconnect a fallback prompt")
+	assert(gear.AncestryChanged:count() == 0 and gear.Destroying:count() == 0, "removal must clean up prompt listeners")
+	treadmill.Destroying:Fire()
+	treadmill.Triggered:Fire(player)
+	expectModal(nil, "Destroying must disconnect a tagged prompt")
+
+	listener.destroy()
+	shaker.Triggered:Fire(player)
+	expectModal(nil, "destroy must disconnect active prompts")
+	assert(added:count() == 0 and removed:count() == 0, "destroy must disconnect tag listeners")
+	assert(workspace.DescendantAdded:count() == 0, "destroy must disconnect Workspace listener")
+
+	listener = boothsModule.start(deps)
+	shaker.Triggered:Fire(player)
+	expectModal("IndexModal", "existing untagged booth prompt must be scanned at boot")
+	listener.destroy()
+end
+
 local function checkRemoteBinding()
 	local newInstance = mockInstances(roblox.Vector2.zero)
 	local replicated = newInstance("ReplicatedStorage")
@@ -782,23 +980,43 @@ local function checkRemoteBinding()
 	stateSync.Name = "StateSync"
 	stateSync.Parent = folder
 	local stateUpdates, arrowUpdates, toasts = 0, 0, 0
+	local boothStarts, boothStops = 0, 0
 	local lastCash = 0
 	local clientScript = newInstance("LocalScript")
+	local player = { WaitForChild = function() end }
+	local function openModal()
+		return true
+	end
 	local wiring = luau.load(string.sub(init, last), {
 		environment = {
 			normalize = normalize,
-			Players = { LocalPlayer = { WaitForChild = function() end } },
+			Players = { LocalPlayer = player },
 			ReplicatedStorage = replicated,
 			Remotes = { Definitions = definitions },
 			HUDController = {
 				start = function()
 					return {
+						openModal = openModal,
 						update = function(snapshot)
 							stateUpdates += 1
 							lastCash = snapshot.cash
 						end,
 						showToast = function()
 							toasts += 1
+						end,
+					}
+				end,
+			},
+			BoothPrompts = {
+				start = function(deps)
+					assert(
+						deps.localPlayer == player and deps.openModal == openModal,
+						"booths must receive the HUD opener"
+					)
+					boothStarts += 1
+					return {
+						destroy = function()
+							boothStops += 1
 						end,
 					}
 				end,
@@ -818,6 +1036,7 @@ local function checkRemoteBinding()
 		},
 	})
 	wiring()
+	assert(boothStarts == 1, "client startup must bind booth prompts")
 	folder.Parent = replicated
 	replicated.ChildAdded:Fire(folder)
 	folder.ChildAdded:Fire(stateSync)
@@ -851,6 +1070,7 @@ local function checkRemoteBinding()
 	toast.OnClientEvent:Fire({ message = "Welcome" })
 	assert(stateUpdates == 2 and toasts == 1, "replacement folder must remove old listeners and receive events")
 	clientScript.Destroying:Fire()
+	assert(boothStops == 1, "script teardown must destroy booth bindings")
 	toast.OnClientEvent:Fire("Welcome")
 	assert(toasts == 1, "script teardown must disconnect remote listeners")
 end
@@ -859,6 +1079,7 @@ checkArrows()
 checkHUD(sources, 1280, 720)
 checkHUD(sources, 667, 375)
 checkHUD(sources, 375, 667)
+checkBooths(sources)
 checkRemoteBinding()
 
 local function replace(source: string, before: string, after: string): string
@@ -868,12 +1089,16 @@ local function replace(source: string, before: string, after: string): string
 end
 
 local rejected = 0
-local function reject(file: string, before: string, after: string, reason: string)
+local function reject(file: string, before: string, after: string, reason: string, behavior: ((Sources) -> ())?)
 	local changed = table.clone(sources)
 	changed[file] = replace(changed[file], before, after)
 	local ok, failure = pcall(function()
 		validate(changed)
-		checkHUD(changed, 375, 667)
+		if behavior then
+			behavior(changed)
+		else
+			checkHUD(changed, 375, 667)
+		end
 	end)
 	assert(
 		not ok and string.find(tostring(failure), reason, 1, true),
@@ -881,6 +1106,43 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+reject("BoothPrompts.luau", 'SellBooth = "Rebirth"', 'SellBooth = "Shop"', "must switch Shop to Rebirth", checkBooths)
+reject(
+	"BoothPrompts.luau",
+	"triggeringPlayer ~= deps.localPlayer",
+	"false",
+	"another player must not open a modal",
+	checkBooths
+)
+reject(
+	"BoothPrompts.luau",
+	"CollectionService:GetTagged(TAG) do",
+	"{} do",
+	"existing tagged TreadmillZone must open Shop",
+	checkBooths
+)
+reject(
+	"BoothPrompts.luau",
+	"GetInstanceAddedSignal(TAG):Connect(bind)",
+	"GetInstanceAddedSignal(TAG):Connect(function() end)",
+	"must switch Shop to Rebirth",
+	checkBooths
+)
+reject(
+	"BoothPrompts.luau",
+	'not prompt:IsA("ProximityPrompt") or bound[prompt]',
+	'not prompt:IsA("ProximityPrompt")',
+	"tag and fallback must bind the prompt only once",
+	checkBooths
+)
+reject(
+	"HUDController.luau",
+	"if active == modal then\n\t\t\treturn true",
+	"if active == modal then\n\t\t\tcloseModal()\n\t\t\treturn true",
+	"retrigger must keep Shop open",
+	checkBooths
+)
 
 reject("UITheme.luau", "return Theme", '-- "RbXaSsEtId://1"\nreturn Theme', "banned text rbxasset")
 reject("UITheme.luau", "return Theme", '-- "rbxasset://textures/test"\nreturn Theme', "banned text rbxasset")
@@ -971,7 +1233,7 @@ end
 
 print(
 	string.format(
-		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375 and 375x667, arrow and remote behavior, and %d negative cases",
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375 and 375x667, booth, arrow and remote behavior, and %d negative cases",
 		#files,
 		rejected
 	)
