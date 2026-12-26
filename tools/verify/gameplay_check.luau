@@ -52,6 +52,9 @@ local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), {
 local function signal()
 	local listeners: { (...any) -> () } = {}
 	return {
+		ListenerCount = function(_self: any): number
+			return #listeners
+		end,
 		Connect = function(_self: any, listener: (...any) -> ())
 			table.insert(listeners, listener)
 		end,
@@ -74,6 +77,7 @@ local function instanceSignal(instance: any)
 end
 
 roblox.implementProperty("BasePart", "Touched", instanceSignal)
+roblox.implementProperty("ProximityPrompt", "Triggered", instanceSignal)
 roblox.implementProperty("Tool", "Activated", instanceSignal)
 roblox.implementProperty("Humanoid", "Died", instanceSignal)
 roblox.implementMethod("Model", "GetPivot", function(model: Model)
@@ -109,7 +113,22 @@ local playerService = {
 		return nil
 	end,
 }
-local engine = { Players = playerService, RunService = { Heartbeat = heartbeat } }
+local emitted: { [any]: number } = {}
+roblox.implementMethod("ParticleEmitter", "Emit", function(emitter: any, count: number)
+	assert(not emitter:GetAttribute("MissingEmit"), "Emit unavailable")
+	emitted[emitter] = count
+end)
+local cleanup: { [any]: number } = {}
+local delayed: { { at: number, callback: () -> () } } = {}
+local engine: { [string]: any } = {
+	Players = playerService,
+	RunService = { Heartbeat = heartbeat },
+	Debris = {
+		AddItem = function(_self: any, instance: any, seconds: number)
+			cleanup[instance] = clock + seconds
+		end,
+	},
+}
 local env = {
 	game = {
 		GetService = function(_self: any, name: string)
@@ -124,6 +143,9 @@ local env = {
 			assert(ok, failure)
 		end,
 		wait = coroutine.yield,
+		delay = function(seconds: number, callback: () -> ())
+			table.insert(delayed, { at = clock + seconds, callback = callback })
+		end,
 	},
 	os = {
 		clock = function()
@@ -131,12 +153,24 @@ local env = {
 		end,
 	},
 	Instance = roblox.Instance,
+	Enum = roblox.Enum,
 	CFrame = roblox.CFrame,
 	Vector3 = roblox.Vector3,
 }
 
 local function tick(seconds: number)
 	clock += seconds
+	for instance, at in cleanup do
+		if clock >= at then
+			instance:Destroy()
+			cleanup[instance] = nil
+		end
+	end
+	for index = #delayed, 1, -1 do
+		if clock >= delayed[index].at then
+			table.remove(delayed, index).callback()
+		end
+	end
 	for _, thread in background do
 		local ok, failure = coroutine.resume(thread)
 		assert(ok, failure)
@@ -170,8 +204,10 @@ local function part(name: string, parent: any, x: number, y: number, z: number):
 	return instance
 end
 
-local map = make("Folder", "Map")
-local runtime = make("Folder", "Runtime")
+engine.Workspace = make("Folder", "Workspace")
+engine.ReplicatedStorage = make("Folder", "ReplicatedStorage")
+local map = make("Folder", "Map", engine.Workspace)
+local runtime = make("Folder", "Runtime", engine.Workspace)
 local activeBobas = make("Folder", "ActiveBobas", runtime)
 local activeBaristas = make("Folder", "ActiveBaristas", runtime)
 local carriedBobas = make("Folder", "CarriedBobas", runtime)
@@ -192,11 +228,20 @@ for index = 1, 8 do
 	end
 end
 
-local assets = make("Folder", "Assets")
+bases.Base_4.Pedestals.Pedestal_2.SlotAnchor:Destroy()
+
+local ownerLabel = make("TextLabel", "OwnerLabel", make("SurfaceGui", "StudioSign", bases.Base_2))
+ownerLabel.Text = "OPEN CAFE"
+local fallbackLabel = make("TextLabel", "Text", make("BillboardGui", "Label", part("OwnerSign", bases.Base_3, 0, 0, 0)))
+local ownerButton = make("TextButton", "OwnerLabel", bases.Base_4)
+local assets = make("Folder", "Assets", engine.ReplicatedStorage)
 local bobas = make("Folder", "Bobas", assets)
 for _, boba in catalog.Bobas do
 	local model = make("Model", boba.assetName, bobas)
-	model.PrimaryPart = part("Cup", model, 0, 0, 0)
+	local cup = part("Cup", model, 0, 0, 0)
+	cup.CanCollide = false
+	cup.CanQuery = false
+	model.PrimaryPart = cup
 	part("Straw", model, 0, 1, 0)
 	model:SetAttribute("CarryOffset", Vector3.new(0, 3, 0))
 end
@@ -205,6 +250,8 @@ local bat = make("Tool", "BobaStrawBat", tools)
 part("Handle", bat, 0, 0, 0)
 
 local runwayMap = make("Folder", "Runway", map)
+local rushSign = make("Model", "RushHourSign", runwayMap)
+local countdownLabel = make("TextLabel", "Text", make("Folder", "CountdownLabel", rushSign))
 local baristaAssets = make("Folder", "Baristas", assets)
 for _, zone in catalog.Zones do
 	local area = make("Folder", zone.id, runwayMap)
@@ -226,6 +273,7 @@ end
 
 local updates: { [any]: any } = {}
 local toasts: { [any]: string } = {}
+local toastCounts: { [any]: number } = {}
 State.init(catalog, {
 	FireClient = function(_self: any, player: any, snapshot: any)
 		updates[player] = snapshot
@@ -233,6 +281,7 @@ State.init(catalog, {
 }, {
 	FireClient = function(_self: any, player: any, message: string)
 		toasts[player] = message
+		toastCounts[player] = (toastCounts[player] or 0) + 1
 	end,
 })
 Base.init(catalog, State, Runway, map, placedBobas)
@@ -249,6 +298,41 @@ local function reject(result: any, label: string)
 	rejected += 1
 end
 
+expect(countdownLabel.Text == "04:00", "Rush Hour sign is initialized from the timer")
+
+local function checkGrabPrompt(pickup: any): any
+	local prompt
+	local count = 0
+	for _, instance in pickup:GetDescendants() do
+		if instance:IsA("ProximityPrompt") or instance.Name == "GrabPrompt" then
+			prompt = instance
+			count += 1
+		end
+	end
+	expect(count == 1 and prompt:IsA("ProximityPrompt") and prompt.Name == "GrabPrompt", "Pickup has one GrabPrompt")
+	local host = prompt.Parent
+	expect(
+		host:IsA("BasePart") and host.CanQuery and not host.CanCollide and not host.CanTouch,
+		"GrabPrompt host is queryable, noncolliding and nontouchable"
+	)
+	expect(
+		prompt.ActionText == "Grab"
+			and prompt.ObjectText == catalog.getBoba(pickup:GetAttribute("BobaId")).name
+			and prompt.Enabled
+			and prompt.HoldDuration == 0
+			and prompt.MaxActivationDistance == 12
+			and not prompt.RequiresLineOfSight
+			and prompt.GamepadKeyCode == roblox.Enum.KeyCode.ButtonX
+			and prompt.KeyboardKeyCode == roblox.Enum.KeyCode.E,
+		"GrabPrompt uses the catalog name and expected input settings"
+	)
+	return prompt
+end
+
+for _, pickup in activeBobas:GetChildren() do
+	checkGrabPrompt(pickup)
+end
+
 local function makePlayer(index: number): any
 	local player = make("Player", "Player_" .. index)
 	local character = make("Model", player.Name)
@@ -257,6 +341,7 @@ local function makePlayer(index: number): any
 	make("Humanoid", "Humanoid", character).Health = 100
 	make("Backpack", "Backpack", player)
 	player.Character = character
+	player.DisplayName = "Cafe Owner " .. index
 	table.insert(players, player)
 	return player
 end
@@ -273,8 +358,13 @@ for index = 1, 9 do
 	end
 end
 local released = players[2]
+expect(ownerLabel.Text == released.DisplayName .. "'s Cafe", "Studio owner label uses the display name")
+expect(fallbackLabel.Text == players[3].DisplayName .. "'s Cafe", "Fallback OwnerSign label is wired")
+expect(ownerButton.Text == players[4].DisplayName .. "'s Cafe", "OwnerLabel supports a TextButton")
+reject(bases.Base_1:FindFirstChild("OwnerLabel", true), "base claimed with no owner label")
 Runway.removePlayer(released)
 Base.removePlayer(released, State.getState(released))
+expect(ownerLabel.Text == "OPEN CAFE", "Released base displays OPEN CAFE")
 State.removePlayer(released)
 table.remove(players, 2)
 reject(State.getState(released), "player state removed")
@@ -421,33 +511,81 @@ Base.deposit(player)
 expect(live.carrying and #placedBobas:GetChildren() == 0, "Remote deposit from runway leaves carry intact")
 
 local collect = bases.Base_1.CollectZone
+local untappedCash = live.cash
+live.pendingCash = 4.75
+local snapshotBeforeTouch = updates[player]
 movePlayer(player, collect.Position + Vector3.new(0, 2, 0))
 bases.Base_2.CollectZone.Touched:Fire(player.Character.PrimaryPart)
 expect(live.carrying, "Touching another player's Collect Zone cannot deposit")
+reject(
+	live.cash ~= untappedCash or live.pendingCash ~= 4.75 or updates[player] ~= snapshotBeforeTouch,
+	"another player's Collect Zone cannot collect or sync"
+)
 collect.Touched:Fire(player.Character.PrimaryPart)
 expect(
 	not live.carrying and #carriedBobas:GetChildren() == 0 and #placedBobas:GetChildren() == 1,
 	"Own Collect Zone deposits and swaps visuals"
 )
+expect(
+	live.cash == untappedCash + 4
+		and live.pendingCash == 0.75
+		and updates[player].cash == live.cash
+		and toasts[player] == "Collected 4 cash.",
+	"Own Collect Zone deposits and collects whole pending cash"
+)
+live.pendingCash = 2.75
+Base.collectCash(player)
+reject(live.cash ~= untappedCash + 4 or live.pendingCash ~= 2.75, "touch and remote share the collection cooldown")
+live.pendingCash = 0
+reject(runtime:FindFirstChild("DepositBurst", true), "deposit with absent VFX creates no burst")
 expect(updates[player].tutorialDone and #updates[player].pedestals == 1, "Deposit synchronizes the snapshot")
 updates[player].pedestals[1].incomePerSec = -1
 table.clear(updates[player].discovered)
 expect(live.pedestals[1].incomePerSec > 0 and next(live.discovered), "Snapshot mutations cannot change server data")
 
+rushSign.Parent = nil
 tick(6)
+expect(countdownLabel.Text == "04:00", "Timer runs safely with no Rush Hour sign")
+rushSign.Parent = runwayMap
 expect(
 	live.pendingCash == 6 * live.incomePerSec and #activeBobas:GetChildren() == 10,
 	"Income tick accrues and runway refills"
 )
 Base.collectCash(player)
 expect(live.cash > 0 and live.pendingCash < 1, "Collect remote handler banks cash")
+live.pendingCash = 2
+collect.Touched:Fire(player.Character.PrimaryPart)
+reject(live.pendingCash ~= 2, "remote and touch share the collection cooldown")
+live.pendingCash = 0.75
+tick(0.25)
+local quietSnapshot, quietToasts = updates[player], toastCounts[player]
+collect.Touched:Fire(player.Character.PrimaryPart)
+reject(
+	updates[player] ~= quietSnapshot or toastCounts[player] ~= quietToasts or live.pendingCash ~= 0.75,
+	"fractional cash without a carried Boba is a quiet no-op"
+)
+expect(countdownLabel.Text == "03:54", "Countdown label updates during the normal phase")
 live.cash = catalog.getRebirthTier(1).requiredCash
 Base.rebirth(player)
 expect(#placedBobas:GetChildren() == 0 and live.rebirthMulti == 1.5, "Rebirth removes actual placed visuals")
 
 local countdown, inRush = Runway.rushHourAt(239.2)
 expect(countdown == 1 and not inRush, "Countdown rounds up during normal phase")
-tick(234)
+for _, case in
+	{
+		{ seconds = 0, rush = false, text = "00:00" },
+		{ seconds = 125, rush = false, text = "02:05" },
+		{ seconds = 240, rush = false, text = "04:00" },
+		{ seconds = 45, rush = true, text = "RUSH HOUR! 00:45" },
+		{ seconds = -1.5, rush = false, text = "00:00" },
+		{ seconds = 59.9, rush = false, text = "00:59" },
+		{ seconds = 3605, rush = false, text = "60:05" },
+	}
+do
+	expect(Runway.formatRushHourCountdown(case.seconds, case.rush) == case.text, "Formatted countdown " .. case.text)
+end
+tick(233.75)
+expect(countdownLabel.Text == "RUSH HOUR! 01:00", "Countdown label enters Rush Hour")
 expect(
 	updates[player].isRushHour and updates[player].rushHourRemaining == 60,
 	"Rush Hour starts and syncs at 240 seconds"
@@ -459,6 +597,7 @@ expect(
 	"Rush Hour ends and resets countdown"
 )
 expect(toasts[player] == "Rush Hour has ended.", "Rush Hour end toast")
+expect(countdownLabel.Text == "04:00", "Countdown label returns to the normal phase")
 
 local function countRareAndMutated(rush: boolean): (number, number)
 	local seed = 197
@@ -515,10 +654,14 @@ local function grabFromRunway(who: any)
 	expect(State.getState(who).carrying, "Player grabs runway pickup by ID")
 end
 
+local starterBat = bat:Clone()
+starterBat.Parent = attacker.Backpack
+Runway.onCharacterAdded(attacker, attacker.Character)
 Runway.onCharacterAdded(attacker, attacker.Character)
 Runway.onCharacterAdded(player, player.Character)
 local equipped = attacker.Backpack.BobaStrawBat
 expect(equipped and not equipped.Handle.Anchored, "Fallback bat has an unanchored handle")
+expect(equipped == starterBat and equipped.Activated:ListenerCount() == 1, "StarterPack bat is adopted and wired once")
 local rival = players[3]
 grabFromRunway(player)
 local victimPosition = player.Character:GetPivot().Position
@@ -528,6 +671,7 @@ equipped.Activated:Fire()
 expect(live.carrying, "A bat in the Backpack cannot hit")
 equipped.Parent = attacker.Character
 local countBefore = #activeBobas:GetChildren()
+local attackerToasts = toastCounts[attacker] or 0
 equipped.Activated:Fire()
 expect(
 	not live.carrying and #carriedBobas:GetChildren() == 0 and #activeBobas:GetChildren() == countBefore + 1,
@@ -537,6 +681,7 @@ expect(
 	toasts[player] == "A straw bat knocked your Boba loose!" and toasts[attacker] == "You knocked a Boba loose!",
 	"Both players receive bat feedback"
 )
+expect(toastCounts[attacker] == attackerToasts + 1, "One activation of the adopted bat produces one bonk")
 Runway.grab(player, pickupInZone())
 reject(live.carrying, "bonked player is locked out of re-grabbing")
 
@@ -583,6 +728,9 @@ expect(
 	"Barista contact drops the carried Boba"
 )
 
+reject(runtime:FindFirstChild("BonkBurst", true), "both bonk sources work without a burst prefab")
+reject(runtime:FindFirstChild("RarityBeam", true), "all rarities spawn without a beam prefab")
+
 tick(2)
 grabFromRunway(player)
 local oldCharacter = player.Character
@@ -614,6 +762,253 @@ Runway.removePlayer(player)
 Base.removePlayer(player, live)
 State.removePlayer(player)
 expect(not live.carrying and not live.baseId and #carriedBobas:GetChildren() == 0, "Leaving releases carry and base")
+
+local vfx = make("Folder", "VFX", assets)
+local bonkPrefab = make("Attachment", "BonkBurst", vfx)
+local bonkEmitter = make("ParticleEmitter", "Sparks", bonkPrefab)
+bonkEmitter:SetAttribute("EmitCount", 7)
+local depositPrefab = make("Folder", "DepositBurst", vfx)
+local depositPart = part("Core", depositPrefab, 0, 0, 0)
+depositPart.Anchored = false
+depositPart.CanCollide = true
+make("ParticleEmitter", "Sparkles", depositPart)
+make("Beam", "RarityBeam", vfx)
+
+-- Reuse the actual bat and Barista entry points with optional assets installed.
+local victim = rival
+local victimState = State.getState(victim)
+grabFromRunway(victim)
+local hitPosition = victim.Character:GetPivot().Position
+movePlayer(attacker, hitPosition + Vector3.new(3, 0, 0))
+equipped.Activated:Fire()
+local batBurst = assert(runtime:FindFirstChild("BonkBurst", true))
+expect(not victimState.carrying and batBurst.Parent.CFrame.Position == hitPosition, "Bat burst appears at the hit")
+expect(emitted[batBurst.Sparks] == 7 and cleanup[batBurst.Parent] == clock + 2, "Bat emit count and Debris lifetime")
+tick(2)
+expect(batBurst.Parent == nil, "Debris removes the burst and its host")
+
+grabFromRunway(victim)
+hitPosition = barista:GetPivot().Position + Vector3.new(0, 2, 0)
+movePlayer(victim, hitPosition)
+heartbeat:Fire(0.2)
+local baristaBurst = assert(runtime:FindFirstChild("BonkBurst", true))
+expect(
+	not victimState.carrying and baristaBurst.Parent.CFrame.Position == hitPosition,
+	"Barista burst appears at the hit"
+)
+expect(
+	emitted[baristaBurst.Sparks] == 7 and cleanup[baristaBurst.Parent] == clock + 2,
+	"Barista burst emits and cleans up"
+)
+tick(2)
+grabFromRunway(victim)
+expect(Runway.dropCarriedBoba(victim, "manual"), "Manual drop succeeds with VFX present")
+reject(runtime:FindFirstChild("BonkBurst", true), "manual drop does not play a bonk burst")
+reject(Runway.dropCarriedBoba(victim, "bonk"), "bonk without a carried cup does not succeed")
+reject(runtime:FindFirstChild("BonkBurst", true), "failed bonk does not play a burst")
+
+grabFromRunway(victim)
+local victimBase = bases[victimState.baseId]
+movePlayer(victim, victimBase.CollectZone.Position + Vector3.new(0, 2, 0))
+victimBase.CollectZone.Touched:Fire(victim.Character.PrimaryPart)
+local depositBurst = assert(runtime:FindFirstChild("DepositBurst"))
+expect(
+	not victimState.carrying and depositBurst.Core.CFrame == victimBase.Pedestals.Pedestal_1.SlotAnchor.CFrame,
+	"Deposit burst appears at the chosen pedestal"
+)
+expect(
+	emitted[depositBurst.Core.Sparkles] == 12
+		and depositBurst.Core.Anchored
+		and not depositBurst.Core.CanCollide
+		and cleanup[depositBurst] == clock + 2,
+	"Folder burst emits the default count and uses noncolliding anchored parts"
+)
+tick(2)
+reject(runtime:FindFirstChild("DepositBurst"), "deposit burst expires")
+
+local rarityCases = {
+	{ id = "classic_milk_tea", beam = false },
+	{ id = "honey_pearl_tea", beam = false },
+	{ id = "matcha_latte", beam = false },
+	{ id = "brown_sugar_tiger", beam = false },
+	{ id = "taro_pearl", beam = true },
+	{ id = "midnight_galaxy", beam = true },
+}
+local function dropRarity(id: string): any
+	local bobaEntry = catalog.getBoba(id)
+	local pad = runwayMap[bobaEntry.zoneId].SpawnPads.Pad_1
+	victimState.carrying = { bobaId = id, mutation = "Normal", pickupId = "rarity-test" }
+	local previous = activeBobas:GetChildren()
+	assert(Runway.dropCarriedBoba(victim, "manual", pad.CFrame))
+	for _, candidate in activeBobas:GetChildren() do
+		if not table.find(previous, candidate) then
+			return candidate
+		end
+	end
+	error("Expected a spawned pickup for " .. id)
+end
+
+local legendaryPickup
+for _, case in rarityCases do
+	local rarityPickup = dropRarity(case.id)
+	local beam = rarityPickup:FindFirstChild("RarityBeam", true)
+	if case.beam then
+		expect(
+			beam
+				and beam.Parent == rarityPickup.PrimaryPart
+				and beam.Attachment0.Parent == rarityPickup.PrimaryPart
+				and beam.Attachment1.Parent == rarityPickup.PrimaryPart,
+			"Beam has both endpoints on the pickup for " .. case.id
+		)
+	else
+		reject(beam, "no beam for " .. case.id)
+	end
+	if case.id == "taro_pearl" then
+		legendaryPickup = rarityPickup
+	end
+end
+
+local grabbedBeam = legendaryPickup.PrimaryPart.RarityBeam
+movePlayer(victim, legendaryPickup:GetPivot().Position + Vector3.new(0, 2, 0))
+Runway.grab(victim, legendaryPickup:GetAttribute("PickupId"))
+expect(victimState.carrying and grabbedBeam.Parent == nil, "Grabbing destroys the pickup beam")
+reject(carriedBobas:FindFirstChild("RarityBeam", true), "carry clone has no rarity beam")
+local beforeRefill = activeBobas:GetChildren()
+tick(6)
+local refilledBeam
+for _, candidate in activeBobas:GetChildren() do
+	if candidate:GetAttribute("ZoneId") == catalog.Zones[3].id and not table.find(beforeRefill, candidate) then
+		refilledBeam = candidate:FindFirstChild("RarityBeam", true)
+	end
+end
+expect(refilledBeam, "A scheduled Legendary refill spawns with a beam")
+expect(Runway.dropCarriedBoba(victim, "manual"), "Legendary Boba returns to the runway")
+local replacementBeams: { [any]: any } = {}
+for _, candidate in activeBobas:GetChildren() do
+	if candidate:GetAttribute("BobaId") == "taro_pearl" or candidate:GetAttribute("BobaId") == "ube_cloud_boba" then
+		replacementBeams[candidate] = candidate:FindFirstChild("RarityBeam", true)
+	end
+end
+for _ = 1, 2 do
+	dropRarity("taro_pearl")
+end
+local recycled = 0
+for candidate, beam in replacementBeams do
+	if candidate.Parent == nil then
+		expect(beam.Parent == nil, "Recycling a runway pickup destroys its beam")
+		recycled += 1
+	end
+end
+expect(recycled > 0, "A full zone recycled a pickup with a beam")
+for _, instance in engine.Workspace:GetDescendants() do
+	if instance.Name == "RarityBeam" then
+		expect(instance:IsDescendantOf(activeBobas), "Every live rarity beam belongs to a runway pickup")
+	end
+end
+
+-- A bare emitter needs a host even when Runtime, Debris, and the pedestal anchor are missing.
+depositPrefab:Destroy()
+local bareDeposit = make("ParticleEmitter", "DepositBurst", vfx)
+bareDeposit.Enabled = false
+bareDeposit:SetAttribute("MissingEmit", true)
+local debris = engine.Debris
+engine.Debris = nil
+runtime.Parent = nil
+grabFromRunway(victim)
+movePlayer(victim, victimBase.CollectZone.Position + Vector3.new(0, 2, 0))
+Base.deposit(victim)
+local fallbackBurst = assert(engine.Workspace:FindFirstChild("DepositBurst", true))
+expect(
+	fallbackBurst.Parent.Parent == engine.Workspace
+		and fallbackBurst.Parent.CFrame == victimBase.CollectZone.CFrame
+		and fallbackBurst.Enabled,
+	"Deposit without Runtime or an anchor hosts the emitter at the Collect Zone and falls back to Enabled"
+)
+tick(0.1)
+reject(fallbackBurst.Enabled, "fallback emission is disabled after a brief pulse")
+tick(2)
+reject(engine.Workspace:FindFirstChild("DepositBurst", true), "delayed cleanup removes the burst without Debris")
+runtime.Parent = engine.Workspace
+engine.Debris = debris
+
+for _, reason in { "death", "leave" } do
+	grabFromRunway(victim)
+	expect(Runway.dropCarriedBoba(victim, reason), reason .. " drop succeeds with VFX present")
+	reject(runtime:FindFirstChild("BonkBurst", true), reason .. " drop does not play a bonk burst")
+end
+
+vfx.RarityBeam:Destroy()
+for _, class in { "Attachment", "ParticleEmitter" } do
+	local prefab = make(class, "RarityBeam", vfx)
+	local rarePickup = dropRarity("taro_pearl")
+	local effect = rarePickup.PrimaryPart:FindFirstChild("RarityBeam")
+	expect(effect and effect:IsA(class), class .. " rarity prefab mounts directly on the pickup part")
+	prefab:Destroy()
+end
+
+local classic = dropRarity("classic_milk_tea")
+local prompt = checkGrabPrompt(classic)
+local classicPosition = classic:GetPivot().Position
+movePlayer(victim, classicPosition + Vector3.new(13, 0, 0))
+prompt.Triggered:Fire(victim, 0)
+reject(victimState.carrying or classic.Parent ~= activeBobas, "distant prompt trigger leaves the pickup available")
+movePlayer(victim, classicPosition + Vector3.new(0, 2, 0))
+prompt.Triggered:Fire(victim, 0)
+expect(
+	victimState.carrying and victimState.carrying.bobaId == "classic_milk_tea",
+	"Nearby prompt grabs Classic Milk Tea"
+)
+expect(classic.Parent == nil and prompt.Parent == nil, "Grabbing destroys the pickup and its prompt")
+reject(carriedBobas:FindFirstChildWhichIsA("ProximityPrompt", true), "carried clone has no prompt")
+
+local otherPickup = pickupInZone()
+local otherPrompt = checkGrabPrompt(otherPickup)
+local originalCarry = victimState.carrying
+movePlayer(victim, otherPickup:GetPivot().Position + Vector3.new(0, 2, 0))
+otherPrompt.Triggered:Fire(victim, 0)
+reject(victimState.carrying ~= originalCarry or otherPickup.Parent ~= activeBobas, "already carrying blocks a prompt")
+
+local previousCharacter = attacker.Character
+Runway.onCharacterRemoving(attacker, previousCharacter)
+local newCharacter = previousCharacter:Clone()
+attacker.Character = newCharacter
+bat.Handle.Name = "Straw"
+bat.RequiresHandle = true
+Runway.onCharacterAdded(attacker, newCharacter)
+local respawnBat = attacker.Backpack.BobaStrawBat
+expect(respawnBat ~= equipped and respawnBat.Straw:IsA("BasePart"), "Respawn clones the handleless bat")
+reject(respawnBat.RequiresHandle, "a differently named bat part does not satisfy RequiresHandle")
+respawnBat.Parent = newCharacter
+Runway.onCharacterAdded(attacker, newCharacter)
+expect(
+	respawnBat.Parent == newCharacter and respawnBat.Activated:ListenerCount() == 1,
+	"Equipped respawn bat stays wired once"
+)
+movePlayer(attacker, victim.Character:GetPivot().Position + Vector3.new(3, 0, 0))
+local beforeDrop = activeBobas:GetChildren()
+attackerToasts = toastCounts[attacker]
+respawnBat.Activated:Fire()
+expect(not victimState.carrying and toastCounts[attacker] == attackerToasts + 1, "Respawned bat bonks once")
+
+local respawnedPickup
+for _, candidate in activeBobas:GetChildren() do
+	if not table.find(beforeDrop, candidate) then
+		respawnedPickup = candidate
+		break
+	end
+end
+expect(
+	respawnedPickup and respawnedPickup:GetAttribute("BobaId") == "classic_milk_tea",
+	"Bonk drops the Boba on the runway"
+)
+local freshPrompt = checkGrabPrompt(respawnedPickup)
+expect(freshPrompt ~= prompt, "Dropped Boba has a fresh enabled prompt")
+movePlayer(victim, respawnedPickup:GetPivot().Position + Vector3.new(0, 2, 0))
+freshPrompt.Triggered:Fire(victim, 0)
+reject(victimState.carrying or respawnedPickup.Parent ~= activeBobas, "bonk lockout blocks a nearby prompt trigger")
+tick(1.5)
+freshPrompt.Triggered:Fire(victim, 0)
+expect(victimState.carrying and freshPrompt.Parent == nil, "Dropped Boba can be grabbed by prompt after lockout")
 
 assert(rejected >= 10, "Expected at least ten negative cases")
 print(string.format("Verified %d Luau files, %d passing cases, and %d negative cases", compiled, passed, rejected))

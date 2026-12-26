@@ -122,6 +122,37 @@ function RunwayService.rushHourAt(elapsed: number): (number, boolean)
 	return math.ceil(NORMAL_SECONDS + RUSH_SECONDS - phase), true
 end
 
+function RunwayService.formatRushHourCountdown(remainingSeconds: number, isRushHour: boolean): string
+	local seconds = math.floor(math.max(remainingSeconds, 0))
+	return string.format(
+		"%s%02d:%02d",
+		if isRushHour then "RUSH HOUR! " else "",
+		math.floor(seconds / 60),
+		seconds % 60
+	)
+end
+
+local function updateRushHourSign(runway: Instance?, remaining: number, isRushHour: boolean)
+	local sign = runway and runway:FindFirstChild("RushHourSign")
+	local label = sign and sign:FindFirstChild("CountdownLabel", true)
+	if label and not (label:IsA("TextLabel") or label:IsA("TextButton")) then
+		label = label:FindFirstChildWhichIsA("TextLabel", true)
+	end
+	if not label then
+		return
+	end
+	local text = RunwayService.formatRushHourCountdown(remaining, isRushHour)
+	if label:IsA("TextLabel") then
+		if label.Text ~= text then
+			label.Text = text
+		end
+		return
+	end
+	if label:IsA("TextButton") and label.Text ~= text then
+		label.Text = text
+	end
+end
+
 function RunwayService.canGrab(check: GrabCheck): boolean
 	return not check.carrying
 		and check.pickupExists
@@ -167,6 +198,156 @@ function RunwayService.cloneBoba(bobaId: string, mutation: string): Model?
 	return clone
 end
 
+local function cloneEffect(assetRoot: Instance?, name: string): Instance?
+	local vfx = assetRoot and assetRoot:FindFirstChild("VFX")
+	local template = vfx and vfx:FindFirstChild(name)
+	return if template and template.Archivable then template:Clone() else nil
+end
+
+local function positionEffect(effect: Instance, frame: CFrame, instances: { Instance })
+	local offset: CFrame?
+	if effect:IsA("BasePart") then
+		offset = frame * effect.CFrame:Inverse()
+	elseif effect:IsA("Model") then
+		effect:PivotTo(frame)
+	elseif effect:IsA("Folder") then
+		local firstPart = effect:FindFirstChildWhichIsA("BasePart", true)
+		if firstPart then
+			offset = frame * firstPart.CFrame:Inverse()
+		end
+	end
+	for _, instance in instances do
+		if instance:IsA("BasePart") then
+			if offset then
+				instance.CFrame = offset * instance.CFrame
+			end
+			instance.Anchored = true
+			instance.CanCollide = false
+			instance.CanTouch = false
+			instance.CanQuery = false
+		end
+	end
+end
+
+local function needsEffectMount(instance: Instance): boolean
+	local parent = instance.Parent
+	return (instance:IsA("Attachment") or instance:IsA("ParticleEmitter"))
+		and not (parent and (parent:IsA("BasePart") or parent:IsA("Attachment")))
+end
+
+function RunwayService.playBurst(name: "DepositBurst" | "BonkBurst", frame: CFrame)
+	local assetRoot: Instance? = assets
+	if name == "DepositBurst" then
+		local storage = game:GetService("ReplicatedStorage")
+		assetRoot = storage and storage:FindFirstChild("Assets")
+	end
+	local effect = cloneEffect(assetRoot, name)
+	if not effect then
+		return
+	end
+	local world = game:GetService("Workspace")
+	local parent = world:FindFirstChild("Runtime") or world
+	local instances = effect:GetDescendants()
+	table.insert(instances, effect)
+	positionEffect(effect, frame, instances)
+
+	local cleanup = effect
+	local host: BasePart?
+	for _, instance in instances do
+		if needsEffectMount(instance) then
+			if not host then
+				local part = Instance.new("Part")
+				part.Name = "BurstOrigin"
+				part.CFrame = frame
+				part.Transparency = 1
+				part.Anchored = true
+				part.CanCollide = false
+				part.CanTouch = false
+				part.CanQuery = false
+				host = part
+				if effect:IsA("Attachment") or effect:IsA("ParticleEmitter") then
+					cleanup = part
+				else
+					part.Parent = effect
+				end
+			end
+			instance.Parent = host
+		end
+	end
+	cleanup.Parent = parent
+	for _, instance in instances do
+		if instance:IsA("ParticleEmitter") then
+			local count = instance:GetAttribute("EmitCount") or effect:GetAttribute("EmitCount")
+			local emitted = pcall(function()
+				instance:Emit(if typeof(count) == "number" then math.max(0, math.floor(count)) else 12)
+			end)
+			if not emitted then
+				instance.Enabled = true
+				task.delay(0.1, function()
+					if instance.Parent then
+						instance.Enabled = false
+					end
+				end)
+			end
+		end
+	end
+	local debris = game:GetService("Debris")
+	if debris then
+		debris:AddItem(cleanup, 2)
+	else
+		task.delay(2, function()
+			cleanup:Destroy()
+		end)
+	end
+end
+
+local function addRarityBeam(model: Model, bobaId: string)
+	local boba = catalog.getBoba(bobaId)
+	local primary = model.PrimaryPart
+	if not boba or (boba.rarity ~= "Legendary" and boba.rarity ~= "Secret") or not primary then
+		return
+	end
+	local effect = cloneEffect(assets, "RarityBeam")
+	if not effect then
+		return
+	end
+	local frame = model:GetPivot()
+	local instances = effect:GetDescendants()
+	table.insert(instances, effect)
+	positionEffect(effect, frame, instances)
+	local mount: Instance = if effect:IsA("Attachment")
+			or effect:IsA("ParticleEmitter")
+			or effect:IsA("Beam")
+		then primary
+		else model
+	effect.Parent = mount
+
+	local function endpoint(attachment: Attachment?, height: number): Attachment
+		if attachment and attachment:IsDescendantOf(model) then
+			return attachment
+		end
+		local point = Instance.new("Attachment")
+		point.CFrame = primary.CFrame:ToObjectSpace(frame * CFrame.new(0, height, 0))
+		point.Parent = primary
+		return point
+	end
+	for _, instance in instances do
+		if needsEffectMount(instance) then
+			instance.Parent = primary
+			if instance:IsA("Attachment") then
+				instance.CFrame = primary.CFrame:ToObjectSpace(frame) * instance.CFrame
+			end
+		end
+		if instance:IsA("Beam") then
+			instance.Attachment0 = endpoint(instance.Attachment0, 0)
+			instance.Attachment1 = endpoint(instance.Attachment1, 6)
+		end
+	end
+	if effect:IsA("Attachment") then
+		effect.CFrame = primary.CFrame:ToObjectSpace(frame)
+	end
+end
+
 local function removePickup(pickup: Pickup)
 	pickups[pickup.carrying.pickupId] = nil
 	pickup.model:Destroy()
@@ -192,6 +373,7 @@ local function spawnPickup(
 	model:SetAttribute("PickupId", id)
 	model:SetAttribute("ZoneId", zone.id)
 	model:PivotTo(frame)
+	addRarityBeam(model, bobaId)
 	pickups[id] = {
 		carrying = { bobaId = bobaId, mutation = mutation, pickupId = id },
 		model = model,
@@ -200,6 +382,25 @@ local function spawnPickup(
 		serial = serial,
 		pad = pad,
 	}
+	local host = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+	if host then
+		host.CanQuery = true
+		local boba = catalog.getBoba(bobaId)
+		local prompt = Instance.new("ProximityPrompt")
+		prompt.Name = "GrabPrompt"
+		prompt.ActionText = "Grab"
+		prompt.ObjectText = (boba and boba.name) or bobaId
+		prompt.Enabled = true
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = GRAB_DISTANCE
+		prompt.RequiresLineOfSight = false
+		prompt.GamepadKeyCode = Enum.KeyCode.ButtonX
+		prompt.KeyboardKeyCode = Enum.KeyCode.E
+		prompt.Triggered:Connect(function(player)
+			RunwayService.grab(player, model)
+		end)
+		prompt.Parent = host
+	end
 	model.Parent = activeBobas
 	return true
 end
@@ -412,6 +613,9 @@ function RunwayService.dropCarriedBoba(
 
 	RunwayService.clearCarriedVisual(player)
 	state.carrying = nil
+	if reason == "bonk" or reason == "barista" then
+		RunwayService.playBurst("BonkBurst", dropCFrame or CFrame.new(position))
+	end
 	if victimLockout then
 		lockedUntil[player] = os.clock() + victimLockout
 	end
@@ -487,23 +691,34 @@ local function clearBat(player: Player)
 end
 
 local function giveBat(player: Player, character: Model)
-	local tools = assets:FindFirstChild("Tools")
-	local template = tools and tools:FindFirstChild("BobaStrawBat")
 	local backpack = player:FindFirstChildOfClass("Backpack") or player:WaitForChild("Backpack", 5)
-	if
-		not template
-		or not template:IsA("Tool")
-		or not backpack
-		or player.Character ~= character
-		or not playerState.getState(player)
-	then
+	if not backpack or player.Character ~= character or not playerState.getState(player) then
+		return
+	end
+	local candidate = character:FindFirstChild("BobaStrawBat")
+	if not candidate or not candidate:IsA("Tool") then
+		candidate = backpack:FindFirstChild("BobaStrawBat")
+	end
+	local existing = if candidate and candidate:IsA("Tool") then candidate else nil
+	local tool: Tool
+	if existing then
+		tool = existing
+	else
+		local tools = assets:FindFirstChild("Tools")
+		local template = tools and tools:FindFirstChild("BobaStrawBat")
+		if not template or not template:IsA("Tool") then
+			return
+		end
+		tool = template:Clone()
+	end
+	if tool == bats[player] then
 		return
 	end
 	clearBat(player)
-	if backpack:FindFirstChild("BobaStrawBat") or character:FindFirstChild("BobaStrawBat") then
-		return
+	local handle = tool:FindFirstChild("Handle")
+	if not handle or not handle:IsA("BasePart") then
+		tool.RequiresHandle = false
 	end
-	local tool = template:Clone()
 	for _, instance in tool:GetDescendants() do
 		if instance:IsA("BasePart") then
 			instance.Anchored = false
@@ -516,7 +731,9 @@ local function giveBat(player: Player, character: Model)
 		swingBat(player, tool)
 	end)
 	bats[player] = tool
-	tool.Parent = backpack
+	if not existing then
+		tool.Parent = backpack
+	end
 end
 
 local function dropFromCharacter(player: Player, character: Model)
@@ -593,6 +810,7 @@ function RunwayService.init(
 	playerState.setRushHourProvider(function()
 		return RunwayService.rushHourAt(os.clock() - cycleStartedAt)
 	end)
+	updateRushHourSign(runway, NORMAL_SECONDS, false)
 	fillZones(false)
 	task.spawn(function()
 		local lastSpawn = cycleStartedAt
@@ -600,7 +818,8 @@ function RunwayService.init(
 		while true do
 			task.wait(1)
 			local now = os.clock()
-			local _, isRushHour = RunwayService.rushHourAt(now - cycleStartedAt)
+			local remaining, isRushHour = RunwayService.rushHourAt(now - cycleStartedAt)
+			updateRushHourSign(runway, remaining, isRushHour)
 			if isRushHour ~= wasRushHour then
 				wasRushHour = isRushHour
 				for _, player in players:GetPlayers() do
