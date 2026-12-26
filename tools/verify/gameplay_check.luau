@@ -1290,6 +1290,209 @@ tick(1.5)
 freshPrompt.Triggered:Fire(victim, 0)
 expect(victimState.carrying and freshPrompt.Parent == nil, "Dropped Boba can be grabbed by prompt after lockout")
 
+do
+	local carrier = players[4]
+	local carrierState = State.getState(carrier)
+	local originZone = runwayMap[catalog.Zones[5].id]
+	local padA, padB = originZone.SpawnPads.Pad_1, originZone.SpawnPads.Pad_2
+	padA.CFrame *= CFrame.Angles(0, math.rad(20), 0)
+	local function padTop(pad: BasePart): CFrame
+		return pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0)
+	end
+	local frameA, frameB = padTop(padA), padTop(padB)
+	local hit = CFrame.new(-8, 3, boundary + 2)
+	local floor = runwayMap[zoneId].Floor
+	local floorDrop = CFrame.new(hit.X, floor.Position.Y + floor.Size.Y / 2, hit.Z)
+	local function grabCup(who: any, cup: any)
+		local id = cup:GetAttribute("PickupId")
+		movePlayer(who, cup:GetPivot().Position + Vector3.new(0, 2, 0))
+		Runway.grab(who, cup)
+		assert(State.getState(who).carrying.pickupId == id)
+	end
+	local function pickupsAt(frame: CFrame): { any }
+		local matches = {}
+		for _, cup in activeBobas:GetChildren() do
+			if cframesMatch(cup:GetPivot(), frame) then
+				table.insert(matches, cup)
+			end
+		end
+		return matches
+	end
+	local function cupAt(frame: CFrame): any
+		local matches = pickupsAt(frame)
+		assert(#matches == 1, "Expected exactly one pickup at " .. tostring(frame.Position))
+		return matches[1]
+	end
+	local function originCount(): number
+		local count = 0
+		for _, cup in activeBobas:GetChildren() do
+			if cup:GetAttribute("ZoneId") == originZone.Name then
+				count += 1
+			end
+		end
+		return count
+	end
+	local function dropNew(who: any, reason: string, frame: CFrame, lockout: number?): any
+		local before = activeBobas:GetChildren()
+		expect(Runway.dropCarriedBoba(who, reason, frame, lockout), reason .. " spawns the carried Boba")
+		local spawned
+		for _, cup in activeBobas:GetChildren() do
+			if not table.find(before, cup) then
+				assert(not spawned, "Drop should spawn only one pickup")
+				spawned = cup
+			end
+		end
+		return assert(spawned)
+	end
+	local function checkReturn(returned: any, carrying: any, frame: CFrame): any
+		expect(
+			returned:GetAttribute("BobaId") == carrying.bobaId
+				and returned:GetAttribute("Mutation") == carrying.mutation,
+			"Barista return preserves BobaId and Mutation"
+		)
+		expect(cframesMatch(returned:GetPivot(), frame), "Barista return matches the target frame")
+		expect(
+			returned:GetAttribute("ZoneId") == originZone.Name
+				and returned:FindFirstChild("RarityBeam", true)
+				and originCount() <= 2,
+			"Secret return has a rarity beam and stays within the origin zone cap"
+		)
+		return checkGrabPrompt(returned)
+	end
+
+	-- Empty the deep zone so its next refill starts with two known pad pickups.
+	for _, cup in activeBobas:GetChildren() do
+		if cup.Parent == activeBobas and cup:GetAttribute("ZoneId") == originZone.Name then
+			grabCup(carrier, cup)
+			assert(Runway.dropCarriedBoba(carrier, "manual", hit))
+		end
+	end
+	make("Beam", "RarityBeam", vfx)
+	tick(6)
+	local original = cupAt(frameA)
+	local originalPrompt = original:FindFirstChild("GrabPrompt", true)
+	grabCup(carrier, cupAt(frameB))
+	assert(Runway.dropCarriedBoba(carrier, "manual", hit))
+	grabCup(carrier, original)
+	local carrying = carrierState.carrying
+	movePlayer(carrier, hit.Position)
+	local returned = dropNew(carrier, "barista", hit, 1.5)
+	local returnedPrompt = checkReturn(returned, carrying, frameA)
+	expect(
+		returnedPrompt ~= originalPrompt
+			and originalPrompt.Parent == nil
+			and (returned:GetPivot().Position - hit.Position).Magnitude > 12,
+		"Barista bonk creates a fresh prompt on the original pad far from the hit"
+	)
+	tick(6)
+	expect(cupAt(frameA) == returned and cupAt(frameB) and originCount() == 2, "Refill respects the returned cup's pad")
+
+	grabCup(carrier, returned)
+	carrying = carrierState.carrying
+	tick(6)
+	local occupant = cupAt(frameA)
+	local occupantBeam = assert(occupant:FindFirstChild("RarityBeam", true))
+	local occupantPrompt = assert(occupant:FindFirstChild("GrabPrompt", true))
+	local otherPadCup = cupAt(frameB)
+	returned = dropNew(carrier, "barista", hit)
+	checkReturn(returned, carrying, frameA)
+	expect(
+		occupant.Parent == nil
+			and occupantBeam.Parent == nil
+			and occupantPrompt.Parent == nil
+			and cupAt(frameB) == otherPadCup
+			and originCount() == 2,
+		"Returning to an occupied pad recycles its cup, prompt and beam"
+	)
+
+	grabCup(carrier, returned)
+	carrying = carrierState.carrying
+	local helper = players[5]
+	State.getState(helper).carrying = carrying
+	local padless = dropNew(helper, "manual", padA.CFrame)
+	returned = dropNew(carrier, "barista", hit)
+	checkReturn(returned, carrying, frameA)
+	expect(
+		padless.Parent == nil and cupAt(frameB) == otherPadCup,
+		"A full zone recycles a floor pickup before a pad pickup"
+	)
+
+	-- Exercise the equipped Straw Bat with the victim far from their origin.
+	grabCup(carrier, returned)
+	movePlayer(carrier, hit.Position)
+	movePlayer(attacker, hit.Position + Vector3.new(3, 0, 0))
+	local beforeBat = activeBobas:GetChildren()
+	respawnBat.Activated:Fire()
+	local pvpDrop
+	for _, cup in pickupsAt(floorDrop) do
+		if not table.find(beforeBat, cup) then
+			pvpDrop = cup
+		end
+	end
+	expect(
+		pvpDrop and not carrierState.carrying and pvpDrop:GetPivot().Position.Y >= floorDrop.Y,
+		"Straw Bat drops at the victim's floor surface"
+	)
+	reject(#pickupsAt(frameA) ~= 0, "Straw Bat does not return the cup to the origin pad")
+
+	tick(6)
+	grabCup(carrier, cupAt(frameB))
+	assert(Runway.dropCarriedBoba(carrier, "manual", hit))
+	grabCup(carrier, cupAt(frameA))
+	carrying = carrierState.carrying
+	padA:Destroy()
+	returned = dropNew(carrier, "barista", hit)
+	checkReturn(returned, carrying, frameB)
+	expect(cupAt(frameB) == returned, "A destroyed origin pad redirects the cup to the free pad in its zone")
+
+	for _, action in { "deposit", "manual", "removePlayer" } do
+		grabCup(carrier, returned)
+		carrying = carrierState.carrying
+		movePlayer(carrier, hit.Position)
+		if action == "deposit" then
+			movePlayer(carrier, bases[carrierState.baseId].CollectZone.Position)
+			Base.deposit(carrier)
+		elseif action == "removePlayer" then
+			Runway.removePlayer(carrier)
+		else
+			assert(Runway.dropCarriedBoba(carrier, "manual", hit))
+		end
+		expect(not carrierState.carrying, action .. " clears the carried state")
+
+		-- Seed state without grabbing to observe cleanup before another grab can overwrite the origin.
+		carrierState.carrying = { bobaId = carrying.bobaId, mutation = "Gold", pickupId = carrying.pickupId }
+		local groundCup = dropNew(carrier, "barista", hit)
+		reject(
+			not cframesMatch(groundCup:GetPivot(), floorDrop) or #pickupsAt(frameB) ~= 0,
+			action .. " leaves no stale origin for a carry without a grab"
+		)
+		grabCup(carrier, groundCup)
+		local newReturn = dropNew(carrier, "barista", hit)
+		local firstZonePads = runwayMap[zoneId].SpawnPads
+		expect(
+			newReturn:GetAttribute("ZoneId") == zoneId
+				and newReturn:GetAttribute("Mutation") == "Gold"
+				and (
+					cframesMatch(newReturn:GetPivot(), padTop(firstZonePads.Pad_1))
+					or cframesMatch(newReturn:GetPivot(), padTop(firstZonePads.Pad_2))
+				),
+			"Grabbing a floor pickup after " .. action .. " returns it to a pad in its own zone"
+		)
+		tick(6)
+		returned = cupAt(frameB)
+	end
+
+	grabCup(carrier, returned)
+	carrying = carrierState.carrying
+	padB:Destroy()
+	returned = dropNew(carrier, "barista", hit)
+	checkReturn(returned, carrying, frameB)
+	expect(originCount() == 1, "With no usable pads, the saved pickup pivot is used")
+	local beforeEmptyBonk = #activeBobas:GetChildren()
+	reject(Runway.dropCarriedBoba(carrier, "barista", hit, 1.5), "Barista bonk without a carried Boba")
+	expect(#activeBobas:GetChildren() == beforeEmptyBonk, "Empty Barista bonk spawns nothing")
+end
+
 assert(rejected >= 10, "Expected at least ten negative cases")
 print(string.format("Verified %d Luau files, %d passing cases, and %d negative cases", compiled, passed, rejected))
 print("gameplay_check: OK")
