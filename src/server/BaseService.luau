@@ -267,7 +267,7 @@ function BaseService.spawnCharacter(player: Player, character: Model)
 	end
 end
 
-local function cloneCustomer(slot: number, anchor: BasePart, collectZone: BasePart?): Model?
+local function cloneCustomer(slot: number, anchor: BasePart): Model?
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local folder = assets and assets:FindFirstChild("Customers")
 	if not folder then
@@ -297,24 +297,7 @@ local function cloneCustomer(slot: number, anchor: BasePart, collectZone: BasePa
 		end
 	end
 
-	local position = anchor.Position
-	local direction = if collectZone then collectZone.Position - position else Vector3.zero
-	direction = Vector3.new(direction.X, 0, direction.Z)
-	if direction.Magnitude < 0.001 then
-		local look = anchor.CFrame.LookVector
-		direction = Vector3.new(look.X, 0, look.Z)
-	end
-	local facing = if direction.Magnitude >= 0.001
-		then CFrame.lookAt(position, position + direction)
-		else CFrame.new(position)
-	customer:PivotTo(facing)
-	local bounds, size = customer:GetBoundingBox()
-	local halfHeight = (
-		math.abs(bounds.RightVector.Y) * size.X
-		+ math.abs(bounds.UpVector.Y) * size.Y
-		+ math.abs(bounds.LookVector.Y) * size.Z
-	) / 2
-	customer:PivotTo(facing + Vector3.new(0, position.Y - bounds.Position.Y + halfHeight, 0))
+	customer:PivotTo(anchor.CFrame * CFrame.new(0, anchor.Size.Y / 2, 0))
 	return customer
 end
 
@@ -341,13 +324,17 @@ function BaseService.deposit(player: Player, quiet: boolean?)
 	if model and anchor then
 		local visuals = placed[player] or {}
 		placed[player] = visuals
-		local customer = cloneCustomer(slot, anchor, collectZone)
+		local customer = cloneCustomer(slot, anchor)
 		local cupAnchor = customer and customer:FindFirstChild("CupAnchor", true)
 		if customer then
 			customer.Parent = placedBobas
 			table.insert(visuals, customer)
 		end
-		model:PivotTo(if cupAnchor and cupAnchor:IsA("BasePart") then cupAnchor.CFrame else anchor.CFrame)
+		if cupAnchor and cupAnchor:IsA("BasePart") then
+			model:PivotTo(cupAnchor.CFrame)
+		else
+			model:PivotTo(anchor.CFrame)
+		end
 		model.Parent = placedBobas
 		table.insert(visuals, model)
 	end

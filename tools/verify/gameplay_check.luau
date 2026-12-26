@@ -224,6 +224,17 @@ end
 
 local Vector3 = roblox.Vector3
 local CFrame = roblox.CFrame
+local function cframesMatch(actual: CFrame, expected: CFrame): boolean
+	local actualComponents = { actual:GetComponents() }
+	local expectedComponents = { expected:GetComponents() }
+	for index, component in actualComponents do
+		if math.abs(component - expectedComponents[index]) > 0.0001 then
+			return false
+		end
+	end
+	return true
+end
+
 local function part(name: string, parent: any, x: number, y: number, z: number): any
 	local instance = make("Part", name, parent)
 	instance.CFrame = CFrame.new(x, y, z)
@@ -257,7 +268,9 @@ for index = 1, 8 do
 	local pedestals = make("Folder", "Pedestals", base)
 	for slot = 1, 10 do
 		local pedestal = make("Folder", "Pedestal_" .. slot, pedestals)
-		part("SlotAnchor", pedestal, index * 26 + slot, 1, -42)
+		local anchor = part("SlotAnchor", pedestal, index * 26 + slot, 1, -42)
+		anchor.Size = Vector3.new(2, 3, 2)
+		anchor.CFrame *= CFrame.Angles(math.rad(15), math.rad(30), 0)
 	end
 end
 
@@ -753,16 +766,13 @@ do
 	local firstCustomer = assert(placedBobas:FindFirstChild("Customer_1"))
 	checkCustomerParts(firstCustomer)
 	local handFrame = firstCustomer:FindFirstChild("CupAnchor", true).CFrame
-	expect(firstCup:GetPivot() == handFrame, "Slot 1 selects Customer_1 and mounts the cup at its nested CupAnchor")
-	local facing = collect.Position - firstSlot.Position
-	facing = Vector3.new(facing.X, 0, facing.Z).Unit
-	local customerFrame = firstCustomer:GetPivot()
-	local bounds, size = firstCustomer:GetBoundingBox()
 	expect(
-		customerFrame.LookVector:Dot(facing) > 0.999
-			and customerFrame.UpVector.Y > 0.999
-			and math.abs(bounds.Position.Y - size.Y / 2 - firstSlot.Position.Y) < 0.001,
-		"Customer stands upright on the pedestal facing the Collect Zone"
+		cframesMatch(firstCustomer:GetPivot(), firstSlot.CFrame * CFrame.new(0, firstSlot.Size.Y / 2, 0)),
+		"Customer pivot matches the SlotAnchor frame offset by half its height along local Y"
+	)
+	expect(
+		cframesMatch(firstCup:GetPivot(), handFrame),
+		"Slot 1 selects Customer_1 and mounts the cup at its nested CupAnchor"
 	)
 	checkSnapshotIncome(updates[player], 1, "Deposit after rebirth with a Gold cup")
 
