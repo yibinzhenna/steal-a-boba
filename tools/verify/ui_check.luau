@@ -15,6 +15,7 @@ local files = {
 	"RebirthModal.luau",
 	"IndexModal.luau",
 	"ShopModal.luau",
+	"GearModal.luau",
 	"TutorialArrows.luau",
 	"HeistUrgency.luau",
 }
@@ -180,7 +181,7 @@ local function validate(sources: Sources)
 	do
 		expect(theme, fragment, "Theme")
 	end
-	for _, modal in { "RebirthModal.luau", "IndexModal.luau", "ShopModal.luau" } do
+	for _, modal in { "RebirthModal.luau", "IndexModal.luau", "ShopModal.luau", "GearModal.luau" } do
 		expect(sources[modal], "Theme.modal(", modal)
 	end
 
@@ -243,7 +244,7 @@ local function validate(sources: Sources)
 		expect(rebirth, fragment, "Rebirth")
 	end
 	local shop = sources["ShopModal.luau"]
-	for _, fragment in { "Catalog.SpeedLevels", "Theme.Gear", '"Owned"', '"MAX"' } do
+	for _, fragment in { "Catalog.SpeedLevels", '"MAX"' } do
 		expect(shop, fragment, "Shop")
 	end
 
@@ -718,6 +719,7 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 				IndexModal = "IndexModal",
 				RebirthModal = "RebirthModal",
 				ShopModal = "ShopModal",
+				GearModal = "GearModal",
 			},
 		},
 		task = { delay = function() end },
@@ -726,7 +728,7 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 	for key, value in overrides do
 		environment[key] = value
 	end
-	for _, name in { "UITheme", "IndexModal", "RebirthModal", "ShopModal", "HUDController" } do
+	for _, name in { "UITheme", "IndexModal", "RebirthModal", "ShopModal", "GearModal", "HUDController" } do
 		modules[name] = luau.load(clientSources[name .. ".luau"], { environment = environment })()
 	end
 	local playerGui = newInstance("PlayerGui")
@@ -873,6 +875,10 @@ local function checkArrowTrail(clientSources: Sources)
 	)
 end
 
+local function checkDisplayText(text: string)
+	assert(not string.find(string.lower(text), "%f[%a]barista"), "displayed text must use Bobarista")
+end
+
 local function checkHUD(clientSources: Sources, width: number, height: number, minVerticalButtonHeight: number?)
 	local hud, gui, services, _, _, shakeChanges, requests = startHUD(clientSources, width, height)
 	local area = { x = 0, y = 0, width = width, height = height }
@@ -881,13 +887,13 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	local messages = query(gui, "Name", "Messages")
 	local toast = query(messages, "Name", "Toast")
 	local modalBodies: { [any]: boolean } = {}
-	for _, title in { shopTitle, speedShopTitle, "Index", "REBIRTH", "Codes", "Settings" } do
+	for _, title in { shopTitle, speedShopTitle, "GEAR SHOP", "Index", "REBIRTH", "Codes", "Settings" } do
 		local root = query(modals, "Name", title .. "Modal")
 		assert(root.BackgroundTransparency == 1, root.Name .. " must be fully transparent")
 		assert(root.Active ~= true, root.Name .. " must let clicks pass through")
 		local body = query(root, "Name", "Body")
 		modalBodies[body] = true
-		if title == shopTitle or title == speedShopTitle then
+		if title == shopTitle or title == speedShopTitle or title == "GEAR SHOP" then
 			local bounds = rect(body, rect(root, area))
 			local scale = query(body, "ClassName", "UIScale").Scale
 			local scaledWidth, scaledHeight = bounds.width * scale, bounds.height * scale
@@ -902,6 +908,9 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	local function checkLayers(parent: any, parentRect: any)
 		for _, child in parent:GetChildren() do
 			local name = child.Name
+			if type(child.Text) == "string" then
+				checkDisplayText(child.Text)
+			end
 			assert(name ~= "Hotbar" and name ~= "Slot1" and name ~= "Slot2", "custom hotbar instance " .. name)
 			local childRect = nil
 			if parentRect and not modalBodies[child] then
@@ -1135,15 +1144,60 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	local upgrade = query(speedUpgrade, "Text", "Upgrade $100")
 	upgrade.Activated:Fire()
 	assert(requests.upgrades == 1, "Upgrade must call requestUpgrade once")
-	local gearStatuses = { ["Boba Straw Bat"] = "Owned", ["Tapioca Trap"] = "Unavailable" }
-	for _, child in speedContent:GetDescendants() do
+	local gearTexts = { ["Gear"] = true, ["Boba Straw Bat"] = true, ["Tapioca Trap"] = true, ["Speed Gears"] = true }
+	for _, child in speedRoot:GetDescendants() do
+		assert(
+			not gearTexts[child.Text] and child.Name ~= "GearItem" and child.Name ~= "SpeedGearNote",
+			"SpeedShop must contain no gear content"
+		)
+	end
+
+	local gearRoot = query(modals, "Name", "GEAR SHOPModal")
+	assert(gearRoot.Active == false, "GearShop must let clicks pass through")
+	local gearBody = query(gearRoot, "Name", "Body")
+	local gearHeader = query(gearBody, "Name", "Header")
+	local gearContent = query(gearBody, "Name", "Content")
+	query(gearHeader, "Text", "GEAR SHOP")
+	assert(hud.openModal("GearShop") and gearRoot.Visible and not speedRoot.Visible, "GearShop must replace SpeedShop")
+	query(gearContent, "Text", "Hit Gears")
+	query(gearContent, "Text", "Speed Gears")
+	query(query(gearContent, "Name", "SpeedGearNote"), "Text", "Speed Gears — Coming Soon!")
+	local gearStatuses = { ["Boba Straw Bat"] = "Owned", ["Tapioca Trap"] = "Coming Soon" }
+	local batCard
+	for _, child in gearRoot:GetDescendants() do
 		local status = gearStatuses[child.Text]
 		if status then
 			query(child.Parent, "Text", status)
 			gearStatuses[child.Text] = nil
+			if child.Text == "Boba Straw Bat" then
+				batCard = child.Parent
+			end
 		end
+		local caption = tostring(child.Text or "")
+		assert(
+			child.Name ~= "SpeedUpgrade"
+				and not string.find(caption, "Upgrade", 1, true)
+				and not string.find(caption, "Speed Level", 1, true),
+			"GearShop must contain no Speed Upgrade content"
+		)
+		assert(
+			not string.find(caption, "$", 1, true) and (child.ClassName ~= "TextButton" or caption == "X"),
+			"GearShop must contain no prices or purchase buttons"
+		)
+		assert(child.ClassName ~= "ViewportFrame", "GearShop must use only themed panels and labels")
 	end
-	assert(next(gearStatuses) == nil, "SpeedShop must show both gear items")
+	assert(next(gearStatuses) == nil and batCard, "GearShop must show both gear items")
+	hud.update(normalize({ ownedGear = { BobaStrawBat = false } }))
+	query(batCard, "Text", "Locked")
+	query(gearHeader, "Text", "X").Activated:Fire()
+	assert(not gearRoot.Visible, "X must close GearShop")
+	hud.openModal("GearShop")
+	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	assert(not gearRoot.Visible, "Escape must close GearShop")
+	hud.openModal("GearShop")
+	plus.Activated:Fire()
+	assert(speedRoot.Visible and not gearRoot.Visible, "SpeedShop must replace GearShop")
+
 	hud.update(normalize({ speedLevel = 2 }))
 	query(speedUpgrade, "Text", "Speed Level 2")
 	query(speedUpgrade, "Text", "Speed 18 → 20")
@@ -1288,14 +1342,14 @@ local function checkBooths(clientSources: Sources)
 	added:Fire(gear)
 	local before = opened
 	gear.Triggered:Fire(player)
-	expectModal(speedShopTitle .. "Modal", "GearBooth without BoothId must open SpeedShop")
+	expectModal("GEAR SHOPModal", "GearBooth without BoothId must open GearShop")
 	assert(opened == before + 1, "tag and fallback must bind the prompt only once")
 	tags[gear] = nil
 	removed:Fire(gear)
 	assert(gear.Triggered:count() == 1, "tag removal must keep one valid fallback binding")
 	closeModal()
 	gear.Triggered:Fire(player)
-	expectModal(speedShopTitle .. "Modal", "prompt must still open through fallback after tag removal")
+	expectModal("GEAR SHOPModal", "prompt must still open through fallback after tag removal")
 
 	local decoy = named("Part", "BoothPrompt", nil)
 	stream(decoy, gearAnchor)
@@ -1325,9 +1379,9 @@ local function checkBooths(clientSources: Sources)
 	listener.destroy()
 end
 
-local function checkUrgency(clientSources: Sources, viewportWidth: number?, viewportHeight: number?)
+local function checkUrgency(clientSources: Sources, viewportWidth: number?, viewportHeight: number?, topInset: number?)
 	local width, height = viewportWidth or 375, viewportHeight or 667
-	local insetY = 36
+	local insetY = topInset or 36
 	local hud, hudGui, services, newInstance, environment = startHUD(clientSources, width, height)
 	local hudLayer = query(hudGui, "Name", "HUD")
 	hudLayer.AbsoluteSize = roblox.Vector2.new(width, height - insetY)
@@ -1404,7 +1458,7 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 		end,
 	}
 	local urgencyModule = luau.load(clientSources["HeistUrgency.luau"], { environment = environment })()
-	local urgency = urgencyModule.start()
+	local urgency = urgencyModule.start(hud.setChaseClearance)
 	local gui = query(playerGui, "Name", "HeistUrgency")
 	local banner = query(gui, "Name", "RunBanner")
 	local badge = query(banner, "Name", "BaristaWarning")
@@ -1521,8 +1575,9 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 	)
 	part.Position = root.Position + vector(44.6, 0, 0)
 	step(1)
+	checkDisplayText(badge.Text)
 	assert(
-		badge.Visible and tostring(badge.Text) == "BARISTA CHASING! 45m",
+		badge.Visible and tostring(badge.Text) == "BOBARISTA CHASING! 45m",
 		"chase badge must round the distance inside 45 studs"
 	)
 	part.Position = root.Position + vector(39, 0, 0)
@@ -1536,17 +1591,53 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 	local messages = query(hudGui, "Name", "Messages")
 	local toast = query(messages, "Name", "Toast")
 	hud.showToast("Welcome")
-	local toastBounds = rect(toast, hudArea)
 	assert(
-		bannerBounds.y > toastBounds.y + toastBounds.height and badgeBounds.y > bannerBounds.y + bannerBounds.height,
-		"RUN!! and its badge must clear the inset, tutorial and toast"
+		banner.AnchorPoint.X == 0.5
+			and banner.AnchorPoint.Y == 0
+			and banner.Position.X.Scale == 0.5
+			and banner.Position.X.Offset == 0
+			and banner.TextXAlignment == roblox.Enum.TextXAlignment.Center,
+		"RUN!! must be centered"
 	)
-	if width >= 550 then
+	local topGap = banner.Position.Y.Offset - insetY
+	assert(banner.Position.Y.Scale == 0 and topGap >= 10 and topGap <= 14, "RUN!! must sit just below the topbar")
+	assert(
+		badge.AnchorPoint.X == 0.5
+			and badge.AnchorPoint.Y == 0
+			and badge.Position.X.Scale == 0.5
+			and badge.Position.X.Offset == 0
+			and badge.TextXAlignment == roblox.Enum.TextXAlignment.Center
+			and badgeBounds.y > bannerBounds.y + bannerBounds.height,
+		"chase badge must be centered below RUN!!"
+	)
+	local function checkMessages(parent: any)
+		local tutorial = rect(query(parent, "Name", "TutorialBanner"), hudArea)
+		local toastBounds = rect(toast, hudArea)
 		assert(
-			bannerBounds.x + bannerBounds.width / 2 == width / 2
-				and bannerBounds.y == toastBounds.y + toastBounds.height + theme.MessageGap,
-			"RUN!! must use the centered placement without the compact offset at widths of 550 and above"
+			badgeBounds.y + badgeBounds.height < tutorial.y
+				and tutorial.y + tutorial.height < toastBounds.y
+				and toastBounds.y + toastBounds.height <= height,
+			"tutorial and toast must clear the chase stack and fit on screen"
 		)
+		return tutorial
+	end
+	checkMessages(hudLayer)
+	hud.update(normalize({ tutorialDone = true }))
+	local toastOnly = rect(toast, hudArea)
+	assert(
+		badgeBounds.y + badgeBounds.height < toastOnly.y and toastOnly.y + toastOnly.height <= height,
+		"toast alone must clear the chase stack and fit on screen"
+	)
+	hud.update(empty)
+	if width < theme.CompactWidth then
+		hud.openModal("GearShop")
+		local strip = rect(menu, hudArea)
+		local tutorial = checkMessages(messages)
+		assert(
+			badgeBounds.y + badgeBounds.height < strip.y and strip.y + strip.height < tutorial.y,
+			"compact menu strip must clear the chase stack and tutorial"
+		)
+		services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
 	end
 	local footer = query(hudLayer, "Name", "Footer")
 	local footerBounds = rect(footer, hudArea)
@@ -1554,7 +1645,10 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 		assert(layer.BackgroundTransparency == 1 and layer.Active == false, "HUD layers must let Drop receive taps")
 	end
 	for _, bounds in { bannerBounds, badgeBounds, dropBounds } do
-		assert(bounds.x >= 0 and bounds.x + bounds.width <= width, "urgency controls must fit on screen")
+		assert(
+			bounds.x >= 0 and bounds.x + bounds.width <= width and bounds.y >= 0 and bounds.y + bounds.height <= height,
+			"urgency controls must fit on screen"
+		)
 		for _, hudBounds in
 			{
 				rect(menu, hudArea),
@@ -1580,7 +1674,7 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 	step(2)
 	assert(near(camera.FieldOfView, 86), "nearest barista must drive the FOV up to +16")
 	assert(
-		near(edge.BackgroundTransparency, 0.18) and badge.Text == "BARISTA CHASING! 1m",
+		near(edge.BackgroundTransparency, 0.18) and badge.Text == "BOBARISTA CHASING! 1m",
 		"close barista must intensify the vignette and clamp badge distance"
 	)
 	assert(near((camera.CFrame.Position - pose.Position).Magnitude, 0.18), "close barista micro-shake must reach 0.18")
@@ -1713,7 +1807,7 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 
 	environment.Instance.new = new
 	player:SetAttribute("CameraShakeEnabled", false)
-	local restarted = urgencyModule.start()
+	local restarted = urgencyModule.start(hud.setChaseClearance)
 	restarted.update(normalize({ carrying = true }))
 	step(1)
 	assert(replacement.CFrame == replacementPose, "initial OFF attribute must prevent shake before it changes")
@@ -1732,6 +1826,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local boothStarts, boothStops = 0, 0
 	local urgencyUpdates, urgencyStops = 0, 0
 	local lastUrgencyToast, lastUrgencyKind = "", nil
+	local displayedToast = ""
 	local function expectUrgencyToast(message: string, kind: string?)
 		assert(
 			lastUrgencyToast == message and lastUrgencyKind == kind,
@@ -1773,7 +1868,8 @@ local function checkRemoteBinding(clientSources: Sources)
 							stateUpdates += 1
 							lastCash = snapshot.cash
 						end,
-						showToast = function()
+						showToast = function(message)
+							displayedToast = message
 							toasts += 1
 						end,
 					}
@@ -1885,6 +1981,11 @@ local function checkRemoteBinding(clientSources: Sources)
 	toast.OnClientEvent:Fire("Bonk", "warning")
 	expectUrgencyToast("Bonk", "warning")
 	assert(stateUpdates == 2 and toasts == 2, "replacement folder must remove old listeners and receive events")
+	local bonk = "An Angry Barista knocked your Boba loose!"
+	toast.OnClientEvent:Fire(bonk, "warning")
+	expectUrgencyToast(bonk, "warning")
+	assert(displayedToast == "An Angry Bobarista knocked your Boba loose!", "bonk toast must display Bobarista")
+	checkDisplayText(displayedToast)
 	clientScript.Destroying:Fire()
 	assert(boothStops == 1 and urgencyStops == 1, "script teardown must destroy booths and urgency")
 	assert(
@@ -1892,13 +1993,14 @@ local function checkRemoteBinding(clientSources: Sources)
 		"script teardown must disconnect Settings"
 	)
 	toast.OnClientEvent:Fire("Welcome")
-	assert(toasts == 2, "script teardown must disconnect remote listeners")
+	assert(toasts == 3, "script teardown must disconnect remote listeners")
 end
 
 checkArrows(sources)
 checkArrowTrail(sources)
 checkUrgency(sources)
 checkUrgency(sources, 667, 375)
+checkUrgency(sources, 667, 375, 58)
 checkUrgency(sources, 1280, 720)
 checkHUD(sources, 1280, 720)
 checkHUD(sources, 667, 375)
@@ -1973,9 +2075,9 @@ reject(
 )
 reject(
 	"BoothPrompts.luau",
+	'GearBooth = "GearShop"',
 	'GearBooth = "SpeedShop"',
-	'GearBooth = "Shop"',
-	"GearBooth without BoothId must open SpeedShop",
+	"GearBooth without BoothId must open GearShop",
 	checkBooths
 )
 reject(
@@ -2182,9 +2284,9 @@ end
 reject("HeistUrgency.luau", "dropRemote:FireServer()", "dropRemote:FireServer(1)", "DropBoba request with no arguments")
 reject(
 	"HeistUrgency.luau",
-	"UDim2.new(0.5, math.round(bannerX - width / 2), 0, inset.Y + compactOffset + messageHeight)",
-	"UDim2.new(0.5, 0, 0, inset.Y + compactOffset + messageHeight)",
-	"gameplay menu and stats must clear the urgency controls",
+	"UDim2.new(0.5, 0, 0, inset.Y + top)",
+	"UDim2.new(0.5, 20, 0, inset.Y + top)",
+	"RUN!! must be centered",
 	checkUrgency
 )
 reject(
@@ -2279,6 +2381,54 @@ for _, coreGui in { "Backpack", "All" } do
 		"disables CoreGui " .. coreGui
 	)
 end
+
+reject(
+	"ShopModal.luau",
+	'local speed = Theme.panel(content, "SpeedUpgrade", palette.tile, 12, 3)',
+	'Theme.label(content, "Gear", 24)\n\tlocal speed = Theme.panel(content, "SpeedUpgrade", palette.tile, 12, 3)',
+	"SpeedShop must contain no gear content"
+)
+reject(
+	"GearModal.luau",
+	'local note = Theme.panel(content, "SpeedGearNote", palette.tile, 10, 3)',
+	'Theme.panel(content, "SpeedUpgrade", palette.tile, 12, 3)\n\tlocal note = Theme.panel(content, "SpeedGearNote", palette.tile, 10, 3)',
+	"GearShop must contain no Speed Upgrade content"
+)
+reject(
+	"GearModal.luau",
+	"local statuses: { [string]: TextLabel } = {}",
+	'Theme.button(content, "Buy $500", palette.shop, 22)\n\tlocal statuses: { [string]: TextLabel } = {}',
+	"GearShop must contain no prices or purchase buttons"
+)
+reject(
+	"HeistUrgency.luau",
+	"BOBARISTA CHASING! %dm",
+	"BARISTA CHASING! %dm",
+	"displayed text must use Bobarista",
+	checkUrgency
+)
+reject("HeistUrgency.luau", "local top = 12", "local top = 56", "RUN!! must sit just below the topbar", checkUrgency)
+reject(
+	"HUDController.luau",
+	"local messageTop = chaseClearance +",
+	"local messageTop =",
+	"tutorial and toast must clear the chase stack",
+	checkUrgency
+)
+reject(
+	"HUDController.luau",
+	"UDim2.fromOffset(10, 7 + menuOffset)",
+	"UDim2.fromOffset(10, 7)",
+	"compact menu strip must clear the chase stack",
+	checkUrgency
+)
+reject(
+	"init.client.luau",
+	"hud.showToast(displayMessage)",
+	"hud.showToast(message)",
+	"bonk toast must display Bobarista",
+	checkRemoteBinding
+)
 
 print(
 	string.format(

@@ -74,7 +74,7 @@ local function makeEdge(gui: ScreenGui, side: string, x: number, y: number, size
 	return edge
 end
 
-function HeistUrgency.start()
+function HeistUrgency.start(setChaseClearance: (number) -> ())
 	local player = Players.LocalPlayer
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "HeistUrgency"
@@ -93,6 +93,7 @@ function HeistUrgency.start()
 	local banner = Theme.label(gui, "RUN!!", 30)
 	banner.Name = "RunBanner"
 	banner.AnchorPoint = Vector2.new(0.5, 0)
+	banner.TextXAlignment = Enum.TextXAlignment.Center
 	banner.Size = UDim2.fromOffset(144, 42)
 	banner.BackgroundColor3 = DARK_RED
 	banner.BackgroundTransparency = 0
@@ -104,6 +105,7 @@ function HeistUrgency.start()
 	local badge = Theme.label(banner, "", 14)
 	badge.Name = "BaristaWarning"
 	badge.AnchorPoint = Vector2.new(0.5, 0)
+	badge.TextXAlignment = Enum.TextXAlignment.Center
 	badge.Position = UDim2.new(0.5, 0, 1, 6)
 	badge.Size = UDim2.fromOffset(204, 24)
 	badge.BackgroundColor3 = DARK_RED
@@ -122,6 +124,7 @@ function HeistUrgency.start()
 	drop.Active = true
 	drop.Visible = false
 
+	local clearance = 0
 	local carrying = false
 	local lastDropAt = -math.huge
 	local carryClearedAt = -math.huge
@@ -200,20 +203,22 @@ function HeistUrgency.start()
 		end
 		banner.Visible = active
 		badge.Visible = active and distance <= WARNING_RANGE
+		local nextClearance = 0
 		if active then
 			local inset = GuiService:GetGuiInset()
-			local width = gui.AbsoluteSize.X
-			local compactOffset = if width < Theme.CompactWidth then Theme.CompactMenuHeight else 0
-			local messageHeight = 3 + Theme.BannerHeight + Theme.ToastHeight + 2 * Theme.MessageGap
-			-- Keep the pill and the wider chase badge clear of the left menu on portrait screens.
-			local badgeHalfWidth = badge.Size.X.Offset / 2 + 2
-			local bannerX = math.min(math.max(width / 2, Theme.MenuGutter + badgeHalfWidth), width - badgeHalfWidth)
-			banner.Position =
-				UDim2.new(0.5, math.round(bannerX - width / 2), 0, inset.Y + compactOffset + messageHeight)
+			local top = 12
+			banner.Position = UDim2.new(0.5, 0, 0, inset.Y + top)
 			banner.BackgroundColor3 = DARK_RED:Lerp(CRIMSON, 0.1 + 0.2 * proximity * pulse)
+			nextClearance = top + banner.Size.Y.Offset
 			if badge.Visible then
-				badge.Text = string.format("BARISTA CHASING! %dm", math.max(1, math.floor(distance + 0.5)))
+				badge.Text = string.format("BOBARISTA CHASING! %dm", math.max(1, math.floor(distance + 0.5)))
+				nextClearance += badge.Position.Y.Offset + badge.Size.Y.Offset
 			end
+			nextClearance += 4
+		end
+		if clearance ~= nextClearance then
+			clearance = nextClearance
+			setChaseClearance(clearance)
 		end
 
 		if not current then
@@ -293,6 +298,7 @@ function HeistUrgency.start()
 			RunService:UnbindFromRenderStep(RENDER_STEP)
 			clearShake(camera)
 			restoreFov(camera)
+			setChaseClearance(0)
 			gui:Destroy()
 		end,
 	}

@@ -14,7 +14,7 @@ local modalKeys: { [string]: string } = {
 	TreadmillZone = "SpeedShop",
 	SellBooth = "Rebirth",
 	BobaShakerBooth = "Index",
-	GearBooth = "SpeedShop",
+	GearBooth = "GearShop",
 }
 
 local function findBooths(): Instance?

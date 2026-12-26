@@ -151,7 +151,12 @@ local function isShakeEnabled(): boolean
 	return player:GetAttribute("CameraShakeEnabled") ~= false
 end
 
-local urgency = HeistUrgency.start()
+local setChaseClearance: ((number) -> ())? = nil
+local urgency = HeistUrgency.start(function(pixels)
+	if setChaseClearance then
+		setChaseClearance(pixels)
+	end
+end)
 local hud = HUDController.start({
 	playerGui = player:WaitForChild("PlayerGui") :: PlayerGui,
 	initial = normalize(nil),
@@ -171,6 +176,7 @@ local hud = HUDController.start({
 		end
 	end,
 })
+setChaseClearance = hud.setChaseClearance
 local shakeChanged = player:GetAttributeChangedSignal("CameraShakeEnabled"):Connect(function()
 	hud.setShakeEnabled(isShakeEnabled())
 end)
@@ -218,7 +224,9 @@ local function bindRemote(remote: Instance)
 				kind = kind or rawget(details, "kind")
 			end
 			if type(message) == "string" and message ~= "" then
-				hud.showToast(message)
+				local displayMessage = string.gsub(message, "%f[%a]Barista%f[%A]", "Bobarista")
+				displayMessage = string.gsub(displayMessage, "%f[%a]BARISTA%f[%A]", "BOBARISTA")
+				hud.showToast(displayMessage)
 				urgency.onToast(message, if type(kind) == "string" then kind else nil)
 			end
 		end)
