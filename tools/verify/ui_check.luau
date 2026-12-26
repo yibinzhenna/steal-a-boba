@@ -16,6 +16,7 @@ local files = {
 	"IndexModal.luau",
 	"ShopModal.luau",
 	"TutorialArrows.luau",
+	"HeistUrgency.luau",
 }
 local definitions = luau.load(fs.readFile("src/shared/Remotes.luau"))().Definitions
 local banned = {
@@ -253,18 +254,23 @@ local function validate(sources: Sources)
 			"CanCollide = false",
 			"CanQuery = false",
 			"CanTouch = false",
-			"position.Z > boundary",
-			"nearestDistance = BASE_CAPTURE_RADIUS",
-			"remembered = nearest or remembered",
+			"baseId ~= snapshot.baseId",
 			"WorldToViewportPoint",
 			"glyph.Rotation = heading",
-			"target = if base then base.Position else nil",
+			"targetInstance, target = findBase(map, player, baseId)",
 		}
 	do
 		expect(arrows, fragment, "Arrows")
 	end
 	local tickStart = assert(string.find(arrows, "RunService.Heartbeat:Connect", 1, true), "missing arrow animation")
 	assert(not string.find(arrows, "Instance.new", tickStart, true), "arrow animation creates instances")
+
+	local urgency = sources["HeistUrgency.luau"]
+	local renderStart =
+		assert(string.find(urgency, "RunService:BindToRenderStep", 1, true), "missing urgency animation")
+	assert(not string.find(urgency, "Instance%.new", renderStart), "urgency animation creates instances")
+	assert(not string.find(urgency, "UDim2%.fromScale%s*%(%s*1%s*,%s*1%s*%)"), "full-screen urgency backdrop")
+	expect(urgency, "edge.Active = false", "urgency edges must let clicks pass through")
 
 	local init = sources["init.client.luau"]
 	expect(init, "Theme.Gear", "Gear normalization")
@@ -323,7 +329,7 @@ assert(
 	"incorrect tutorial defaults"
 )
 assert(
-	next(empty.index) == nil and empty.baseIndex == nil and empty.rushHourEndsAt == nil,
+	next(empty.index) == nil and empty.baseId == nil and empty.baseIndex == nil and empty.rushHourEndsAt == nil,
 	"incorrect optional state defaults"
 )
 assert(
@@ -425,8 +431,16 @@ assert(
 	"rounded cash or countdown formatting was incorrect"
 )
 
-local function checkArrows()
-	local arrows = sources["TutorialArrows.luau"]
+local assigned = normalize({ baseId = "Base_2" })
+assert(assigned.baseId == "Base_2" and assigned.baseIndex == 2, "baseId must survive normalization")
+assert(normalize({ baseId = false, BaseId = "Base_8" }).baseId == "Base_8", "BaseId alias must resolve")
+local invalidBaseIds: { unknown } = { "Base_0", "Base_9", "Base_22", "Base_2_suffix", "base_2", 2 }
+for _, invalid in invalidBaseIds do
+	assert(normalize({ baseId = invalid }).baseId == nil, "invalid baseId must be rejected")
+end
+
+local function checkArrows(clientSources: Sources)
+	local arrows = clientSources["TutorialArrows.luau"]
 	local start = assert(string.find(arrows, "local ARROW_COUNT", 1, true))
 	local finish = assert(string.find(arrows, "local function zonePoint(", start, true))
 	local findBase, screenHeading =
@@ -444,40 +458,50 @@ local function checkArrows()
 	local spawn1 = instance("Part", "SpawnPoint", base1) :: BasePart
 	local spawn2 = instance("Part", "SpawnPoint", base2) :: BasePart
 	local collect2 = instance("Part", "CollectZone", base2) :: BasePart
+	local open = instance("TextLabel", "OwnerLabel", base1) :: TextLabel
+	local owner = instance("TextButton", "OwnerLabel", base2) :: TextButton
 	local safeZone = instance("Folder", "SafeZone", map)
-	local line = instance("Part", "SafeZoneLine", nil) :: BasePart
+	local line = instance("Part", "SafeZoneLine", safeZone) :: BasePart
+	line:SetAttribute("SafeZoneZ", 0)
 	local vector = roblox.Vector3.new
 	spawn1.Position = vector(0, 0, -35)
-	spawn2.Position = vector(26, 0, -35)
-	collect2.Position = vector(26, 0, -45)
-	local player = { UserId = 42, Name = "Tester", DisplayName = "Tester" }
-	assert(findBase(map, player, spawn1.Position, nil, nil) == nil, "unstreamed safety line must prevent guesses")
-	line.Position = vector(0, 0, -40)
-	line:SetAttribute("SafeZoneZ", 0)
-	line.Parent = safeZone
-	assert(findBase(map, player, vector(0, 2, 15), nil, nil) == nil, "runway must not select a guessed base")
-	assert(findBase(map, player, vector(0, 2, -15), nil, nil) == nil, "distant plaza position must not select a base")
-	local point, remembered = findBase(map, player, spawn1.Position, nil, nil)
-	assert(point == spawn1 and remembered == spawn1, "Safe Zone attribute should allow a nearby spawn")
-	line:SetAttribute("SafeZoneZ", nil)
-	assert(findBase(map, player, spawn2.Position, nil, nil) == nil, "Position.Z should provide a fallback boundary")
-	point, remembered = findBase(map, player, collect2.Position, nil, remembered)
-	assert(point == spawn2 and remembered == spawn2, "a new nearby collect zone must supersede a prior guess")
+	spawn2.Position = vector(14, 0, -35)
+	collect2.Position = vector(14, 0, -45)
+	open.Text = "OPEN CAFE"
+	owner.Text = "OPEN CAFE"
+	local player = { UserId = 42, Name = "Tester", DisplayName = "Cafe Tester" }
+	-- Older resolvers used the player's nearby safe-zone position to choose the open cafe.
+	local playerPosition = spawn1.Position + vector(0, 2, 0)
+	local point, target = findBase(map, player, "Base_2", playerPosition)
+	assert(point == collect2 and target == collect2.Position, "assigned baseId must target its CollectZone")
+	assert(findBase(map, player, nil, playerPosition) == nil, "open cafes must never be guessed")
+
+	owner.Text = player.DisplayName .. "'s Cafe"
+	point, target = findBase(map, player, nil, playerPosition)
+	assert(point == collect2 and target == collect2.Position, "Cafe OwnerLabel must resolve its CollectZone")
 	assert(
-		findBase(map, player, vector(0, 2, 15), nil, remembered) == spawn2,
-		"qualified guess should survive the runway"
+		findBase(map, player, "Base_3", playerPosition) == nil,
+		"unavailable assigned baseId must not use a different base"
 	)
-	base1:SetAttribute("OwnerUserId", player.UserId)
-	point, remembered = findBase(map, player, vector(0, 2, 15), nil, remembered)
-	assert(point == spawn1 and remembered == nil, "late ownership must supersede the guessed base")
-	assert(
-		findBase(map, player, vector(0, 2, 15), 2, remembered) == spawn2,
-		"base index must take priority over ownership"
-	)
-	base1:SetAttribute("OwnerUserId", nil)
-	local sign = instance("Part", "OwnerSign", base1)
-	sign:SetAttribute("Owner", player.Name)
-	assert(findBase(map, player, vector(0, 2, 15), nil, nil) == spawn1, "owner sign must resolve the base")
+
+	owner.Parent = nil
+	local sign = instance("Part", "OwnerSign", base2)
+	local gui = instance("SurfaceGui", "SurfaceGui", sign)
+	local signLabel = instance("TextLabel", "TextLabel", gui) :: TextLabel
+	signLabel.Text = player.Name .. "'s Base"
+	assert(findBase(map, player, nil) == collect2, "legacy owner sign must resolve the base")
+	signLabel.Text = "OPEN CAFE"
+	base2:SetAttribute("OwnerUserId", player.UserId)
+	assert(findBase(map, player, nil) == collect2, "owner attribute must resolve the base")
+
+	collect2.Parent = nil
+	point, target = findBase(map, player, "Base_2")
+	assert(point == spawn2 and target == spawn2.Position, "missing CollectZone must fall back to SpawnPoint")
+	bases.Parent = nil
+	base2.Parent = safeZone
+	assert(findBase(map, player, "Base_2") == spawn2, "baseId must resolve under SafeZone when Bases is missing")
+	base2.Parent = map
+	assert(findBase(map, player, "Base_2") == spawn2, "baseId must resolve under Map when Bases is missing")
 
 	local camera = {
 		WorldToViewportPoint = function(_, position)
@@ -971,6 +995,220 @@ local function checkBooths(clientSources: Sources)
 	listener.destroy()
 end
 
+local function checkUrgency(clientSources: Sources)
+	local _, hudGui, services, newInstance, environment = startHUD(clientSources, 375, 667)
+	local playerGui = hudGui.Parent
+	local function child(class: string, name: string, parent: any): any
+		local item = newInstance(class)
+		item.Name = name
+		item.Parent = parent
+		return item
+	end
+	local workspace = newInstance("Workspace")
+	local map = child("Folder", "Map", workspace)
+	local safeZone = child("Folder", "SafeZone", map)
+	local line = child("BasePart", "SafeZoneLine", safeZone)
+	local vector = roblox.Vector3.new
+	line.Position = vector(0, 0, -4)
+	line:SetAttribute("SafeZoneZ", 10)
+	local character = newInstance("Model")
+	local root = child("BasePart", "HumanoidRootPart", character)
+	root.Position = vector(0, 0, 11)
+	local pose = roblox.CFrame.new(1, 2, 3)
+	local camera = { FieldOfView = 70, CFrame = pose }
+	workspace.CurrentCamera = camera
+	services.Workspace = workspace
+	services.Players = {
+		LocalPlayer = {
+			Character = character,
+			WaitForChild = function()
+				return playerGui
+			end,
+		},
+	}
+	services.GuiService = {
+		GetGuiInset = function()
+			return roblox.Vector2.new(0, 36)
+		end,
+	}
+
+	local now = 0
+	local render: ((number) -> ())? = nil
+	local renderKey: string? = nil
+	environment.os = {
+		clock = function()
+			return now
+		end,
+	}
+	services.RunService = {
+		BindToRenderStep = function(_, name, priority, handler)
+			assert(priority == roblox.Enum.RenderPriority.Camera.Value + 1, "shake must run after the camera")
+			render = handler
+			renderKey = name
+		end,
+		UnbindFromRenderStep = function(_, name)
+			assert(renderKey == name, "destroy must unbind the urgency frame callback")
+			render = nil
+		end,
+	}
+	local urgencyModule = luau.load(clientSources["HeistUrgency.luau"], { environment = environment })()
+	local urgency = urgencyModule.start()
+	local gui = query(playerGui, "Name", "HeistUrgency")
+	gui.Destroy = function(self)
+		self.Parent = nil
+	end
+	local warning = query(gui, "Name", "BaristaWarning")
+	local edge = query(gui, "Name", "UrgencyEdgeTop")
+	assert(not gui.ResetOnSpawn and not warning.Visible, "urgency must persist across respawns and start hidden")
+	assert(warning.Text == "BARISTA INCOMING! RUN!", "incorrect warning copy")
+	assert(query(warning, "ClassName", "UIStroke").Thickness >= 3, "warning needs a thick outline")
+
+	local frameCount = 0
+	local viewport = { x = 0, y = 0, width = 375, height = 667 }
+	for _, item in gui:GetChildren() do
+		if item.ClassName == "Frame" then
+			frameCount += 1
+			local bounds = rect(item, viewport)
+			local horizontal = bounds.width == viewport.width
+				and bounds.height >= 0.08 * viewport.height
+				and bounds.height <= 0.12 * viewport.height
+				and (bounds.y == 0 or math.abs(bounds.y + bounds.height - viewport.height) < 0.01)
+			local vertical = bounds.height == viewport.height
+				and bounds.width >= 0.08 * viewport.width
+				and bounds.width <= 0.12 * viewport.width
+				and (bounds.x == 0 or math.abs(bounds.x + bounds.width - viewport.width) < 0.01)
+			assert(horizontal or vertical, "urgency frame must be an outer band")
+			assert(item.Active == false and not item.Visible, "urgency edges must start hidden and pass clicks through")
+			local fade = query(item, "ClassName", "UIGradient").Transparency.Keypoints
+			assert(fade[1].Value == 0 and fade[#fade].Value == 1, "edge must fade to full transparency")
+		end
+	end
+	assert(frameCount == 4, "urgency must have four edges")
+
+	local function step(dt: number)
+		assert(render, "urgency must bind a frame callback")(dt)
+	end
+	local function carry(value: boolean)
+		urgency.update(normalize({ carrying = value }))
+	end
+	local baristaBonk = "An Angry Barista knocked your Boba loose!"
+	local batBonk = "A straw bat knocked your Boba loose!"
+	urgency.onToast(baristaBonk, "warning")
+	step(1)
+	assert(not edge.Visible and camera.FieldOfView == 70 and camera.CFrame == pose, "urgency requires a carry")
+
+	carry(true)
+	step(1)
+	assert(edge.Visible and math.abs(camera.FieldOfView - 76) < 0.01, "runway carry must ramp FOV by six")
+	assert(not warning.Visible and camera.CFrame == pose, "missing baristas must not warn or shake")
+	local farTransparency = edge.BackgroundTransparency
+
+	local runtime = child("Folder", "Runtime", workspace)
+	local baristas = child("Folder", "ActiveBaristas", runtime)
+	local part = child("BasePart", "BaristaPart", baristas)
+	part.Position = root.Position + vector(44, 0, 0)
+	step(1)
+	assert(camera.FieldOfView > 76 and edge.BackgroundTransparency < farTransparency, "urgency grows inside 45 studs")
+	assert(not warning.Visible and camera.CFrame == pose, "44 studs must not warn or shake")
+	part.Position = root.Position + vector(36, 0, 0)
+	step(1)
+	assert(not warning.Visible and camera.CFrame == pose, "warning must stay hidden outside 35 studs")
+	part.Position = root.Position + vector(26, 0, 0)
+	step(1)
+	assert(
+		warning.Visible and camera.CFrame == pose,
+		"warning must show inside 35 studs and shake stays off outside 25"
+	)
+	part.Position = root.Position + vector(24, 0, 0)
+	step(1)
+	assert(camera.CFrame ~= pose, "micro-shake starts inside 25 studs")
+	local warningBounds = rect(warning, viewport)
+	assert(
+		warningBounds.x >= theme.MenuGutter and warningBounds.y > 36 + theme.CompactMenuHeight + theme.BannerHeight,
+		"warning must clear the tutorial banner and menu"
+	)
+
+	local model = child("Model", "BaristaModel", baristas)
+	model.GetPivot = function()
+		return roblox.CFrame.new(root.Position + vector(5, 0, 0))
+	end
+	now = 0.03
+	step(1)
+	assert(
+		camera.CFrame ~= pose and camera.FieldOfView > 81 and camera.FieldOfView <= 82,
+		"nearest barista must drive shake and FOV"
+	)
+	local shaken = camera.CFrame
+	step(1)
+	assert(camera.CFrame == shaken, "repeated frame offsets must not accumulate")
+
+	root.Position = vector(0, 0, 10)
+	step(0.05)
+	assert(
+		not warning.Visible and not edge.Visible and edge.BackgroundTransparency == 1 and camera.CFrame == pose,
+		"SafeZoneZ must hide urgency at the boundary"
+	)
+	assert(camera.FieldOfView > 70 and camera.FieldOfView < 81, "crossing the boundary must ease FOV back")
+	root.Position = vector(0, 0, 11)
+	step(1)
+	assert(camera.FieldOfView <= 82, "reentering mid-restore must reuse the captured FOV")
+
+	local replacementPose = roblox.CFrame.new(4, 5, 6)
+	local replacement = { FieldOfView = 60, CFrame = replacementPose }
+	workspace.CurrentCamera = replacement
+	step(1)
+	assert(camera.FieldOfView == 70 and camera.CFrame == pose, "replacing a camera must restore the old one")
+	assert(
+		replacement.FieldOfView > 71 and replacement.FieldOfView <= 72,
+		"replacement camera must capture its own FOV"
+	)
+
+	carry(false)
+	urgency.onToast("You dropped your Boba.", nil)
+	urgency.onToast("You dropped your Boba when you fell.", "warning")
+	step(0.05)
+	assert(
+		not warning.Visible and not edge.Visible and replacement.CFrame == replacementPose,
+		"cleared carry must hide urgency and drop or death must not shake"
+	)
+	assert(replacement.FieldOfView > 60 and replacement.FieldOfView < 71, "cleared carry must ease FOV back")
+	urgency.onToast(baristaBonk, "warning")
+	step(0.05)
+	assert(replacement.CFrame ~= replacementPose and not edge.Visible, "bonk must punch after carrying clears")
+	now += 0.41
+	step(1)
+	assert(replacement.CFrame == replacementPose and replacement.FieldOfView == 60, "bonk and FOV must settle")
+	replacement.FieldOfView = 65
+	step(1)
+	assert(replacement.FieldOfView == 65, "restored FOV must stop receiving writes")
+
+	carry(true)
+	urgency.onToast(batBonk, "warning")
+	carry(false)
+	step(0.05)
+	assert(replacement.CFrame ~= replacementPose, "bat bonk must punch if its toast arrives first")
+	now += 1
+	urgency.onToast(batBonk, "warning")
+	step(1)
+	assert(replacement.CFrame == replacementPose, "stale carry must not trigger a punch")
+
+	carry(true)
+	line:SetAttribute("SafeZoneZ", nil)
+	root.Position = vector(0, 0, -4)
+	step(1)
+	assert(not edge.Visible, "line Position.Z must be the fallback boundary")
+	line.Parent = nil
+	root.Position = vector(0, 0, 0)
+	step(1)
+	assert(not edge.Visible, "missing line must default to boundary zero")
+	root.Position = vector(0, 0, 1)
+	step(1)
+	assert(edge.Visible, "positive Z must activate when the boundary defaults to zero")
+	urgency.destroy()
+	assert(render == nil and gui.Parent == nil, "destroy must unbind animation and remove the GUI")
+	assert(replacement.FieldOfView == 65 and replacement.CFrame == replacementPose, "destroy must restore the camera")
+end
+
 local function checkRemoteBinding()
 	local newInstance = mockInstances(roblox.Vector2.zero)
 	local replicated = newInstance("ReplicatedStorage")
@@ -981,6 +1219,14 @@ local function checkRemoteBinding()
 	stateSync.Parent = folder
 	local stateUpdates, arrowUpdates, toasts = 0, 0, 0
 	local boothStarts, boothStops = 0, 0
+	local urgencyUpdates, urgencyStops = 0, 0
+	local lastUrgencyToast, lastUrgencyKind = "", nil
+	local function expectUrgencyToast(message: string, kind: string?)
+		assert(
+			lastUrgencyToast == message and lastUrgencyKind == kind,
+			"toast must forward message and kind to urgency"
+		)
+	end
 	local lastCash = 0
 	local clientScript = newInstance("LocalScript")
 	local player = { WaitForChild = function() end }
@@ -1031,6 +1277,21 @@ local function checkRemoteBinding()
 					}
 				end,
 			},
+			HeistUrgency = {
+				start = function()
+					return {
+						update = function()
+							urgencyUpdates += 1
+						end,
+						onToast = function(message, kind)
+							lastUrgencyToast, lastUrgencyKind = message, kind
+						end,
+						destroy = function()
+							urgencyStops += 1
+						end,
+					}
+				end,
+			},
 			script = clientScript,
 			print = function() end,
 		},
@@ -1042,7 +1303,10 @@ local function checkRemoteBinding()
 	folder.ChildAdded:Fire(stateSync)
 	replicated.ChildAdded:Fire(folder)
 	stateSync.OnClientEvent:Fire({ cash = 123 })
-	assert(stateUpdates == 1 and arrowUpdates == 1 and lastCash == 123, "late folder must listen once and normalize")
+	assert(
+		stateUpdates == 1 and arrowUpdates == 1 and urgencyUpdates == 1 and lastCash == 123,
+		"late folder must listen once and normalize"
+	)
 
 	local newStateSync = newInstance("RemoteEvent")
 	newStateSync.Name = "StateSync"
@@ -1053,7 +1317,7 @@ local function checkRemoteBinding()
 	stateSync.OnClientEvent:Fire({ Cash = 999 })
 	newStateSync.OnClientEvent:Fire({ Cash = 456 })
 	assert(
-		stateUpdates == 2 and arrowUpdates == 2 and lastCash == 456,
+		stateUpdates == 2 and arrowUpdates == 2 and urgencyUpdates == 2 and lastCash == 456,
 		"re-created StateSync must replace the listener"
 	)
 
@@ -1068,14 +1332,18 @@ local function checkRemoteBinding()
 	replicated.ChildRemoved:Fire(folder)
 	newStateSync.OnClientEvent:Fire({ cash = 999 })
 	toast.OnClientEvent:Fire({ message = "Welcome" })
-	assert(stateUpdates == 2 and toasts == 1, "replacement folder must remove old listeners and receive events")
+	expectUrgencyToast("Welcome", nil)
+	toast.OnClientEvent:Fire("Bonk", "warning")
+	expectUrgencyToast("Bonk", "warning")
+	assert(stateUpdates == 2 and toasts == 2, "replacement folder must remove old listeners and receive events")
 	clientScript.Destroying:Fire()
-	assert(boothStops == 1, "script teardown must destroy booth bindings")
+	assert(boothStops == 1 and urgencyStops == 1, "script teardown must destroy booths and urgency")
 	toast.OnClientEvent:Fire("Welcome")
-	assert(toasts == 1, "script teardown must disconnect remote listeners")
+	assert(toasts == 2, "script teardown must disconnect remote listeners")
 end
 
-checkArrows()
+checkArrows(sources)
+checkUrgency(sources)
 checkHUD(sources, 1280, 720)
 checkHUD(sources, 667, 375)
 checkHUD(sources, 375, 667)
@@ -1181,12 +1449,47 @@ reject("UITheme.luau", 'Instance.new("UIStroke")', 'Instance.new("UICorner")', "
 reject("RebirthModal.luau", "Theme.modal(", "Theme.panel(", "Theme.modal(")
 reject("init.client.luau", "initial = normalize(nil)", "initial = {}", "initial = normalize(nil)")
 reject("TutorialArrows.luau", "glyph.Rotation = heading", "glyph.Rotation = 0", "glyph.Rotation = heading")
-reject("TutorialArrows.luau", "position.Z > boundary", "position.Z < boundary", "position.Z > boundary")
 reject(
 	"TutorialArrows.luau",
-	"remembered = nearest or remembered",
-	"remembered = remembered or nearest",
-	"remembered = nearest or remembered"
+	"bases:FindFirstChild(baseId)",
+	'bases:FindFirstChild("Base_1")',
+	"assigned baseId must target its CollectZone",
+	checkArrows
+)
+reject(
+	"TutorialArrows.luau",
+	"base = findOwnedBase(bases, player)",
+	'base = findOwnedBase(bases, player) or bases:FindFirstChild("Base_1")',
+	"open cafes must never be guessed",
+	checkArrows
+)
+reject(
+	"TutorialArrows.luau",
+	'{ "CollectZone", "SpawnPoint" }',
+	'{ "SpawnPoint", "CollectZone" }',
+	"assigned baseId must target its CollectZone",
+	checkArrows
+)
+reject(
+	"HeistUrgency.luau",
+	"position.Z > getSafeZoneZ()",
+	"position.Z > 0",
+	"SafeZoneZ must hide urgency at the boundary",
+	checkUrgency
+)
+reject(
+	"HeistUrgency.luau",
+	"function(dt)\n\t\tlocal now",
+	'function(dt)\n\t\tInstance.new("Frame")\n\t\tlocal now',
+	"urgency animation creates instances"
+)
+reject("HeistUrgency.luau", "UDim2.fromScale(1, 0.1)", "UDim2.fromScale(1, 1)", "full-screen urgency backdrop")
+reject(
+	"HeistUrgency.luau",
+	'message == "An Angry Barista knocked your Boba loose!"',
+	'message == "You dropped your Boba."',
+	"drop or death must not shake",
+	checkUrgency
 )
 reject("HUDController.luau", "messageTop + toastTop", "toastTop", "messageTop + toastTop")
 reject(
@@ -1233,7 +1536,7 @@ end
 
 print(
 	string.format(
-		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375 and 375x667, booth, arrow and remote behavior, and %d negative cases",
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375 and 375x667, booth, arrow, urgency and remote behavior, and %d negative cases",
 		#files,
 		rejected
 	)

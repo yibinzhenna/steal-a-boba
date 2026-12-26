@@ -8,26 +8,42 @@ local Theme = require(script.Parent.UITheme)
 
 local TutorialArrows = {}
 local ARROW_COUNT = 8
-local BASE_CAPTURE_RADIUS = 8
-local BASE_POINTS = { "SpawnPoint", "CollectZone" }
+local BASE_POINTS = { "CollectZone", "SpawnPoint" }
 
-local function basePoint(base: Instance): BasePart?
+local function basePoint(base: Instance): (Instance?, Vector3?)
 	for _, name in BASE_POINTS do
 		local part = base:FindFirstChild(name)
 		if part and part:IsA("BasePart") then
-			return part
+			return part, part.Position
 		end
 	end
-	return nil
+	if base:IsA("Model") then
+		return base, base:GetPivot().Position
+	end
+	return nil, nil
 end
 
-local function isOwner(value: any, player: Player): boolean
+local function isOwner(value: unknown, player: Player): boolean
 	return value == player.UserId or value == tostring(player.UserId) or value == player.Name
+end
+
+local function matchesOwnerText(text: string, player: Player): boolean
+	return text == player.DisplayName .. "'s Cafe"
+		or text == player.Name .. "'s Cafe"
+		or text == player.DisplayName .. "'s Base"
+		or text == player.Name .. "'s Base"
 end
 
 local function hasOwner(base: Instance, player: Player): boolean
 	if isOwner(base:GetAttribute("OwnerUserId"), player) or isOwner(base:GetAttribute("Owner"), player) then
 		return true
+	end
+	local label = base:FindFirstChild("OwnerLabel", true)
+	if label then
+		local text = if label:IsA("TextLabel") then label.Text elseif label:IsA("TextButton") then label.Text else nil
+		if text and matchesOwnerText(text, player) then
+			return true
+		end
 	end
 	local sign = base:FindFirstChild("OwnerSign")
 	if not sign then
@@ -37,71 +53,42 @@ local function hasOwner(base: Instance, player: Player): boolean
 		return true
 	end
 	for _, child in sign:GetDescendants() do
-		if child:IsA("TextLabel") then
-			local text = child.Text
-			if text == player.Name or text == player.Name .. "'s Base" or text == player.DisplayName .. "'s Base" then
-				return true
-			end
+		if child:IsA("TextLabel") and matchesOwnerText(child.Text, player) then
+			return true
 		end
 	end
 	return false
 end
 
-local function findBase(
-	map: Instance,
-	player: Player,
-	position: Vector3,
-	baseIndex: number?,
-	remembered: BasePart?
-): (BasePart?, BasePart?)
+local function findOwnedBase(container: Instance, player: Player): Instance?
+	for _, base in container:GetChildren() do
+		if string.match(base.Name, "^Base_[1-8]$") and hasOwner(base, player) then
+			return base
+		end
+	end
+	return nil
+end
+
+local function findBase(map: Instance, player: Player, baseId: string?): (Instance?, Vector3?)
 	local bases = map:FindFirstChild("Bases")
-	if not bases then
-		return nil, nil
-	end
-	local named = if baseIndex then bases:FindFirstChild("Base_" .. baseIndex) else nil
-	local assigned = named and basePoint(named)
-	if assigned then
-		return assigned, nil
-	end
-	for _, base in bases:GetChildren() do
-		if hasOwner(base, player) then
-			return basePoint(base), nil
+	local base: Instance?
+	if baseId then
+		if bases then
+			base = bases:FindFirstChild(baseId)
+		else
+			local safeZone = map:FindFirstChild("SafeZone")
+			base = (safeZone and safeZone:FindFirstChild(baseId)) or map:FindFirstChild(baseId)
 		end
+	elseif bases then
+		base = findOwnedBase(bases, player)
+	else
+		local safeZone = map:FindFirstChild("SafeZone")
+		base = (safeZone and findOwnedBase(safeZone, player)) or findOwnedBase(map, player)
 	end
-	if baseIndex then
-		return nil, nil
+	if base then
+		return basePoint(base)
 	end
-
-	if remembered and not remembered:IsDescendantOf(bases) then
-		remembered = nil
-	end
-	local safeZone = map:FindFirstChild("SafeZone")
-	local line = safeZone and safeZone:FindFirstChild("SafeZoneLine")
-	if not line or not line:IsA("BasePart") then
-		return remembered, remembered
-	end
-	local safeZoneZ = line:GetAttribute("SafeZoneZ")
-	local boundary = if type(safeZoneZ) == "number" then safeZoneZ else line.Position.Z
-	if position.Z > boundary then
-		return remembered, remembered
-	end
-
-	local nearest = nil
-	local nearestDistance = BASE_CAPTURE_RADIUS
-	for _, base in bases:GetChildren() do
-		for _, name in BASE_POINTS do
-			local point = base:FindFirstChild(name)
-			if point and point:IsA("BasePart") and point.Position.Z <= boundary then
-				local distance = (position - point.Position).Magnitude
-				if distance < nearestDistance then
-					nearest = basePoint(base)
-					nearestDistance = distance
-				end
-			end
-		end
-	end
-	remembered = nearest or remembered
-	return remembered, remembered
+	return nil, nil
 end
 
 local function screenHeading(camera: Camera, origin: Vector3, direction: Vector3): number?
@@ -137,13 +124,12 @@ function TutorialArrows.start()
 	local player = Players.LocalPlayer
 	local character: Model? = nil
 	local characterRoot: BasePart? = nil
-	local rememberedBase: BasePart? = nil
 	local targetInstance: Instance? = nil
 	local target: Vector3? = nil
 	local pulse = 0
 	local untilResolve = 0
 	local returning = false
-	local baseIndex: number? = nil
+	local baseId: string? = nil
 	local stopped = false
 
 	local pool: { { part: Part, billboard: BillboardGui, glyph: TextLabel } } = {}
@@ -164,7 +150,6 @@ function TutorialArrows.start()
 		table.clear(pool)
 		character = nil
 		characterRoot = nil
-		rememberedBase = nil
 		targetInstance = nil
 		target = nil
 	end
@@ -188,16 +173,12 @@ function TutorialArrows.start()
 		characterRoot = if root and root:IsA("BasePart") then root else nil
 		local map = Workspace:FindFirstChild("Map")
 		if not map or not characterRoot then
-			rememberedBase = nil
 			targetInstance = nil
 			target = nil
 			return
 		end
-		local base, fallback = findBase(map, player, characterRoot.Position, baseIndex, rememberedBase)
-		rememberedBase = fallback
 		if returning then
-			targetInstance = base
-			target = if base then base.Position else nil
+			targetInstance, target = findBase(map, player, baseId)
 		else
 			targetInstance, target = zonePoint(map)
 		end
@@ -290,9 +271,9 @@ function TutorialArrows.start()
 				destroy()
 			elseif not stopped then
 				local nextReturning = snapshot.tutorialStep == "return"
-				if returning ~= nextReturning or baseIndex ~= snapshot.baseIndex then
+				if returning ~= nextReturning or baseId ~= snapshot.baseId then
 					returning = nextReturning
-					baseIndex = snapshot.baseIndex
+					baseId = snapshot.baseId
 					untilResolve = 0
 				end
 			end

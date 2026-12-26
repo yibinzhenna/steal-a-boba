@@ -9,6 +9,7 @@ local Theme = require(script.UITheme)
 local HUDController = require(script.HUDController)
 local BoothPrompts = require(script.BoothPrompts)
 local TutorialArrows = require(script.TutorialArrows)
+local HeistUrgency = require(script.HeistUrgency)
 
 local function matchingField(data: { [string]: any }, accepts: (any) -> boolean, ...: string): any
 	for index = 1, select("#", ...) do
@@ -75,11 +76,14 @@ local function normalize(payload: unknown): Theme.Snapshot
 	local data: { [string]: any } = if type(payload) == "table" then payload :: { [string]: any } else {}
 	local speedLevel = math.max(1, math.floor(numberField(data, "speedLevel", "SpeedLevel") or 1))
 	local speed = Catalog.getSpeedLevel(speedLevel)
+	local baseId: string? = matchingField(data, function(value)
+		return type(value) == "string" and string.match(value, "^Base_[1-8]$") ~= nil
+	end, "baseId", "BaseId")
 	local baseIndex: number? = matchingField(data, function(value)
 		return type(value) == "number" and value >= 1 and value <= 8 and value % 1 == 0
 	end, "baseIndex", "BaseIndex")
 	if not baseIndex then
-		local baseName = rawget(data, "baseName")
+		local baseName = baseId or rawget(data, "baseName")
 		if type(baseName) == "string" then
 			baseIndex = tonumber(string.match(baseName, "^Base_([1-8])$") or "")
 		end
@@ -134,6 +138,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 		index = normalizeIndex(tableField(data, "index", "discovered", "Index") or {}),
 		rushHourEndsAt = numberField(data, "rushHourEndsAt", "RushHourEndsAt"),
 		rushHourRemaining = numberField(data, "rushHourRemaining"),
+		baseId = baseId,
 		baseIndex = baseIndex,
 		ownedGear = ownedGear,
 		rebirthRequiredBobas = requiredBobas,
@@ -157,6 +162,7 @@ local hud = HUDController.start({
 })
 
 local arrows = TutorialArrows.start()
+local urgency = HeistUrgency.start()
 local booths = BoothPrompts.start({ localPlayer = Players.LocalPlayer, openModal = hud.openModal })
 local remoteListeners: { [string]: RBXScriptConnection } = {}
 local folderListeners: { RBXScriptConnection } = {}
@@ -188,16 +194,19 @@ local function bindRemote(remote: Instance)
 			local snapshot = normalize(payload)
 			hud.update(snapshot)
 			arrows.update(snapshot)
+			urgency.update(snapshot)
 		end)
 	elseif remote.Name == "Toast" then
-		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)
+		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown, kind: unknown)
 			local message = payload
 			if type(payload) == "table" then
 				local details = payload :: { [string]: unknown }
 				message = rawget(details, "message") or rawget(details, "text")
+				kind = kind or rawget(details, "kind")
 			end
 			if type(message) == "string" and message ~= "" then
 				hud.showToast(message)
+				urgency.onToast(message, if type(kind) == "string" then kind else nil)
 			end
 		end)
 	end
@@ -264,6 +273,7 @@ script.Destroying:Connect(function()
 	folderRemoved:Disconnect()
 	unbindFolder()
 	arrows.destroy()
+	urgency.destroy()
 	booths.destroy()
 end)
 print("Steal a Boba client ready")
