@@ -314,7 +314,7 @@ function HUDController.start(deps: Deps)
 		income.Text = "+" .. Theme.money(state.cashPerSecond) .. "/s"
 		banner.Visible = not state.tutorialDone
 		banner.Text = if state.tutorialStep == "return"
-			then "Run back to YOUR BASE!"
+			then "Place on an empty pedestal in YOUR CAFE!"
 			else "Cross the line and grab a Boba!"
 		layout()
 		rushEndsAt = state.rushHourEndsAt

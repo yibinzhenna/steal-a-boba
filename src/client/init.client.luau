@@ -72,6 +72,30 @@ local function normalizeIndex(raw: { [any]: any }): Theme.Discoveries
 	return result
 end
 
+local function normalizePedestals(raw: { [any]: any }): { [number]: boolean }
+	local occupied: { [number]: boolean } = {}
+	for key, value in next, raw do
+		local slot = if type(key) == "string" then tonumber(key) else key
+		if type(key) == "number" and type(value) == "table" then
+			local entrySlot = rawget(value, "slot")
+			local alias = rawget(value, "Slot")
+			if entrySlot ~= nil or alias ~= nil then
+				slot = if type(entrySlot) == "number" then entrySlot else alias
+			end
+		end
+		if
+			(value == true or type(value) == "table" or type(value) == "string")
+			and type(slot) == "number"
+			and slot >= 1
+			and slot <= 10
+			and slot % 1 == 0
+		then
+			occupied[slot] = true
+		end
+	end
+	return occupied
+end
+
 local function normalize(payload: unknown): Theme.Snapshot
 	local data: { [string]: any } = if type(payload) == "table" then payload :: { [string]: any } else {}
 	local speedLevel = math.max(1, math.floor(numberField(data, "speedLevel", "SpeedLevel") or 1))
@@ -140,6 +164,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 		rushHourRemaining = numberField(data, "rushHourRemaining"),
 		baseId = baseId,
 		baseIndex = baseIndex,
+		pedestals = normalizePedestals(tableField(data, "pedestals") or {}),
 		ownedGear = ownedGear,
 		rebirthRequiredBobas = requiredBobas,
 	}

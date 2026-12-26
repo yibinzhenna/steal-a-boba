@@ -8,6 +8,7 @@ local Theme = require(script.Parent.UITheme)
 
 local TutorialArrows = {}
 local ARROW_COUNT = 8
+local PEDESTAL_COUNT = 10
 local MIN_ARROW_SPACING = 4.5
 local FIRST_ZONE = "Zone1_MilkTea"
 local BASE_POINTS = { "CollectZone", "SpawnPoint" }
@@ -71,7 +72,7 @@ local function findOwnedBase(container: Instance, player: Player): Instance?
 	return nil
 end
 
-local function findBase(map: Instance, player: Player, baseId: string?): (Instance?, Vector3?)
+local function findBaseInstance(map: Instance, player: Player, baseId: string?): Instance?
 	local bases = map:FindFirstChild("Bases")
 	local base: Instance?
 	if baseId then
@@ -87,10 +88,71 @@ local function findBase(map: Instance, player: Player, baseId: string?): (Instan
 		local safeZone = map:FindFirstChild("SafeZone")
 		base = (safeZone and findOwnedBase(safeZone, player)) or findOwnedBase(map, player)
 	end
+	return base
+end
+
+local function findBase(map: Instance, player: Player, baseId: string?): (Instance?, Vector3?)
+	local base = findBaseInstance(map, player, baseId)
 	if base then
 		return basePoint(base)
 	end
 	return nil, nil
+end
+
+local function pedestalPoint(anchor: Instance): (Instance?, Vector3?)
+	local promptPoint = anchor:FindFirstChild("PromptPoint")
+	if promptPoint and promptPoint:IsA("BasePart") then
+		return promptPoint, promptPoint.Position
+	elseif promptPoint and promptPoint:IsA("Attachment") then
+		return promptPoint, promptPoint.WorldPosition
+	elseif anchor:IsA("BasePart") then
+		return anchor, anchor.Position
+	elseif anchor:IsA("PVInstance") then
+		return anchor, anchor:GetPivot().Position
+	end
+	return nil, nil
+end
+
+local function nearestEmptyPedestal(
+	base: Instance,
+	origin: Vector3,
+	occupied: { [number]: boolean }
+): (Instance?, Vector3?)
+	local pedestals = base:FindFirstChild("Pedestals")
+	local directAnchor = if not pedestals then base:FindFirstChild("SlotAnchor") else nil
+	local directSlot = directAnchor and (directAnchor:GetAttribute("Slot") or 1)
+	local nearest: Instance? = nil
+	local destination: Vector3? = nil
+	local bestDistance = math.huge
+	for slot = 1, PEDESTAL_COUNT do
+		if occupied[slot] then
+			continue
+		end
+		local pedestal = (pedestals or base):FindFirstChild("Pedestal_" .. slot)
+		local anchor = (pedestal and pedestal:FindFirstChild("SlotAnchor"))
+			or (if slot == directSlot then directAnchor else nil)
+		if anchor then
+			local instance, point = pedestalPoint(anchor)
+			if point then
+				local dx, dz = point.X - origin.X, point.Z - origin.Z
+				local distance = dx * dx + dz * dz
+				if distance < bestDistance then
+					nearest, destination = instance, point
+					bestDistance = distance
+				end
+			end
+		end
+	end
+	return nearest, destination
+end
+
+local function occupancyChanged(previous: { [number]: boolean }, current: { [number]: boolean }): boolean
+	for slot = 1, PEDESTAL_COUNT do
+		if previous[slot] ~= current[slot] then
+			return true
+		end
+	end
+	return false
 end
 
 local function screenHeading(camera: Camera, origin: Vector3, direction: Vector3): number?
@@ -169,6 +231,7 @@ function TutorialArrows.start()
 	local untilResolve = 0
 	local returning = false
 	local baseId: string? = nil
+	local occupied: { [number]: boolean } = {}
 	local stopped = false
 
 	local pool: { { part: Part, billboard: BillboardGui, glyph: TextLabel } } = {}
@@ -221,7 +284,13 @@ function TutorialArrows.start()
 		local map = Workspace:FindFirstChild("Map")
 		if returning then
 			if map then
-				targetInstance, target = findBase(map, player, baseId)
+				local base = findBaseInstance(map, player, baseId)
+				if base then
+					targetInstance, target = nearestEmptyPedestal(base, characterRoot.Position, occupied)
+					if not targetInstance then
+						targetInstance, target = findBase(map, player, baseId)
+					end
+				end
 			end
 			return
 		end
@@ -330,7 +399,12 @@ function TutorialArrows.start()
 				destroy()
 			elseif not stopped then
 				local nextReturning = snapshot.tutorialStep == "return"
-				if returning ~= nextReturning or baseId ~= snapshot.baseId then
+				if
+					returning ~= nextReturning
+					or baseId ~= snapshot.baseId
+					or (nextReturning and occupancyChanged(occupied, snapshot.pedestals))
+				then
+					occupied = snapshot.pedestals
 					returning = nextReturning
 					baseId = snapshot.baseId
 					resolve()
