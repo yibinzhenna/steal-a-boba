@@ -19,6 +19,14 @@ type Base = {
 	placePrompts: { [number]: ProximityPrompt },
 }
 
+type ShakeSelection = {
+	slots: { [number]: boolean },
+	count: number,
+	targetSlot: number,
+	highestMutationIndex: number,
+	bobaId: string,
+}
+
 local BASE_COUNT = 8
 local SLOT_COUNT = 10
 local DEPOSIT_DISTANCE = 20
@@ -33,8 +41,9 @@ local placedBobas: Folder
 
 local bases: { [string]: Base } = {}
 local owners: { [string]: Player } = {}
-local placed: { [Player]: { Model } } = {}
+local placed: { [Player]: { [number]: { Model } } } = {}
 local lastCollect: { [Player]: number } = {}
+local shakeRng: (() -> number)?
 
 local BaseService = {}
 
@@ -55,13 +64,24 @@ function BaseService.releaseBase<T>(assignments: { [string]: T }, id: string?, o
 	end
 end
 
-local function isOccupied(state: PlayerState, slot: number): boolean
-	for _, pedestal in state.pedestals do
+local function findPedestalIndex(state: PlayerState, slot: number): number?
+	for index, pedestal in state.pedestals do
 		if pedestal.slot == slot then
-			return true
+			return index
 		end
 	end
-	return false
+	return nil
+end
+
+local function isOccupied(state: PlayerState, slot: number): boolean
+	return findPedestalIndex(state, slot) ~= nil
+end
+
+local function getSlotIndex(slot: unknown): number?
+	if type(slot) == "number" and slot >= 1 and slot <= SLOT_COUNT and slot % 1 == 0 then
+		return slot
+	end
+	return nil
 end
 
 local function refreshPlacePrompts(base: Base, state: PlayerState?)
@@ -78,7 +98,7 @@ function BaseService.canDeposit(
 	slotIndex: number?
 ): (number?, string?)
 	if slotIndex ~= nil then
-		if not (slotIndex >= 1 and slotIndex <= SLOT_COUNT and slotIndex % 1 == 0) then
+		if not getSlotIndex(slotIndex) then
 			return nil, "Choose a pedestal from 1 to 10."
 		end
 		if isOccupied(state, slotIndex) then
@@ -175,11 +195,22 @@ function BaseService.rebirthState(state: PlayerState): (boolean, string)
 	return true, "Rebirth complete! Your income multiplier is " .. tier.cashMultiplier .. "x."
 end
 
-local function clearPlaced(player: Player)
-	local visuals = placed[player]
+local function clearPlacedSlot(player: Player, slot: number)
+	local slots = placed[player]
+	local visuals = slots and slots[slot]
 	if visuals then
 		for _, model in visuals do
 			model:Destroy()
+		end
+		slots[slot] = nil
+	end
+end
+
+local function clearPlaced(player: Player)
+	local slots = placed[player]
+	if slots then
+		for slot in slots do
+			clearPlacedSlot(player, slot)
 		end
 		placed[player] = nil
 	end
@@ -325,35 +356,38 @@ local function cloneCustomer(slot: number, anchor: BasePart): Model?
 	return customer
 end
 
+local function spawnPlacedBoba(player: Player, base: Base, slot: number, bobaId: string, mutation: string)
+	local anchor = base.anchors[slot]
+	local model = if anchor then bobaVisuals.cloneBoba(bobaId, mutation) else nil
+	if not model or not anchor then
+		return
+	end
+	local customer = cloneCustomer(slot, anchor)
+	local cupAnchor = customer and customer:FindFirstChild("CupAnchor", true)
+	local slots = placed[player] or {}
+	placed[player] = slots
+	local visuals = { model }
+	slots[slot] = visuals
+	if customer then
+		customer:SetAttribute("PedestalSlot", slot)
+		customer.Parent = placedBobas
+		table.insert(visuals, customer)
+	end
+	model:PivotTo(if cupAnchor and cupAnchor:IsA("BasePart") then cupAnchor.CFrame else anchor.CFrame)
+	model:SetAttribute("PedestalSlot", slot)
+	model.Parent = placedBobas
+end
+
 local function placeBoba(player: Player, state: PlayerState, base: Base, slot: number)
 	local carrying = state.carrying
 	if not carrying then
 		return
 	end
-
-	local anchor = base.anchors[slot]
-	local model = if anchor then bobaVisuals.cloneBoba(carrying.bobaId, carrying.mutation) else nil
-	if model and anchor then
-		local visuals = placed[player] or {}
-		placed[player] = visuals
-		local customer = cloneCustomer(slot, anchor)
-		local cupAnchor = customer and customer:FindFirstChild("CupAnchor", true)
-		if customer then
-			customer.Parent = placedBobas
-			table.insert(visuals, customer)
-		end
-		if cupAnchor and cupAnchor:IsA("BasePart") then
-			model:PivotTo(cupAnchor.CFrame)
-		else
-			model:PivotTo(anchor.CFrame)
-		end
-		model.Parent = placedBobas
-		table.insert(visuals, model)
-	end
+	spawnPlacedBoba(player, base, slot, carrying.bobaId, carrying.mutation)
 	BaseService.depositState(state, slot)
 	bobaVisuals.clearCarriedVisual(player)
 	refreshPlacePrompts(base, state)
-	local effectAnchor = anchor or base.collectZone
+	local effectAnchor = base.anchors[slot] or base.collectZone
 	if effectAnchor then
 		bobaVisuals.playBurst("DepositBurst", effectAnchor.CFrame)
 	end
@@ -361,6 +395,174 @@ local function placeBoba(player: Player, state: PlayerState, base: Base, slot: n
 	playerState.syncPlayer(player)
 	local boba = catalog.getBoba(carrying.bobaId)
 	playerState.sendToast(player, "Deposited " .. (if boba then boba.name else "a Boba") .. "!", "success")
+end
+
+local function getPlazaBase(player: Player): (PlayerState?, Base?)
+	local state = playerState.getState(player)
+	local root = playerState.getLivingRoot(player)
+	if not state or not root then
+		return nil, nil
+	end
+	if playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
+		playerState.sendToast(player, "Head back to the plaza first.", "warning")
+		return nil, nil
+	end
+	local base = getOwnedBase(player, state.baseId)
+	if not base then
+		playerState.sendToast(player, "You need a cafe base first.", "warning")
+	end
+	return state, base
+end
+
+function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	local price = 0
+	local mode = payload.mode
+	if mode == "carried" then
+		local carrying = state.carrying
+		if not carrying then
+			playerState.sendToast(player, "Grab a Boba to sell first.", "warning")
+			return
+		end
+		price = catalog.getSellPrice(carrying.bobaId, carrying.mutation)
+		state.carrying = nil
+		bobaVisuals.clearCarriedVisual(player)
+	elseif mode == "slot" then
+		local slot = getSlotIndex(payload.slotIndex)
+		if not slot then
+			playerState.sendToast(player, "Choose a pedestal from 1 to 10.", "warning")
+			return
+		end
+		local index = findPedestalIndex(state, slot)
+		if not index then
+			playerState.sendToast(player, "That pedestal is empty.", "warning")
+			return
+		end
+		local pedestal = state.pedestals[index]
+		price = catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)
+		table.remove(state.pedestals, index)
+		clearPlacedSlot(player, slot)
+	elseif mode == "all" then
+		if #state.pedestals == 0 then
+			playerState.sendToast(player, "Your pedestals are empty.", "warning")
+			return
+		end
+		for _, pedestal in state.pedestals do
+			price += catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)
+		end
+		table.clear(state.pedestals)
+		clearPlaced(player)
+	else
+		playerState.sendToast(player, "Choose which Boba to sell.", "warning")
+		return
+	end
+	state.cash += price
+	playerState.recalcStats(state)
+	if mode == "carried" then
+		playerState.applyWalkSpeed(player)
+	else
+		refreshPlacePrompts(base, state)
+	end
+	playerState.sendToast(player, "Sold for $" .. price .. "!", "success")
+	playerState.syncPlayer(player)
+end
+
+function BaseService.setShakeRng(rng: (() -> number)?)
+	shakeRng = rng
+end
+
+local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSelection?, string?)
+	if type(indices) ~= "table" then
+		return nil, "Choose 3 to 10 pedestals."
+	end
+	local list = indices :: { [number]: unknown }
+	local length = #list
+	if length < 3 or length > SLOT_COUNT then
+		return nil, "Choose 3 to 10 pedestals."
+	end
+	local selected: { [number]: boolean } = {}
+	local count, targetSlot, highestMutationIndex = 0, SLOT_COUNT, 0
+	local bobaId: string?
+	for key, value in list do
+		local position = getSlotIndex(key)
+		local slot = getSlotIndex(value)
+		if not position or position > length or not slot or selected[slot] then
+			return nil, "Choose different pedestals in a list."
+		end
+		local index = findPedestalIndex(state, slot)
+		if not index then
+			return nil, "Choose pedestals with Bobas."
+		end
+		local pedestal = state.pedestals[index]
+		if bobaId and bobaId ~= pedestal.bobaId then
+			return nil, "Choose matching Bobas."
+		end
+		bobaId = pedestal.bobaId
+		selected[slot] = true
+		count += 1
+		targetSlot = math.min(targetSlot, slot)
+		highestMutationIndex = math.max(highestMutationIndex, catalog.getMutationIndex(pedestal.mutation) or 0)
+	end
+	if count ~= length or not bobaId then
+		return nil, "Choose pedestals in a list with no gaps."
+	end
+	return {
+		slots = selected,
+		count = count,
+		targetSlot = targetSlot,
+		highestMutationIndex = highestMutationIndex,
+		bobaId = bobaId,
+	},
+		nil
+end
+
+function BaseService.shakeBobas(player: Player, payload: { [string]: unknown }, rng: (() -> number)?)
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	local selection, rejection = getShakeSelection(state, payload.slotIndices)
+	if not selection then
+		playerState.sendToast(player, rejection or "Choose Bobas to shake.", "warning")
+		return
+	end
+	local bobaId, targetSlot = selection.bobaId, selection.targetSlot
+	local boba = catalog.getBoba(bobaId)
+	local mutation = catalog.Mutations[selection.highestMutationIndex]
+	local nextMutation = mutation and catalog.getNextMutation(mutation.id)
+	if not boba or not nextMutation then
+		playerState.sendToast(player, "These Bobas can't upgrade further.", "warning")
+		return
+	end
+
+	local roll = if rng then rng() elseif shakeRng then shakeRng() else math.random()
+	local success = roll < catalog.getShakeSuccessChance(selection.count)
+	local result = if success then nextMutation.id else mutation.id
+	for index = #state.pedestals, 1, -1 do
+		local slot = state.pedestals[index].slot
+		if selection.slots[slot] then
+			table.remove(state.pedestals, index)
+			clearPlacedSlot(player, slot)
+		end
+	end
+	table.insert(state.pedestals, { slot = targetSlot, bobaId = bobaId, mutation = result, incomePerSec = 0 })
+	spawnPlacedBoba(player, base, targetSlot, bobaId, result)
+	refreshPlacePrompts(base, state)
+	playerState.recalcStats(state)
+	if success then
+		state.discovered[bobaId .. ":" .. result] = true
+		local anchor = base.anchors[targetSlot]
+		if anchor then
+			bobaVisuals.playBurst("DepositBurst", anchor.CFrame)
+		end
+		playerState.sendToast(player, "Shaker Success! Upgraded to " .. result .. " " .. boba.name .. "!", "success")
+	else
+		playerState.sendToast(player, "Shaker fizzled — kept 1 " .. boba.name .. "!", "warning")
+	end
+	playerState.syncPlayer(player)
 end
 
 function BaseService.deposit(player: Player, slotIndex: number?)
@@ -449,7 +651,11 @@ local function findOwnerLabel(base: Instance): (TextLabel | TextButton)?
 end
 
 local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): ProximityPrompt
-	local existing = anchor:FindFirstChild("PlacePrompt")
+	local promptParent = anchor:FindFirstChild("PromptPoint") or anchor
+	local existing = promptParent:FindFirstChild("PlacePrompt")
+	if (not existing or not existing:IsA("ProximityPrompt")) and promptParent ~= anchor then
+		existing = anchor:FindFirstChild("PlacePrompt")
+	end
 	local prompt = if existing and existing:IsA("ProximityPrompt") then existing else Instance.new("ProximityPrompt")
 	prompt.Name = "PlacePrompt"
 	prompt.ActionText = "Place"
@@ -475,7 +681,7 @@ local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): P
 			placeBoba(player, state, base, slot)
 		end
 	end)
-	prompt.Parent = anchor
+	prompt.Parent = promptParent
 	return prompt
 end
 
