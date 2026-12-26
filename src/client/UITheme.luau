@@ -14,6 +14,7 @@ export type Snapshot = {
 	index: Discoveries,
 	rushHourEndsAt: number?,
 	rushHourRemaining: number?,
+	baseId: string?,
 	baseIndex: number?,
 	ownedGear: { [string]: boolean },
 	rebirthRequiredBobas: { string }?,
