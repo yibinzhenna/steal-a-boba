@@ -5,6 +5,7 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Theme = require(script.Parent.UITheme)
+local GearModal = require(script.Parent.GearModal)
 local IndexModal = require(script.Parent.IndexModal)
 local RebirthModal = require(script.Parent.RebirthModal)
 local ShopModal = require(script.Parent.ShopModal)
@@ -119,7 +120,8 @@ function HUDController.start(deps: Deps)
 	toast.Size = UDim2.new(0.68, 0, 0, Theme.ToastHeight)
 	toast.BackgroundColor3 = palette.body
 	toast.BackgroundTransparency = 0.06
-	toast.TextTruncate = Enum.TextTruncate.AtEnd
+	toast.TextWrapped = true
+	Theme.fitText(toast, 20)
 	toast.Visible = false
 	Theme.round(toast, 10)
 	Theme.outline(toast, 3)
@@ -128,6 +130,7 @@ function HUDController.start(deps: Deps)
 	toastLimit.Parent = toast
 	local toastGeneration = 0
 
+	local gearShop = GearModal.create(modalLayer)
 	local speedShop = ShopModal.create(modalLayer, deps.requestUpgrade)
 	local shopRoot, _, shopContent, shopClose = Theme.modal(modalLayer, "ROBU\u{58} SHOP", palette.shop, 400, 244)
 	local shopHeading = Theme.label(shopContent, "COMING SOON!", 30)
@@ -178,10 +181,17 @@ function HUDController.start(deps: Deps)
 	local rushEndsAt: number? = nil
 	local menuButtons: { TextButton } = {}
 
+	local chaseClearance = 0
 	local function layout()
 		local compact = active ~= nil and hud.AbsoluteSize.X < Theme.CompactWidth
-		menuArea.Position = if compact then UDim2.fromOffset(10, 7) else UDim2.fromOffset(12, 12)
-		menuArea.Size = if compact then UDim2.new(1, -20, 0, 44) else UDim2.new(0, 100, 1, -107)
+		local menuOffset = if hud.AbsoluteSize.X < Theme.CompactWidth then chaseClearance else 0
+		menuArea.Position = if compact
+			then UDim2.fromOffset(10, 7 + menuOffset)
+			else UDim2.fromOffset(12, 12 + menuOffset)
+		menuArea.Size = if compact then UDim2.new(1, -20, 0, 44) else UDim2.new(0, 100, 1, -107 - menuOffset)
+		local modalOffset = if compact then chaseClearance else 0
+		modalLayer.Position = UDim2.fromOffset(0, modalOffset)
+		modalLayer.Size = UDim2.new(1, 0, 1, -modalOffset)
 		menu.FillDirection = if compact then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical
 		-- The top bar and safe-area insets can reduce the height available on short screens.
 		local buttonHeight, padding = 44, 7
@@ -195,7 +205,7 @@ function HUDController.start(deps: Deps)
 		for _, button in menuButtons do
 			button.Size = if compact then UDim2.new(0.2, -6, 0, 44) else UDim2.fromOffset(100, buttonHeight)
 		end
-		local messageTop = if compact then Theme.CompactMenuHeight else 0
+		local messageTop = chaseClearance + (if compact then Theme.CompactMenuHeight else 0)
 		banner.Parent = if compact then messages else hud
 		banner.Position = UDim2.new(0.5, 0, 0, messageTop + 3)
 		local toastTop = if banner.Visible then 3 + Theme.BannerHeight + Theme.MessageGap else Theme.MessageGap
@@ -262,6 +272,8 @@ function HUDController.start(deps: Deps)
 	bindModal("Codes", 4, palette.codes, codes)
 	bindModal("Settings", 5, palette.settings, settings)
 	shopDismiss.Activated:Connect(closeModal)
+	modals.GearShop = gearShop
+	gearShop.close.Activated:Connect(closeModal)
 	modals.SpeedShop = speedShop
 	speedShop.close.Activated:Connect(closeModal)
 	plus.Activated:Connect(function()
@@ -315,6 +327,10 @@ function HUDController.start(deps: Deps)
 
 	return {
 		openModal = openModal,
+		setChaseClearance = function(pixels: number)
+			chaseClearance = pixels
+			layout()
+		end,
 		setShakeEnabled = setShakeEnabled,
 		update = function(state: Theme.Snapshot)
 			snapshot = state
