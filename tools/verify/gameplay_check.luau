@@ -2423,6 +2423,184 @@ do
 	expect(namedBaristas[zones[3].Name]:GetPivot().Position.X == 5, "Other home parts sort by name")
 end
 
+do
+	local angles = Barista.computeStrideAngles
+	local chasing = angles(math.pi / 2, "chasing")
+	local returning = angles(math.pi / 2, "returning")
+	expect(chasing.leftHip > returning.leftHip and returning.leftHip > 0, "Chase stride is larger than return stride")
+	expect(chasing.torsoLean > returning.torsoLean and returning.torsoLean >= 0, "Chasing leans farther forward")
+	local waking = angles(math.pi / 2, "chasing", true)
+	expect(waking.torsoLean > 0 and waking.torsoLean <= 0.2, "Wake pose leans slightly forward")
+	for _, key in { "leftHip", "rightHip", "leftShoulder", "rightShoulder" } do
+		expect(waking[key] == 0, "Wake pose holds " .. key .. " at rest")
+	end
+
+	local function invalidAngle(pose: { [string]: number }): boolean
+		for _, angle in pose do
+			if not (math.abs(angle) <= 1) then
+				return true
+			end
+		end
+		return false
+	end
+
+	for _, state in { "chasing", "returning" } do
+		for _, phase in { math.pi / 2, 3 * math.pi / 2 } do
+			local pose = angles(phase, state)
+			expect(
+				pose.leftHip * pose.rightHip < 0
+					and pose.leftShoulder * pose.rightShoulder < 0
+					and pose.leftHip * pose.rightShoulder > 0
+					and pose.leftHip * pose.leftShoulder < 0,
+				state .. " limbs alternate with opposite-side arm and leg in sync"
+			)
+		end
+	end
+	for _, state in { "sleeping", "chasing", "returning" } do
+		for index = 0, 24 do
+			reject(invalidAngle(angles(index * math.pi / 12, state)), state .. " stays finite across the cycle")
+		end
+		reject(invalidAngle(angles(1e6, state)), state .. " stays bounded at a large phase")
+		reject(invalidAngle(angles(1e308, state)), state .. " stays bounded at a huge finite phase")
+		local zero = angles(0, state)
+		for _, invalid in { 0 / 0, math.huge, -math.huge, "invalid" } do
+			local pose = angles(invalid, state)
+			for key, expected in zero do
+				reject(pose[key] ~= expected, state .. " treats invalid phase as zero for " .. key)
+			end
+		end
+	end
+	local sleeping = angles(math.pi / 2, "sleeping")
+	for _, key in { "leftHip", "rightHip", "leftShoulder", "rightShoulder", "torsoLean" } do
+		expect(sleeping[key] == 0, "Sleep holds " .. key .. " at rest")
+	end
+	expect(math.abs(sleeping.headPitch) > 0 and math.abs(sleeping.headPitch) <= 0.12, "Sleep has a gentle head nod")
+	for key, expected in sleeping do
+		expect(angles(math.pi / 2, "unknown")[key] == expected, "Unknown state uses the sleeping pose for " .. key)
+	end
+end
+
+do
+	local strideMap = make("Folder", "StrideTestMap", nil)
+	local strideRunway = make("Folder", "Runway", strideMap)
+	local strideAssets = make("Folder", "Assets", nil)
+	local templates = make("Folder", "Baristas", strideAssets)
+	local spawned = make("Folder", "ActiveBaristas", nil)
+	local rest = CFrame.new(0.25, 0.5, -0.125)
+	local leftR6Rest = rest * CFrame.Angles(0, -math.pi / 2, 0)
+	local rightR6Rest = rest * CFrame.Angles(0, math.pi / 2, 0)
+	local r15Limbs = { "LeftHip", "RightHip", "LeftShoulder", "RightShoulder" }
+	for index = 1, 3 do
+		local id = catalog.Zones[index].id
+		local area = make("Folder", id, strideRunway)
+		part("NestSpot", area, 0, 0, 30)
+		part("Floor", area, 0, 0, 30).Size = Vector3.new(40, 1, 40)
+		local template = make("Model", id, templates)
+		template.PrimaryPart = part("HumanoidRootPart", template, 0, 0, 0)
+		make("Humanoid", "Humanoid", template)
+		local head = part("Head", template, 0, 2, 0)
+		if index == 1 then
+			for _, name in r15Limbs do
+				make("Motor6D", name, template.PrimaryPart).C0 = rest
+			end
+			make("Motor6D", "Left Hip", template.PrimaryPart).C0 = leftR6Rest
+			make("Motor6D", "Neck", head).C0 = rest
+			make("Motor6D", "Waist", template.PrimaryPart).C0 = rest
+		elseif index == 2 then
+			make("Motor6D", "Left Hip", template.PrimaryPart).C0 = leftR6Rest
+			make("Motor6D", "Right Hip", template.PrimaryPart).C0 = rightR6Rest
+			make("Folder", "LeftHip", template.PrimaryPart)
+		else
+			template:SetAttribute("Fallback", true)
+		end
+	end
+
+	local strideHeartbeat = signal()
+	local mainRunService, mainPlayers = engine.RunService, engine.Players
+	local targetRoot = part("TargetRoot", nil, 12, 0, 30)
+	local strideState = { carrying = { bobaId = "unknown" } :: { bobaId: string }? }
+	engine.RunService = { Heartbeat = strideHeartbeat }
+	engine.Players = {
+		GetPlayers = function()
+			return { player }
+		end,
+	}
+	local state = setmetatable({
+		getState = function()
+			return strideState
+		end,
+		getLivingRoot = function()
+			return targetRoot
+		end,
+	}, { __index = State })
+	loadService("BaristaAIService").init(catalog, state, Runway, strideMap, strideAssets, spawned)
+	engine.RunService, engine.Players = mainRunService, mainPlayers
+
+	local r15 = spawned[catalog.Zones[1].id]
+	local r6 = spawned[catalog.Zones[2].id]
+	local fallback = spawned[catalog.Zones[3].id]
+	local root = r15.PrimaryPart
+	local r6Left, r6Right = r6.PrimaryPart["Left Hip"], r6.PrimaryPart["Right Hip"]
+	local neck = r15.Head.Neck
+	local home = r15:GetPivot()
+	strideHeartbeat:Fire(0.2)
+	expect(root.LeftHip.C0 == rest and neck.C0 == rest, "The wake beat holds limbs and head at rest")
+	expect(root.Waist.C0.UpVector.Z < 0, "The wake beat tips the torso toward the front")
+	expect(r15.Humanoid:GetAttribute("MoveTarget") == nil, "The wake beat holds the rig in place")
+
+	tick(0.41)
+	strideHeartbeat:Fire(0.05)
+	local chase = Barista.computeStrideAngles(0.05 * 9, "chasing")
+	expect(
+		cframesMatch(root.LeftHip.C0, rest * CFrame.Angles(chase.leftHip, 0, 0))
+			and r15.Humanoid:GetAttribute("MoveTarget") == nil,
+		"R15 stride starts on local X between AI steps"
+	)
+	expect(
+		cframesMatch(r6Left.C0, leftR6Rest * CFrame.Angles(0, 0, -chase.leftHip))
+			and cframesMatch(r6Right.C0, rightR6Rest * CFrame.Angles(0, 0, chase.rightHip)),
+		"A partial R6 rig swings both mirrored hips on local Z"
+	)
+	expect(cframesMatch(root["Left Hip"].C0, leftR6Rest), "The unspaced Motor6D wins when both names exist")
+	local previous = root.LeftHip.C0
+	strideHeartbeat:Fire(0.05)
+	reject(cframesMatch(root.LeftHip.C0, previous), "Successive substep Heartbeats cannot leave the stride frozen")
+	for _, name in r15Limbs do
+		reject(cframesMatch(root[name].C0, rest), name .. " swings while chasing")
+	end
+
+	r15:PivotTo(home * CFrame.new(6, 0, 0))
+	strideState.carrying = nil
+	strideHeartbeat:Fire(0.2)
+	local returning = Barista.computeStrideAngles(0.2 * 6, "returning")
+	expect(
+		cframesMatch(root.LeftHip.C0, rest * CFrame.Angles(returning.leftHip, 0, 0))
+			and cframesMatch(root.Waist.C0, rest * CFrame.Angles(-returning.torsoLean, 0, 0)),
+		"Returning applies the calmer stride and lean"
+	)
+	for _, name in r15Limbs do
+		reject(cframesMatch(root[name].C0, rest), name .. " swings while returning")
+	end
+	r15:PivotTo(home)
+	strideHeartbeat:Fire(0.2)
+	for _, name in { "LeftHip", "RightHip", "LeftShoulder", "RightShoulder", "Waist" } do
+		expect(root[name].C0 == rest and cframesMatch(root[name].C0, rest), name .. " exactly restores its authored C0")
+	end
+	expect(
+		cframesMatch(neck.C0, rest * CFrame.Angles(Barista.computeStrideAngles(0.2 * 1.8, "sleeping").headPitch, 0, 0))
+			and neck.C0 ~= rest,
+		"Sleeping applies only a small Neck offset"
+	)
+	reject(
+		fallback:FindFirstChildWhichIsA("Motor6D", true),
+		"A jointless fallback stays jointless after animation steps"
+	)
+	r6Left:Destroy()
+	r15:Destroy()
+	strideHeartbeat:Fire(0.2)
+	expect(cframesMatch(r6Right.C0, rightR6Rest), "Heartbeat tolerates a destroyed joint and a destroyed rig")
+end
+
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
 local heartbeatStart = assert(string.find(baristaSource, "Heartbeat:Connect", 1, true))
 reject(string.find(baristaSource, "Instance.new", heartbeatStart, true), "Barista steps never create Instances")
