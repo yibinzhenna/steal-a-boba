@@ -11,10 +11,10 @@ type Deps = {
 local BoothPrompts = {}
 local TAG = "BoothPrompt"
 local modalKeys: { [string]: string } = {
-	TreadmillZone = "Shop",
+	TreadmillZone = "SpeedShop",
 	SellBooth = "Rebirth",
 	BobaShakerBooth = "Index",
-	GearBooth = "Shop",
+	GearBooth = "SpeedShop",
 }
 
 local function findBooths(): Instance?

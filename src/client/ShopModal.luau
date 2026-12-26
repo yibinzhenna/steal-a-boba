@@ -8,7 +8,7 @@ local palette = Theme.Palette
 local ShopModal = {}
 
 function ShopModal.create(parent: Instance, requestUpgrade: () -> ())
-	local root, _, content, close = Theme.modal(parent, "Shop", palette.shop, 520, 315)
+	local root, _, content, close = Theme.modal(parent, "SPEED SHOP", palette.shop, 520, 315)
 	local speed = Theme.panel(content, "SpeedUpgrade", palette.tile, 12, 3)
 	speed.Size = UDim2.new(1, 0, 0, 89)
 
