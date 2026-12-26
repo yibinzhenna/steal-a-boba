@@ -23,10 +23,13 @@ type Barista = {
 local STEP_INTERVAL = 0.2
 local BONK_DISTANCE = 5
 local BONK_COOLDOWN = 1.5
+local TUMBLE_DURATION = 0.6
 local HOME_DISTANCE = 2
 local CHASE_SPEED_MULTIPLIER = 1.18
 
 local playerState: StateService
+local tumbleTokens: { [Humanoid]: number } = {}
+local nextTumbleToken = 0
 
 local BaristaAIService = {}
 
@@ -43,8 +46,9 @@ function BaristaAIService.decideTarget(baristaZone: Zone, carriers: { Carrier },
 		if not carrier.carrying or not playerState.isOnRunway(z, safeZoneZ) then
 			continue
 		end
-		-- Floor bounds take priority. A floorless zone uses the carried Boba's catalog zone.
-		local inZone = if minZ and maxZ then z > minZ and z <= maxZ else carrier.originZoneId == baristaZone.id
+		local inZone = if carrier.originZoneId ~= nil
+			then carrier.originZoneId == baristaZone.id
+			else minZ ~= nil and maxZ ~= nil and z > minZ and z <= maxZ
 		if inZone then
 			local distance = (carrier.position - baristaZone.position).Magnitude
 			if distance < minDistance then
@@ -57,6 +61,53 @@ end
 
 function BaristaAIService.canContactBonk(distance: number, now: number, lastBonkAt: number?): boolean
 	return distance <= BONK_DISTANCE and (lastBonkAt == nil or now - lastBonkAt >= BONK_COOLDOWN)
+end
+
+function BaristaAIService.knockbackVelocity(baristaPos: Vector3, playerPos: Vector3): Vector3
+	local lateral = (playerPos.X - baristaPos.X) * 0.25
+	-- Normalize in scalar precision to avoid overflow in Vector3 magnitude for large offsets.
+	lateral = if lateral == lateral then math.clamp(lateral, -2e38, 2e38) else 0
+	local scale = 37 / math.sqrt(lateral * lateral + 1)
+	return Vector3.new(lateral * scale, 18, -scale)
+end
+
+function BaristaAIService.applyTumble(humanoid: Humanoid)
+	if humanoid.Parent == nil or humanoid.Health <= 0 then
+		return
+	end
+	nextTumbleToken += 1
+	local token = nextTumbleToken
+	tumbleTokens[humanoid] = token
+	humanoid.PlatformStand = true
+	task.delay(TUMBLE_DURATION, function()
+		if tumbleTokens[humanoid] ~= token then
+			return
+		end
+		tumbleTokens[humanoid] = nil
+		if humanoid.Parent and humanoid.Health > 0 then
+			humanoid.PlatformStand = false
+			pcall(function()
+				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
+		end
+	end)
+end
+
+local function applyBonk(player: Player, baristaPosition: Vector3)
+	local character = player.Character
+	if not character then
+		return
+	end
+	local root = playerState.getCharacterRoot(character) or character.PrimaryPart
+	if root then
+		pcall(function()
+			root.AssemblyLinearVelocity = BaristaAIService.knockbackVelocity(baristaPosition, root.Position)
+		end)
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		BaristaAIService.applyTumble(humanoid)
+	end
 end
 
 local function createAlert(
@@ -305,6 +356,7 @@ function BaristaAIService.init(
 			if target and BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt) then
 				if runway.dropCarriedBoba(target.player, "barista", CFrame.new(target.position), BONK_COOLDOWN) then
 					barista.lastBonkAt = now
+					applyBonk(target.player, barista.zone.position)
 					target.carrying = false
 					target = nil
 				end
