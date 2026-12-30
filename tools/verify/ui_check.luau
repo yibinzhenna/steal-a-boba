@@ -2218,7 +2218,15 @@ local function checkRushAnimation(clientSources: Sources)
 		end
 	end
 	local title = query(rush, "Text", "RUSH HOUR!")
-	local subtitle = query(rush, "Text", "3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN")
+	for _, label in labels do
+		local lowerText = string.lower(label.Text)
+		assert(not string.find(lowerText, "3x", 1, true), "Rush banner must not contain 3X")
+		assert(
+			not string.find(lowerText, "rare bobas 2.5x more often", 1, true),
+			"Rush banner must not contain the old subtitle"
+		)
+	end
+	local subtitle = query(rush, "Text", "2X+ MUTATIONS • MORE RARE BOBAS")
 	assert(
 		#labels == 2 and title.TextSize > subtitle.TextSize and subtitle.TextWrapped,
 		"Rush copy must have a smaller wrapping subtitle"
@@ -3257,9 +3265,9 @@ for _, mutation in
 			"Rush banner must pass input through with no box",
 		},
 		{
-			"3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN",
-			"3X MUTATIONS",
-			"missing 3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN",
+			"2X+ MUTATIONS • MORE RARE BOBAS",
+			"2X MUTATIONS • MORE RARE BOBAS",
+			"missing 2X+ MUTATIONS • MORE RARE BOBAS",
 		},
 		{ "popIn:Play()", "", "Rush pop must tween above normal scale" },
 		{ "tween:Play()", "", "Rush banner must tween both text fades" },
@@ -3268,6 +3276,27 @@ for _, mutation in
 do
 	reject("HUDController.luau", mutation[1], mutation[2], mutation[3], checkRushAnimation)
 end
+reject(
+	"HUDController.luau",
+	"2X+ MUTATIONS • MORE RARE BOBAS",
+	"2X+ MUTATIONS • MORE RARE BOBAS 3X",
+	"Rush banner must not contain 3X",
+	checkRushAnimation
+)
+reject(
+	"HUDController.luau",
+	"2X+ MUTATIONS • MORE RARE BOBAS",
+	"3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN",
+	"Rush banner must not contain 3X",
+	checkRushAnimation
+)
+reject(
+	"HUDController.luau",
+	"2X+ MUTATIONS • MORE RARE BOBAS",
+	"2X+ MUTATIONS • RARE BOBAS 2.5X MORE OFTEN",
+	"Rush banner must not contain the old subtitle",
+	checkRushAnimation
+)
 reject("HUDController.luau", "messageTop + 5", "5", "Rush pop must clear RUN!! and the chase badge", checkUrgency)
 reject(
 	"HUDController.luau",
