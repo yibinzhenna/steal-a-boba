@@ -12,6 +12,7 @@ local HUDController = require(script.HUDController)
 local BoothPrompts = require(script.BoothPrompts)
 local TutorialArrows = require(script.TutorialArrows)
 local HeistUrgency = require(script.HeistUrgency)
+local SoundController = require(script.SoundController)
 
 local function matchingField(data: { [string]: any }, accepts: (any) -> boolean, ...: string): any
 	for index = 1, select("#", ...) do
@@ -280,6 +281,10 @@ end
 local events: { [string]: RemoteEvent? } = {}
 local stopCollectSigns = styleCollectSigns()
 local player = Players.LocalPlayer
+local sound = SoundController.start()
+Theme.setButtonClickHandler(function()
+	sound.play("Click")
+end)
 local function isShakeEnabled(): boolean
 	return player:GetAttribute("CameraShakeEnabled") ~= false
 end
@@ -299,6 +304,8 @@ local hud = HUDController.start({
 		return root ~= nil and root:IsA("BasePart") and root.Position.Z <= HeistUrgency.getSafeZoneZ()
 	end,
 	initialShakeEnabled = isShakeEnabled(),
+	isSoundEnabled = sound.isEnabled,
+	setSoundEnabled = sound.setEnabled,
 	setShakeEnabled = function(enabled)
 		urgency.setShakeEnabled(enabled)
 		player:SetAttribute("CameraShakeEnabled", enabled)
@@ -390,6 +397,27 @@ local function bindRemote(remote: Instance)
 				message = rawget(details, "message") or rawget(details, "text")
 				kind = kind or rawget(details, "kind")
 			end
+			if type(message) == "string" then
+				local cue: SoundController.Cue? = SoundController.cueForToast(message)
+				if cue ~= nil then
+					sound.play(cue)
+					if cue == "Place" then
+						hud.pulseIncome()
+					elseif cue == "Upgrade" then
+						hud.pulseSpeed()
+					elseif cue == "Collect" or cue == "Sell" then
+						-- The server confirms earnings here. Save loads and passive income only sync state.
+						local amount = tonumber(
+							string.match(message, "^Collected (.+) cash%.$")
+								or string.match(message, "^Sold for %$(.+)!$")
+								or ""
+						)
+						if amount and amount > 0 then
+							hud.pulseCash()
+						end
+					end
+				end
+			end
 			if
 				type(message) == "string"
 				and message ~= ""
@@ -463,6 +491,8 @@ bindExistingFolder()
 
 script.Destroying:Connect(function()
 	shakeChanged:Disconnect()
+	Theme.setButtonClickHandler(nil)
+	sound.destroy()
 	stopCollectSigns()
 	hud.destroy()
 	folderAdded:Disconnect()
