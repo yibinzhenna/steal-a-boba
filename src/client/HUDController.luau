@@ -55,6 +55,8 @@ local REVEAL_POP_TIME = 0.16
 local REVEAL_SETTLE_TIME = 0.14
 local REVEAL_HOLD_TIME = 3
 local REVEAL_FADE_TIME = 0.35
+local SPEED_PLUS_FACE = 30
+local SPEED_PLUS_GAP = 7
 local SETTING_SEND_INTERVAL = 0.25
 local SETTING_ECHO_TIMEOUT = 2
 
@@ -92,6 +94,16 @@ local function messageLine(
 	stroke.Thickness = 2.5
 	stroke.Parent = label
 	return label, stroke
+end
+
+local function statLabel(parent: Frame, text: string, size: number, color: Color3): (TextLabel, UITextSizeConstraint)
+	local label = Theme.label(parent, text, size)
+	label.TextColor3 = color
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextStrokeTransparency = 1
+	local stroke = Theme.outline(label, 3)
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	return label, Theme.fitText(label, size)
 end
 
 local function labelPulse(label: TextLabel, peak: number): () -> ()
@@ -132,41 +144,24 @@ function HUDController.start(deps: Deps)
 	local footer = layer(hud, "Footer", 1)
 	footer.AnchorPoint = Vector2.new(0, 1)
 	footer.Position = UDim2.new(0, 12, 1, -10)
-	footer.Size = UDim2.new(1, -24, 0, 84)
 
 	local stats = layer(footer, "Stats", 1)
-	-- Keep the middle 40% clear for the native Backpack, including room for the outlines.
-	stats.Size = UDim2.new(0.3, -8, 1, 0)
 	local speedRow = layer(stats, "SpeedRow", 1)
-	speedRow.Size = UDim2.new(1, 0, 0, 44)
-	local speedLimit = Instance.new("UISizeConstraint")
-	speedLimit.MaxSize = Vector2.new(132, 44)
-	speedLimit.Parent = speedRow
-	local speed = Theme.label(speedRow, "Speed 16", 22)
-	speed.Size = UDim2.new(1, -48, 0, 43)
-	speed.TextXAlignment = Enum.TextXAlignment.Left
-	speed.TextColor3 = palette.speed
-	Theme.fitText(speed, 22)
-	local plus = Theme.button(speedRow, "+", palette.shop, 28)
-	plus.AnchorPoint = Vector2.new(1, 0)
-	plus.Position = UDim2.fromScale(1, 0)
-	plus.Size = UDim2.fromOffset(Theme.MinTouchTarget, Theme.MinTouchTarget)
+	local speed, speedLimit = statLabel(speedRow, "Speed 16", 32, palette.speed)
+	local plus = Theme.menuButton(speedRow, "+", palette.shop, 23, SPEED_PLUS_FACE)
+	plus.AnchorPoint = Vector2.new(0, 0.5)
+	local function positionPlus()
+		-- Center the face within the hit target while keeping its edge next to the rendered text.
+		local hitWidth = plus.Size.X.Offset
+		local hitPadding = (hitWidth - SPEED_PLUS_FACE) / 2
+		local textEdge = math.ceil(speed.TextBounds.X) + SPEED_PLUS_GAP - hitPadding
+		local rightmost = math.max(0, speedRow.Size.X.Offset - hitWidth)
+		plus.Position = UDim2.new(0, math.min(textEdge, rightmost), 0.5, 0)
+	end
+	speed:GetPropertyChangedSignal("TextBounds"):Connect(positionPlus)
 
-	local cash = Theme.label(stats, "$0", 29)
-	cash.Position = UDim2.fromOffset(0, 44)
-	cash.Size = UDim2.new(1, 0, 0, 24)
-	cash.TextColor3 = palette.cash
-	cash.TextXAlignment = Enum.TextXAlignment.Left
-	Theme.fitText(cash, 29)
-	local cashLimit = Instance.new("UISizeConstraint")
-	cashLimit.MaxSize = Vector2.new(142, 29)
-	cashLimit.Parent = cash
-	local income = Theme.label(stats, "+$0/s", 17)
-	income.Position = UDim2.fromOffset(0, 70)
-	income.Size = UDim2.new(1, 0, 0, 16)
-	income.TextColor3 = palette.cash
-	income.TextXAlignment = Enum.TextXAlignment.Left
-	Theme.fitText(income, 17)
+	local cash, cashLimit = statLabel(stats, "$0", 42, palette.cash)
+	local income, incomeLimit = statLabel(stats, "+$0/s", 24, palette.cash)
 	local pulseCash = labelPulse(cash, 1.07)
 	local pulseIncome = labelPulse(income, 1.05)
 	local pulseSpeed = labelPulse(speed, 1.04)
@@ -465,26 +460,57 @@ function HUDController.start(deps: Deps)
 			then math.max(Theme.thumbstickHeight(size), Theme.JumpZone.height, Theme.BackpackZone.height) + 8
 			else 10
 		footer.Position = UDim2.new(0, 12, 1, -controlBottom)
-		stats.Size = if phone then UDim2.fromOffset(if portrait then 112 else 132, 84) else UDim2.new(0.3, -8, 1, 0)
+		local touchStackHeight = 5 * Theme.MinTouchTarget
+		local compactTouchStack = touch and not phone and size.Y - controlBottom - 132 - 20 < touchStackHeight + 28
+		local speedHeight = if phone or compactTouchStack then 44 else 46
+		local cashHeight = if phone then 34 elseif compactTouchStack then 47 else 52
+		local incomeHeight = if phone then 22 elseif compactTouchStack then 27 else 30
+		local footerHeight = speedHeight + cashHeight + incomeHeight + 4
+		local hitSize = if touch then Theme.MinTouchTarget else 30
+		footer.Size = UDim2.new(1, -24, 0, footerHeight)
+		-- Leave room for the stat pulses and their outlines before the Backpack lane.
+		stats.Size = if phone
+			then UDim2.fromOffset(if portrait then 114 else 136, footerHeight)
+			else UDim2.new(0.28, -12, 1, 0)
+		-- The speed row sits above the native touch controls and can extend past the cash lines.
+		-- On mouse layouts the row can share Drop's height, so stop short of its left edge.
+		local rowWidth = if portrait
+			then math.min(224, size.X - 24)
+			elseif compactLandscape then math.min(228, size.X * 0.4 - 12)
+			elseif touch then size.X * 0.4 - 12
+			else math.min(size.X * 0.4 - 12, size.X * 0.5 - 78)
+		if compactLandscape and chaseClearance > 0 then
+			-- The chase badge is centered on the screen, including any asymmetric hardware insets.
+			local topLeft, bottomRight = GuiService:GetGuiInset()
+			local centerShift = (bottomRight.X - topLeft.X) / 2
+			local badgeLeft = size.X * 0.5 + centerShift - 136
+			rowWidth = math.min(rowWidth, size.X * 0.5 - 156, badgeLeft - 16)
+		end
+		speedRow.Size = UDim2.fromOffset(math.max(0, math.floor(rowWidth)), speedHeight)
+		local plusSpace = (hitSize + SPEED_PLUS_FACE) / 2 + SPEED_PLUS_GAP
+		speed.Size = UDim2.new(1, -plusSpace, 1, 0)
+		speedLimit.MaxTextSize = if portrait then 23 elseif phone then 25 else 32
+		plus.Size = UDim2.fromOffset(hitSize, hitSize)
+		positionPlus()
+		cash.Position = UDim2.fromOffset(0, speedHeight + 2)
+		cash.Size = UDim2.new(1, 0, 0, cashHeight)
+		cashLimit.MaxTextSize = if portrait then 27 elseif phone then 30 else 42
+		income.Position = UDim2.fromOffset(0, speedHeight + cashHeight + 4)
+		income.Size = UDim2.new(1, 0, 0, incomeHeight)
+		incomeLimit.MaxTextSize = if portrait then 19 elseif phone then 20 else 24
 		local bannerHeight = if compactLandscape then 24 else Theme.BannerHeight
 		local toastHeight = if compactLandscape then 29 else Theme.ToastHeight
 		local messageWidth = if phone and not portrait then math.min(410, size.X - 304) else size.X - 24
-		banner.Size = if phone
-			then UDim2.fromOffset(messageWidth, bannerHeight)
-			elseif touch then UDim2.fromOffset(math.min(size.X * 0.86, size.X - 240), bannerHeight)
-			else UDim2.new(0.86, 0, 0, bannerHeight)
-		toast.Size = if phone then UDim2.fromOffset(messageWidth, toastHeight) else UDim2.new(0.68, 0, 0, toastHeight)
-		local menuTop = if portrait then chaseClearance + 7 else 7
-		menuArea.Position = if phone then UDim2.fromOffset(10, menuTop) else UDim2.fromOffset(12, 12)
-		menuArea.Size = if phone
-			then UDim2.new(1, -20, 0, 48)
-			elseif touch then UDim2.fromOffset(
-				100,
-				math.max(248, size.Y - controlBottom - footer.Size.Y.Offset - 20)
-			)
-			else UDim2.new(0, 100, 1, -107)
+		local menuTop = if portrait then chaseClearance + 7 elseif phone then 7 elseif compactTouchStack then 2 else 12
+		local menuBottomGap = if compactTouchStack then 2 else 8
+		local menuHeight = size.Y - controlBottom - footerHeight - menuTop - menuBottomGap
+		menuArea.Position = UDim2.fromOffset(if phone then 10 else 12, menuTop)
+		menuArea.Size = if phone then UDim2.new(1, -20, 0, 48) else UDim2.fromOffset(92, menuHeight)
 		menu.Parent = if phone then nil else menuArea
-		menu.Padding = UDim.new(0, 7)
+		menu.Padding = UDim.new(
+			0,
+			if compactTouchStack then math.clamp(math.floor((menuHeight - touchStackHeight) / 4), 0, 7) else 7
+		)
 		for index, button in menuButtons do
 			if phone then
 				local buttonWidth = if portrait then math.floor((size.X - 52) / 5) else 62
@@ -496,7 +522,7 @@ function HUDController.start(deps: Deps)
 				button.Size = UDim2.fromOffset(buttonWidth, 48)
 			else
 				button.Position = UDim2.fromOffset(0, 0)
-				button.Size = UDim2.fromOffset(100, 44)
+				button.Size = UDim2.fromOffset(92, if touch then Theme.MinTouchTarget else 38)
 			end
 		end
 		local messageTop = if portrait
@@ -536,9 +562,45 @@ function HUDController.start(deps: Deps)
 		if rush.Visible and not compactLandscape then
 			messageTop += math.ceil(RUSH_HEIGHT * RUSH_POP_SCALE) + 8
 		end
-		banner.Position = UDim2.new(0.5, 0, 0, messageTop + 3)
+		local bannerTop = messageTop + 3
+		local buttonHeight = if touch then Theme.MinTouchTarget else 38
+		local stackHeight = 5 * buttonHeight + 4 * menu.Padding.Offset
+		local stackTop = menuTop + (menuHeight - stackHeight) / 2
+		local bannerBottom = bannerTop + bannerHeight + 4
+		local bannerReachesMenu = size.X * 0.07 < 108
+		if not phone and bannerReachesMenu and bannerTop <= stackTop and bannerBottom > stackTop then
+			local roomBelow = menuTop + menuHeight - bannerBottom
+			if roomBelow >= 5 * buttonHeight then
+				local padding = math.min(menu.Padding.Offset, math.floor((roomBelow - 5 * buttonHeight) / 4))
+				menu.Padding = UDim.new(0, padding)
+				stackHeight = 5 * buttonHeight + 4 * padding
+				stackTop = menuTop + (menuHeight - stackHeight) / 2
+				-- Moving the top of the menu area moves its centered stack half as far.
+				local menuShift = math.max(0, 2 * (bannerBottom - stackTop))
+				menuArea.Position = UDim2.fromOffset(12, menuTop + menuShift)
+				menuArea.Size = UDim2.fromOffset(92, menuHeight - menuShift)
+				stackTop += menuShift / 2
+			end
+		end
+		local bannerBesideMenu = bannerTop < stackTop + stackHeight and bannerBottom > stackTop
+		local speedTop = size.Y - controlBottom - footerHeight
+		local speedLaneWidth = size.X - 2 * (12 + speedRow.Size.X.Offset + 4)
+		local function landscapeMessageWidth(top: number, height: number): number
+			if compactLandscape and top < speedTop + speedHeight and top + height > speedTop then
+				return math.min(messageWidth, speedLaneWidth)
+			end
+			return messageWidth
+		end
+		banner.Size = if phone
+			then UDim2.fromOffset(landscapeMessageWidth(bannerTop, bannerHeight), bannerHeight)
+			elseif bannerBesideMenu then UDim2.fromOffset(math.min(size.X * 0.86, size.X - 216), bannerHeight)
+			else UDim2.new(0.86, 0, 0, bannerHeight)
+		banner.Position = UDim2.new(0.5, 0, 0, bannerTop)
 		local toastTop = if banner.Visible then 3 + bannerHeight + Theme.MessageGap else Theme.MessageGap
 		local toastAtBottom = compactLandscape and active ~= nil
+		toast.Size = if phone
+			then UDim2.fromOffset(landscapeMessageWidth(toastTop + messageTop, toastHeight), toastHeight)
+			else UDim2.new(0.68, 0, 0, toastHeight)
 		toast.Position = if toastAtBottom
 			then UDim2.new(0.5, 0, 1, -toastHeight - 8)
 			else UDim2.new(0.5, 0, 0, messageTop + toastTop)
@@ -656,8 +718,8 @@ function HUDController.start(deps: Deps)
 
 	local function bindModal(label: string, order: number, color: Color3, modal: Modal): TextButton
 		modals[label] = modal
-		local button = Theme.button(menuArea, label, color, 21)
-		Theme.fitText(button, 21)
+		local button = Theme.menuButton(menuArea, label, color, 18)
+		Theme.fitText(button, 18)
 		button.LayoutOrder = order
 		table.insert(menuButtons, button)
 		button.Activated:Connect(function()
@@ -672,7 +734,10 @@ function HUDController.start(deps: Deps)
 	end
 
 	bindModal("Shop", 1, palette.shop, shop)
-	badge = Theme.badge(bindModal("Index", 2, palette.index, indexModal))
+	local indexBadge = Theme.badge(bindModal("Index", 2, palette.index, indexModal))
+	indexBadge.Size = UDim2.fromOffset(20, 20)
+	indexBadge.Position = UDim2.new(1, 5, 0, -5)
+	badge = indexBadge
 	bindModal("Rebirth", 3, palette.rebirth, rebirth)
 	bindModal("Codes", 4, palette.codes, codes)
 	bindModal("Settings", 5, palette.settings, settings)

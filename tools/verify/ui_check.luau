@@ -754,6 +754,7 @@ local function mockInstances(viewport: Vector2)
 			Position = roblox.UDim2.fromOffset(0, 0),
 			Size = roblox.UDim2.fromOffset(0, 0),
 			AbsoluteSize = viewport,
+			TextBounds = roblox.Vector2.zero,
 			ZIndex = 1,
 			Visible = true,
 			Interactable = true,
@@ -971,7 +972,47 @@ local function checkNativeZones(bounds: any, safe: any, label: string)
 	end
 end
 
-local function menuGeometry(menu: any, bounds: any, phone: boolean): { any }
+local function checkFlatButton(face: any, color: Color3)
+	assert(not face:FindFirstChildWhichIsA("UIGradient"), "HUD button must have flat fill without gloss")
+	assert(face.BackgroundColor3 == color and face.BackgroundTransparency == 0, "HUD button fill")
+	local corner = query(face, "ClassName", "UICorner")
+	assert(corner.CornerRadius == roblox.UDim.new(0, 4), "HUD button must have 4px corners")
+	local outline = query(face, "ClassName", "UIStroke")
+	assert(
+		outline.ApplyStrokeMode == roblox.Enum.ApplyStrokeMode.Border
+			and outline.Color == theme.Palette.outline
+			and outline.Thickness >= 2.5
+			and outline.Thickness <= 3,
+		"HUD button must have a dark border"
+	)
+	local edge = query(face, "Name", "InnerEdge")
+	local edgeStroke = query(edge, "ClassName", "UIStroke")
+	assert(
+		edge.Position == roblox.UDim2.fromOffset(2, 2)
+			and edge.Size == roblox.UDim2.new(1, -4, 1, -4)
+			and edge.BackgroundTransparency == 1
+			and edgeStroke.Thickness == 1
+			and edgeStroke.Color.R >= color.R
+			and edgeStroke.Color.G > color.G
+			and edgeStroke.Color.B > color.B,
+		"HUD button must have a thin light inner edge"
+	)
+	local lip = query(face, "Name", "BottomLip")
+	assert(
+		lip.Position.Y == roblox.UDim.new(1, -4)
+			and lip.Size.Y == roblox.UDim.new(0, 3)
+			and lip.BackgroundColor3.R < color.R
+			and lip.BackgroundColor3.G < color.G
+			and lip.BackgroundColor3.B < color.B,
+		"HUD button must have a solid dark bottom lip"
+	)
+end
+
+local function menuGeometry(menu: any, area: any): { any }
+	local bounds = rect(menu, area)
+	local phone = area.width < 550 or area.height < 480
+	assert(type(area.touch) == "boolean", "menu viewport must specify touch input")
+	local touch = area.touch
 	local layout = menu:FindFirstChildWhichIsA("UIListLayout")
 	if phone then
 		assert(not layout, "phone menu must use explicit slots")
@@ -995,12 +1036,21 @@ local function menuGeometry(menu: any, bounds: any, phone: boolean): { any }
 		local button = query(menu, "Text", text)
 		assert(button.LayoutOrder == index, "menu button order")
 		local buttonBounds = rect(button, bounds)
-		checkTouchTarget(buttonBounds)
+		if phone or touch then
+			checkTouchTarget(buttonBounds)
+		else
+			assert(buttonBounds.height == 38, "mouse menu buttons must be 38px tall")
+		end
+		if not phone then
+			assert(buttonBounds.width == 92, "desktop menu buttons must be 92px wide")
+		end
 		checkReadable(button)
+		assert(query(button, "ClassName", "UITextSizeConstraint").MaxTextSize == 18, "menu text must fit up to 18px")
+		checkFlatButton(button, theme.Palette[string.lower(text)])
 		table.insert(result, buttonBounds)
 	end
 	if not phone then
-		assert(bounds.x == 12 and bounds.width == 100, "desktop menu left gutter")
+		assert(bounds.x == 12 and bounds.width == 92, "desktop menu left gutter")
 		local step = result[1].height + layout.Padding.Offset
 		local height = step * 4 + result[1].height
 		for index, buttonBounds in result do
@@ -1098,7 +1148,7 @@ local function screenAreas(width: number, height: number, topInset: number?)
 	local bottom = if width == 812 then 21 elseif touch then 12 else 0
 	local top = topInset or (if width == 812 then 48 else 36)
 	local device = { x = left, y = 0, width = width - left - right, height = height - bottom }
-	local core = { x = left, y = top, width = device.width, height = device.height - top }
+	local core = { x = left, y = top, width = device.width, height = device.height - top, touch = touch }
 	return core, device, touch
 end
 
@@ -1120,7 +1170,7 @@ local function checkOpenModalToast(gui: any, area: any, root: any)
 	assert(not messages.Active and not toast.Active and not toast.Interactable, "toast must pass input through")
 	assert(contains(area, toastBounds) and separate(toastBounds, close), "toast must fit and clear the fixed X")
 	local menu = query(gui, "Name", "MenuArea")
-	for _, button in menuGeometry(menu, rect(menu, area), isPhone(area)) do
+	for _, button in menuGeometry(menu, area) do
 		assert(separate(toastBounds, button), "modal toast must clear the menu")
 	end
 end
@@ -1134,7 +1184,13 @@ local function syncModalGeometry(gui: any, area: any)
 	end
 end
 
-local function startHUD(clientSources: Sources, width: number, height: number, topInset: number?)
+local function startHUD(
+	clientSources: Sources,
+	width: number,
+	height: number,
+	topInset: number?,
+	trackButtonClicks: boolean?
+)
 	local core, device, touch = screenAreas(width, height, topInset)
 	local newInstance = mockInstances(roblox.Vector2.new(core.width, core.height))
 	local replicated = newInstance("ReplicatedStorage")
@@ -1272,6 +1328,12 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 		}
 	do
 		modules[name] = luau.load(clientSources[name .. ".luau"], { environment = environment })()
+	end
+	if trackButtonClicks then
+		services.buttonClicks = 0
+		modules.UITheme.setButtonClickHandler(function()
+			services.buttonClicks += 1
+		end)
 	end
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
@@ -1537,6 +1599,9 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	local grabText = "Cross the line and grab a Boba!"
 	local returnText = "Place on an empty pedestal in YOUR CAFE!"
 	assert(tutorial.Visible and tutorial.Text == grabText, "tutorial must show the grab instructions")
+	if not phone and (not touch or area.height >= 500) then
+		assert(math.abs(tutorial.Size.X.Scale - 0.86) < 0.001, "resting desktop tutorial must use 86% of the viewport")
+	end
 	local introCarry = normalize({ carrying = true, tutorialStep = "return" })
 	hud.update(introCarry)
 	assert(not tutorial.Visible, "carrying on the runway must hide the tutorial")
@@ -1609,21 +1674,87 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	local statsNode = query(footerNode, "Name", "Stats")
 	local stats = rect(statsNode, footer)
 	local speedRow = query(statsNode, "Name", "SpeedRow")
+	local rowBounds = rect(speedRow, stats)
+	local speedLabel = query(speedRow, "Text", "Speed 16")
+	local cashLabel = query(statsNode, "Text", "$0")
+	local incomeLabel = query(statsNode, "Text", "+$0/s")
+	assert(contains(area, stats) and contains(area, rowBounds), "stats must fit")
+	local portrait = phone and area.width < 550
+	local function checkStat(label: any, parent: any, maxSize: number, sampleWidth: number)
+		checkReadable(label)
+		local bounds = rect(label, parent)
+		assert(
+			query(label, "ClassName", "UITextSizeConstraint").MaxTextSize == maxSize
+				and bounds.height >= math.ceil(maxSize * 1.1)
+				and bounds.width >= sampleWidth,
+			"stat box must fit its target text size"
+		)
+		local stroke = label:FindFirstChildWhichIsA("UIStroke")
+		assert(
+			stroke
+				and stroke.ApplyStrokeMode == roblox.Enum.ApplyStrokeMode.Contextual
+				and stroke.Color == theme.Palette.outline
+				and stroke.Thickness >= 2.5
+				and stroke.Thickness <= 3
+				and label.TextStrokeTransparency == 1,
+			"stat must have a dark contextual stroke with legacy stroke off"
+		)
+		return bounds
+	end
+	local speedTarget = if portrait then 23 elseif phone then 25 else 32
+	local normalWidth = math.ceil(speedTarget * 5.3)
+	local decimalWidth = math.ceil(speedTarget * 7.3)
+	local speedBounds = checkStat(speedLabel, rowBounds, speedTarget, math.max(normalWidth, decimalWidth))
+	local cashTarget = if portrait then 27 elseif phone then 30 else 42
+	local cashBounds = checkStat(cashLabel, stats, cashTarget, math.ceil(cashTarget * 4.2))
+	local incomeTarget = if portrait then 19 elseif phone then 20 else 24
+	checkStat(incomeLabel, stats, incomeTarget, math.ceil(incomeTarget * 3.1))
 	local plus = query(speedRow, "Text", "+")
-	local speedButton = rect(plus, rect(speedRow, stats))
-	assert(contains(area, stats), "stats must fit")
+	local face = query(plus, "Name", "ButtonFace")
+	checkFlatButton(face, theme.Palette.shop)
+	assert(
+		plus.BackgroundTransparency == 1 and plus.TextTransparency == 1 and not face.Interactable,
+		"plus face must pass input through"
+	)
+
+	-- Lune does not render glyphs. Simulate both samples, a long value that fills the box,
+	-- and stale bounds from before a resize to exercise the position clamp.
+	for _, textWidth in { normalWidth, decimalWidth, speedBounds.width, rowBounds.width } do
+		speedLabel.TextBounds = roblox.Vector2.new(textWidth, 20)
+		speedLabel:GetPropertyChangedSignal("TextBounds"):Fire()
+		local speedButton = rect(plus, rowBounds)
+		if touch then
+			checkTouchTarget(speedButton)
+		end
+		local visiblePlus = rect(face, speedButton)
+		assert(
+			visiblePlus.width == 30
+				and visiblePlus.height == 30
+				and visiblePlus.x == math.min(
+					rowBounds.x + textWidth + 7,
+					rowBounds.x + rowBounds.width - (speedButton.width + 30) / 2
+				)
+				and math.abs(visiblePlus.y + visiblePlus.height / 2 - rowBounds.y - rowBounds.height / 2) < 0.01,
+			"visible plus must be 30px square and follow the rendered speed text"
+		)
+		assert(contains(rowBounds, speedButton) and separate(speedButton, cashBounds), "plus must fit above cash")
+		if touch then
+			checkNativeZones(speedButton, device, "Speed +")
+		end
+	end
 	if touch then
-		checkTouchTarget(speedButton)
 		checkNativeZones(stats, device, "stats")
-		checkNativeZones(speedButton, device, "Speed +")
+		checkNativeZones(rowBounds, device, "speed row")
 	else
-		assert(stats.x + stats.width <= width * 0.3, "desktop stats must clear Backpack")
 		assert(footer.y + footer.height == area.y + area.height - 10, "desktop footer must keep its native position")
+	end
+	if not phone then
+		assert(stats.x + stats.width <= area.x + area.width * 0.3, "desktop stats must clear Backpack")
 	end
 
 	local function checkMenu()
 		local menuRect = rect(menu, area)
-		local buttons = menuGeometry(menu, menuRect, phone)
+		local buttons = menuGeometry(menu, area)
 		assert(contains(area, menuRect), "menu area must stay within the viewport")
 		for index, bounds in buttons do
 			assert(contains(menuRect, bounds), "five-button menu must fit without clipping")
@@ -1653,6 +1784,13 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	query(shopContent, "Text", "Special Robux items, boosts & perks are brewing! Come back soon.")
 	local shopX = query(shopHeader, "Text", "X")
 	local shopClose = query(shopContent, "Text", "Close")
+	for _, button in { shopX, shopClose } do
+		assert(
+			query(button, "ClassName", "UICorner").CornerRadius == roblox.UDim.new(0, 11)
+				and button:FindFirstChildWhichIsA("UIGradient"),
+			"modal buttons must retain their rounded gloss"
+		)
+	end
 	assert(shopClose.ClassName == "TextButton" and shopX.ClassName == "TextButton", "Shop needs both close buttons")
 	for _, child in shopRoot:GetDescendants() do
 		if child.ClassName == "TextButton" or child.ClassName == "ImageButton" then
@@ -2751,7 +2889,7 @@ local function checkEffectLayout(hud: any, hudGui: any, services: any, hudArea: 
 				end
 			end
 		end
-		for _, neighbor in menuGeometry(menu, rect(menu, hudArea), isPhone(hudArea)) do
+		for _, neighbor in menuGeometry(menu, hudArea) do
 			assert(separate(bounds, neighbor), "effect reveal must clear the menu")
 		end
 		assert(not drop or not drop.Visible or separate(bounds, rect(drop, device)), "effect reveal must clear Drop")
@@ -3146,7 +3284,7 @@ local function checkUrgency(
 	end
 	local tutorial = rect(query(hudLayer, "Name", "TutorialBanner"), hudArea)
 	local toastBounds = rect(toast, hudArea)
-	local neighbors = menuGeometry(menu, rect(menu, hudArea), isPhone(hudArea))
+	local neighbors = menuGeometry(menu, hudArea)
 	for _, bounds in neighbors do
 		assert(
 			separate(bounds, tutorial) and separate(bounds, toastBounds),
@@ -3154,6 +3292,7 @@ local function checkUrgency(
 		)
 	end
 	table.insert(neighbors, statsBounds)
+	table.insert(neighbors, rowBounds)
 	for _, bounds in { bannerBounds, badgeBounds, dropBounds, tutorial, toastBounds } do
 		assert(contains(device, bounds), "urgency controls and messages must fit in the safe area")
 		for _, hudBounds in neighbors do
@@ -3178,7 +3317,7 @@ local function checkUrgency(
 			)
 		end
 		assert(not drop.Visible or separate(bounds, dropBounds), "Rush pop must clear Drop")
-		for _, neighbor in menuGeometry(menu, rect(menu, hudArea), isPhone(hudArea)) do
+		for _, neighbor in menuGeometry(menu, hudArea) do
 			assert(separate(bounds, neighbor), "Rush pop must clear menu")
 		end
 		assert(separate(bounds, statsBounds), "Rush pop must clear stats")
@@ -3264,7 +3403,7 @@ local function checkUrgency(
 		assert(separate(revealBounds, rect(neighbor, hudArea)), "reveal must clear " .. neighbor.Name)
 	end
 	assert(not drop.Visible or separate(revealBounds, dropBounds), "reveal must clear Drop with weather")
-	for _, neighbor in menuGeometry(menu, rect(menu, hudArea), phone) do
+	for _, neighbor in menuGeometry(menu, hudArea) do
 		assert(separate(revealBounds, neighbor), "reveal must clear the menu with weather")
 	end
 	hud.openModal("GearShop")
@@ -3561,24 +3700,30 @@ end
 
 local function checkPressSquish(clientSources: Sources)
 	for _, width in { 375, 1280 } do
-		local hud, gui, services = startHUD(clientSources, width, 720)
-		local button = query(query(gui, "Name", "MenuArea"), "Text", "Settings")
-		local scale = query(button, "ClassName", "UIScale")
-		local size = button.Size
+		local hud, gui, services = startHUD(clientSources, width, 720, nil, true)
+		local stats = query(query(query(gui, "Name", "HUD"), "Name", "Footer"), "Name", "Stats")
+		local settings = query(query(gui, "Name", "MenuArea"), "Text", "Settings")
+		local plus = query(query(stats, "Name", "SpeedRow"), "Text", "+")
 		local touch = width == 375
 		local input = {
 			UserInputType = if touch then roblox.Enum.UserInputType.Touch else roblox.Enum.UserInputType.MouseButton1,
 		}
-		button.MouseEnter:Fire()
-		services.advance(0.13)
-		assert(scale.Scale == (if touch then 1 else 1.035), "hover must only scale on desktop")
-		button.InputBegan:Fire(input)
-		services.advance(0.13)
-		assert(scale.Scale == 0.94 and button.Size == size, "touch and mouse presses must squish without resizing")
-		button.InputEnded:Fire(input)
-		button.MouseLeave:Fire()
-		services.advance(0.13)
-		assert(scale.Scale == 1, "button must return to resting scale after release")
+		for index, button in { settings, plus } do
+			local scale = query(button, "ClassName", "UIScale")
+			local size = button.Size
+			button.MouseEnter:Fire()
+			services.advance(0.13)
+			assert(scale.Scale == (if touch then 1 else 1.035), "hover must only scale on desktop")
+			button.InputBegan:Fire(input)
+			services.advance(0.13)
+			assert(scale.Scale == 0.94 and button.Size == size, "touch and mouse presses must squish without resizing")
+			button.InputEnded:Fire(input)
+			button.MouseLeave:Fire()
+			services.advance(0.13)
+			assert(scale.Scale == 1, "button must return to resting scale after release")
+			button.Activated:Fire()
+			assert(services.buttonClicks == index, "HUD buttons must play the click sound")
+		end
 		hud.destroy()
 	end
 end
@@ -4378,7 +4523,7 @@ local function checkRotation(clientSources: Sources)
 			"rotation must keep the Index open and reflow its grid"
 		)
 		local menuBounds = rect(menu, area)
-		menuGeometry(menu, menuBounds, phone)
+		menuGeometry(menu, area)
 		for _, root in modals:GetChildren() do
 			local modalBody = query(root, "Name", "Body")
 			local bounds = rect(modalBody, rect(root, rect(modals, area)))
@@ -4541,7 +4686,7 @@ local function checkEventBanner(clientSources: Sources, width: number?, height: 
 		assert(scale.Scale > 1, "weather banner must pop")
 		local bounds = rect(slot, area)
 		assert(contains(area, bounds), "weather pop must fit the safe area")
-		for _, button in menuGeometry(menu, rect(menu, area), isPhone(area)) do
+		for _, button in menuGeometry(menu, area) do
 			assert(separate(bounds, button), "weather pop must clear the menu")
 		end
 		services.advance(3.61)
@@ -5043,6 +5188,7 @@ checkHUD(sources, 375, 667, 58)
 checkHUD(sources, 812, 375)
 checkHUD(sources, 812, 375, 58)
 checkHUD(sources, 800, 600)
+checkHUD(sources, 800, 528)
 checkBoothModals(sources, 1280, 720)
 checkBoothModals(sources, 667, 375)
 checkBoothModals(sources, 375, 667)
@@ -5075,6 +5221,41 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+for _, mutation in
+	{
+		{ "HUDController.luau", "else 52", "else 24", "stat box must fit its target text size" },
+		{
+			"HUDController.luau",
+			"stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual\n\treturn label, Theme.fitText",
+			"stroke:Destroy()\n\treturn label, Theme.fitText",
+			"stat must have a dark contextual stroke",
+		},
+		{
+			"UITheme.luau",
+			'assert(button:FindFirstChildWhichIsA("UIGradient")):Destroy()',
+			"do end",
+			"HUD button must have flat fill without gloss",
+		},
+		{ "UITheme.luau", "Theme.round(face, 4)", "Theme.round(face, 11)", "HUD button must have 4px corners" },
+	}
+do
+	reject(mutation[1], mutation[2], mutation[3], mutation[4], function(changed)
+		checkHUD(changed, 1280, 720)
+	end)
+end
+reject(
+	"HUDController.luau",
+	"speed.Size = UDim2.new(1, -plusSpace, 1, 0)",
+	"speedRow.Size = UDim2.fromOffset(148, speedHeight)\n\tspeed.Size = UDim2.new(1, -((hitSize + 30) / 2 + 12), 1, 0)",
+	"stat box must fit its target text size"
+)
+reject(
+	"HUDController.luau",
+	"local hitSize = if touch then Theme.MinTouchTarget else 30",
+	"local hitSize = if touch then 43 else 30",
+	"touch target must be at least 44px"
+)
 
 reject(
 	"init.client.luau",
@@ -6303,8 +6484,8 @@ reject(
 )
 reject(
 	"HUDController.luau",
-	"chaseClearance + 7 else 7",
-	"7 else 7",
+	"then chaseClearance + 7 elseif phone",
+	"then 7 elseif phone",
 	"gameplay menu and stats must clear the urgency controls",
 	checkUrgency
 )
