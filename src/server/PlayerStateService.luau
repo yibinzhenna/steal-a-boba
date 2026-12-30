@@ -21,7 +21,7 @@ export type PlayerState = {
 	tutorialDone: boolean,
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
-	settings: { cameraShake: boolean },
+	settings: { cameraShake: boolean, gearVisible: boolean },
 }
 
 export type Snapshot = PlayerState & { rushHourRemaining: number, isRushHour: boolean, cashPerSecond: number }
@@ -69,7 +69,7 @@ function PlayerStateService.createState(): PlayerState
 		tutorialDone = false,
 		ownedGear = ownedGear,
 		equippedShoe = nil,
-		settings = { cameraShake = true },
+		settings = { cameraShake = true, gearVisible = true },
 	}
 end
 
