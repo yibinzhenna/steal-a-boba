@@ -10,6 +10,7 @@ type StateService = typeof(require(script.Parent.PlayerStateService))
 type Carrying = typeof(assert(require(script.Parent.PlayerStateService).createState().carrying, "Carrying type"))
 type Rng = () -> number
 type EventOptions = { clock: (() -> number)?, rng: Rng? }
+type SignLabel = TextLabel | TextButton
 type CarryOrigin = { zone: Zone, pad: BasePart?, cframe: CFrame, snowEligible: boolean, chaseSeconds: number }
 
 type GrabCheck = {
@@ -86,6 +87,7 @@ local effectRevealed: RemoteEvent
 local effectWeld: WeldConstraint
 local carriedToolTemplate: Tool
 local rushHourSign: Instance?
+local rushHourTitles: { [SignLabel]: boolean } = {}
 local swingAtBarista: ((Vector3, number, number) -> boolean)?
 local players: Players
 local weather: typeof(EventService.new(function()
@@ -171,7 +173,26 @@ local function signIsParented(sign: Instance): boolean
 	return sign.Parent ~= nil
 end
 
-local function updateRushHourSign(remaining: number, isRushHour: boolean)
+local function writeSignLabel(label: SignLabel, text: string, scaleText: boolean)
+	if label:IsA("TextLabel") then
+		if scaleText and not label.TextScaled then
+			label.TextScaled = true
+		end
+		if label.Text ~= text then
+			label.Text = text
+		end
+		return
+	end
+	local button = label :: TextButton
+	if scaleText and not button.TextScaled then
+		button.TextScaled = true
+	end
+	if button.Text ~= text then
+		button.Text = text
+	end
+end
+
+local function updateRushHourSign(elapsed: number)
 	local sign = rushHourSign
 	if sign then
 		-- The verifier invalidates destroyed Instance handles.
@@ -185,22 +206,63 @@ local function updateRushHourSign(remaining: number, isRushHour: boolean)
 		sign = map:FindFirstChild("RushHourSign") or (runway and runway:FindFirstChild("RushHourSign"))
 		rushHourSign = sign
 	end
-	local label = sign and sign:FindFirstChild("CountdownLabel", true)
-	if label and not (label:IsA("TextLabel") or label:IsA("TextButton")) then
-		label = label:FindFirstChildWhichIsA("TextLabel", true)
-	end
-	if not label then
+	if not sign then
+		table.clear(rushHourTitles)
 		return
 	end
-	local text = RunwayService.formatRushHourCountdown(remaining, isRushHour)
-	if label:IsA("TextLabel") then
-		if label.Text ~= text then
-			label.Text = text
+
+	local titles: { [SignLabel]: boolean } = {}
+	local countdowns: { SignLabel } = {}
+	for _, descendant in sign:GetDescendants() do
+		if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+			if rushHourTitles[descendant] then
+				titles[descendant] = true
+			elseif string.match(string.upper(descendant.Text), "^%s*RUSH HOUR%s*$") then
+				local surface = descendant:FindFirstAncestorWhichIsA("SurfaceGui")
+				if surface and (surface == sign or surface:IsDescendantOf(sign)) then
+					titles[descendant] = true
+				end
+			end
+			if descendant.Name == "CountdownLabel" then
+				table.insert(countdowns, descendant)
+			end
+		elseif descendant.Name == "CountdownLabel" then
+			local label = descendant:FindFirstChildWhichIsA("TextLabel", true)
+			if label then
+				table.insert(countdowns, label)
+			end
 		end
-		return
 	end
-	if label:IsA("TextButton") and label.Text ~= text then
-		label.Text = text
+	-- Keep titles already rewritten by the server, and release labels no longer on the sign.
+	rushHourTitles = titles
+
+	local remaining, isRushHour = RunwayService.rushHourAt(elapsed)
+	local hasTitles = next(titles) ~= nil
+	if hasTitles then
+		local title = "RUSH HOUR"
+		if not isRushHour then
+			local eventId, eventRemaining = weather.getState()
+			local event = EventCatalog.getEvent(eventId)
+			if event then
+				title = string.upper(event.name)
+				remaining = eventRemaining
+			else
+				title = "NEXT EVENT IN"
+				local _, phase = cycleAt(elapsed)
+				local weatherStart = EventService.Tuning.startSeconds
+				if phase < weatherStart then
+					remaining = math.min(remaining, math.ceil(weatherStart - phase))
+				end
+			end
+		end
+		for label in titles do
+			writeSignLabel(label, title, true)
+		end
+	end
+
+	local text = RunwayService.formatRushHourCountdown(remaining, isRushHour and not hasTitles)
+	for _, label in countdowns do
+		writeSignLabel(label, text, false)
 	end
 end
 
@@ -1353,6 +1415,7 @@ function RunwayService.init(
 	carriedToolTemplate.RequiresHandle = true
 	carriedToolTemplate:SetAttribute("CarriedBobaTool", true)
 	rushHourSign = nil
+	table.clear(rushHourTitles)
 	players = game:GetService("Players")
 
 	local runway = map:FindFirstChild("Runway")
@@ -1413,12 +1476,13 @@ function RunwayService.init(
 	playerState.setRushHourProvider(function()
 		return RunwayService.rushHourAt(clock() - cycleStartedAt)
 	end)
-	updateRushHourSign(NORMAL_SECONDS, false)
+	updateRushHourSign(0)
 	fillZones(false)
 	task.spawn(function()
 		while true do
 			task.wait(REVEAL_INTERVAL)
 			weather.update()
+			updateRushHourSign(clock() - cycleStartedAt)
 			for player, visual in carriedVisuals do
 				RunwayService.revealCarriedEffect(player)
 				if visual.inHand and visual.character == player.Character then
@@ -1443,14 +1507,12 @@ function RunwayService.init(
 			task.wait(1)
 			local now = clock()
 			local elapsed = now - cycleStartedAt
-			local cycle = cycleAt(elapsed)
-			local remaining, isRushHour = RunwayService.rushHourAt(elapsed)
+			local cycle, _, isRushHour = cycleAt(elapsed)
 			local currentRushCycle = if isRushHour then cycle else nil
 			local phaseChanged = currentRushCycle ~= rushCycle
 			local rushStarted = phaseChanged and isRushHour
 			local storm = rushStarted and weather.rollStorm()
 			weather.update()
-			updateRushHourSign(remaining, isRushHour)
 			if phaseChanged then
 				rushCycle = currentRushCycle
 				for _, player in players:GetPlayers() do

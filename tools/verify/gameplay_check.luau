@@ -5456,6 +5456,69 @@ persistence.verifyWeather()
 persistence.verifyModifiers("SnowDay")
 persistence.verify()
 
+do
+	local cycleStart = 100 + (math.floor((clock - 100) / 300) + 1) * 300
+	local function at(phase: number)
+		tick(cycleStart + phase - clock)
+	end
+	local function face(sign: any, faceName: string, titleClass: string, titleText: string): (any, any)
+		local gui = make("SurfaceGui", faceName, sign)
+		gui.Face = if faceName == "Front" then roblox.Enum.NormalId.Front else roblox.Enum.NormalId.Back
+		local title = make(titleClass, "EventTitle", gui)
+		title.Text = titleText
+		title.TextScaled = false
+		local timer = if titleClass == "TextLabel"
+			then make("TextButton", "CountdownLabel", gui)
+			else make("TextLabel", "Timer", make("Folder", "CountdownLabel", gui))
+		return title, timer
+	end
+
+	rushSign:Destroy()
+	local sign = make("Part", "RushHourSign", map)
+	local frontTitle, frontTimer = face(sign, "Front", "TextLabel", "  rush Hour ")
+	local backTitle, backTimer = face(sign, "Back", "TextButton", "RUSH HOUR")
+	local function checkSign(title: string, timer: string)
+		expect(frontTitle.Text == title and backTitle.Text == title, "Event title on both faces at " .. timer)
+		expect(frontTimer.Text == timer and backTimer.Text == timer, "Event timer on both faces at " .. timer)
+	end
+
+	at(0)
+	checkSign("NEXT EVENT IN", "01:30")
+	expect(frontTitle.TextScaled and backTitle.TextScaled, "Event titles scale on both faces")
+	at(89.9)
+	checkSign("NEXT EVENT IN", "00:01")
+	persistence.weatherRandom.value = 0.9
+	at(90)
+	checkSign("LUCKY RAINBOW", "01:00")
+	at(149.9)
+	checkSign("LUCKY RAINBOW", "00:01")
+	at(150)
+	checkSign("NEXT EVENT IN", "01:30")
+	at(240)
+	checkSign("RUSH HOUR", "01:00")
+	at(300)
+	checkSign("NEXT EVENT IN", "01:30")
+
+	sign:Destroy()
+	at(301)
+	sign = make("Part", "RushHourSign", runwayMap)
+	local title, timer = face(sign, "Front", "TextLabel", "Rush Hour")
+	at(302)
+	expect(title.Text == "NEXT EVENT IN" and timer.Text == "01:28", "Replacement sign resolves under Map.Runway")
+	expect(title.TextScaled, "Replacement sign title scales")
+	local movedTitle, otherTimer = face(sign, "Back", "TextButton", "rush hour")
+	at(303)
+	expect(movedTitle.Text == "NEXT EVENT IN" and otherTimer.Text == "01:27", "An added face joins the event clock")
+	title:Destroy()
+	movedTitle.Parent = map
+	at(304)
+	expect(timer.Text == "03:56" and otherTimer.Text == "03:56", "Removing both titles restores both legacy timers")
+	at(540)
+	expect(movedTitle.Text == "NEXT EVENT IN", "A title moved out of the sign is no longer written")
+	expect(timer.Text == "RUSH HOUR! 01:00", "Legacy timer keeps the Rush Hour prefix")
+	movedTitle:Destroy()
+end
+
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
 local heartbeatStart = assert(string.find(baristaSource, "Heartbeat:Connect", 1, true))
 reject(string.find(baristaSource, "Instance.new", heartbeatStart, true), "Barista steps never create Instances")
