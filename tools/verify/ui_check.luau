@@ -61,6 +61,7 @@ local payloadRequests = {
 	ShakeBobas = "requestShake",
 	BuyGear = "requestBuyGear",
 	EquipGear = "requestEquipGear",
+	UpdateSetting = "requestSetting",
 }
 local shopTitle = "ROBUX SHOP"
 local speedShopTitle = "SPEED SHOP"
@@ -114,7 +115,7 @@ end
 local function validateRemotes(sources: Sources)
 	local requests: { [string]: number } = {}
 	local function checkEvent(name: string)
-		assert(definitions[name] == "RemoteEvent", "unknown remote " .. name)
+		assert(name == "UpdateSetting" or definitions[name] == "RemoteEvent", "unknown remote " .. name)
 	end
 	for file, source in sources do
 		for name in string.gmatch(source, "remote%.Name%s*==%s*['\"]([^'\"]+)['\"]") do
@@ -128,7 +129,12 @@ local function validateRemotes(sources: Sources)
 		end
 		for name in string.gmatch(source, "Remotes%.getRemote%s*%(%s*['\"]([^'\"]+)['\"]") do
 			checkEvent(name)
+			assert(name ~= "UpdateSetting", "UpdateSetting lookup must not yield")
 		end
+		assert(
+			not string.find(source, ":WaitForChild%s*%(%s*['\"]UpdateSetting['\"]"),
+			"UpdateSetting lookup must not yield"
+		)
 		for name in string.gmatch(source, "%.Remotes%.([%w_]+)") do
 			checkEvent(name)
 		end
@@ -1083,6 +1089,9 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	local services: { [string]: any } = {
 		ReplicatedStorage = replicated,
 		advance = advance,
+		now = function()
+			return clock
+		end,
 		timers = timers,
 		TweenService = {
 			Create = function(_, target, duration, goals)
@@ -1191,13 +1200,19 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 			table.insert(requests.shakes, payload)
 		end,
 		initialShakeEnabled = true,
+		hasSettingsRemote = function()
+			return false
+		end,
+		requestSetting = function()
+			error("Settings must stay local without UpdateSetting")
+		end,
 		setShakeEnabled = function(enabled)
 			table.insert(shakeChanges, enabled)
 		end,
 	})
 	local gui = query(playerGui, "Name", "BobaHUD")
 	syncModalGeometry(gui, core)
-	return hud, gui, services, newInstance, environment, shakeChanges, requests
+	return hud, gui, services, newInstance, environment, shakeChanges, requests, modules.HUDController
 end
 
 local function checkArrowTrail(clientSources: Sources)
@@ -1564,6 +1579,36 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	settingsButton.Activated:Fire()
 	assert(settingsRoot.Visible and not shopRoot.Visible, "Settings must replace the open Shop modal")
 	local toggle = query(settingsContent, "Text", "Camera Shake: ON")
+	local gearToggle = query(settingsContent, "Text", "Show Gear: ON")
+	local layout = settingsContent:FindFirstChildWhichIsA("UIListLayout")
+	assert(
+		layout and layout.SortOrder == roblox.Enum.SortOrder.LayoutOrder and gearToggle.LayoutOrder > toggle.LayoutOrder,
+		"Show Gear must be below Camera Shake"
+	)
+	assert(
+		gearToggle.ClassName == "TextButton"
+			and gearToggle.BackgroundColor3 == toggle.BackgroundColor3
+			and gearToggle.Font == toggle.Font
+			and gearToggle.Size == toggle.Size
+			and toggle.Size.Y.Offset == 48,
+		"Settings toggles must share the same 48px button style"
+	)
+	local settingsBounds = rect(settingsBody, rect(settingsRoot, rect(modals, area)))
+	local contentBounds = rect(settingsContent, settingsBounds)
+	local padding = settingsContent:FindFirstChildWhichIsA("UIPadding")
+	assert(
+		contentBounds.height
+			>= toggle.Size.Y.Offset
+				+ gearToggle.Size.Y.Offset
+				+ layout.Padding.Offset
+				+ padding.PaddingTop.Offset
+				+ padding.PaddingBottom.Offset,
+		"both Settings rows must fit in the scroll window"
+	)
+	gearToggle.Activated:Fire()
+	assert(tostring(gearToggle.Text) == "Show Gear: OFF", "Settings must turn gear visibility off")
+	gearToggle.Activated:Fire()
+	assert(tostring(gearToggle.Text) == "Show Gear: ON", "Settings must turn gear visibility on")
 	toggle.Activated:Fire()
 	assert(
 		tostring(toggle.Text) == "Camera Shake: OFF" and shakeChanges[1] == false,
@@ -3099,9 +3144,9 @@ local function checkUrgency(
 end
 
 local function checkRemoteBinding(clientSources: Sources)
-	local hud, gui = startHUD(clientSources, 375, 667)
-	local toastLabel = query(query(gui, "Name", "Messages"), "Name", "Toast")
-	local rush = query(query(gui, "Name", "Messages"), "Name", "RushHourBanner")
+	local hud, gui, hudServices, _, _, _, _, controller = startHUD(clientSources, 375, 667)
+	local playerGui = gui.Parent
+	hud.destroy()
 	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
 	assert(
 		normalizeSnapshot(nil).isRushHour == false
@@ -3111,6 +3156,15 @@ local function checkRemoteBinding(clientSources: Sources)
 			and normalizeSnapshot({ isRushHour = true }).isRushHour == true,
 		"Rush state must normalize to a boolean"
 	)
+	for _, payload in { {}, { settings = false }, { settings = { cameraShake = 0, gearVisible = "false" } } } do
+		local settings = normalizeSnapshot(payload).settings
+		assert(
+			settings.cameraShake == true and settings.gearVisible == true,
+			"missing or invalid settings default to ON"
+		)
+	end
+	local partial = normalizeSnapshot({ settings = { cameraShake = false } }).settings
+	assert(partial.cameraShake == false and partial.gearVisible == true, "settings default independently")
 	local newInstance = mockInstances(roblox.Vector2.zero)
 	local replicated = newInstance("ReplicatedStorage")
 	local folder = newInstance("Folder")
@@ -3134,7 +3188,10 @@ local function checkRemoteBinding(clientSources: Sources)
 	local lastCash = 0
 	local clientScript = newInstance("LocalScript")
 	local player = newInstance("Player")
-	player.WaitForChild = function() end
+	player.WaitForChild = function(_, name)
+		assert(name == "PlayerGui", "UpdateSetting lookup must not yield")
+		return playerGui
+	end
 	player:SetAttribute("CameraShakeEnabled", false)
 	local initialShake: boolean? = nil
 	local lastHudShake: boolean? = nil
@@ -3167,11 +3224,13 @@ local function checkRemoteBinding(clientSources: Sources)
 					payloadCallbacks.EquipGear = deps.requestEquipGear
 					payloadCallbacks.SellBoba = deps.requestSell
 					payloadCallbacks.ShakeBobas = deps.requestShake
+					hud = controller.start(deps)
 					return {
 						openModal = openModal,
-						destroy = function() end,
+						destroy = hud.destroy,
 						setShakeEnabled = function(value)
 							lastHudShake = value
+							hud.setShakeEnabled(value)
 						end,
 						update = function(snapshot)
 							stateUpdates += 1
@@ -3235,6 +3294,13 @@ local function checkRemoteBinding(clientSources: Sources)
 		},
 	})
 	wiring()
+	gui = query(playerGui, "Name", "BobaHUD")
+	local toastLabel = query(query(gui, "Name", "Messages"), "Name", "Toast")
+	local rush = query(query(gui, "Name", "Messages"), "Name", "RushHourBanner")
+	local settingsRoot = query(query(gui, "Name", "Modals"), "Name", "SettingsModal")
+	local settingsContent = query(query(settingsRoot, "Name", "Body"), "Name", "Content")
+	local shake = query(settingsContent, "Text", "Camera Shake: OFF")
+	local gear = query(settingsContent, "Text", "Show Gear: ON")
 	assert(initialShake == false, "startup Settings must read the local attribute")
 	local changeShake = assert(toggleShake, "Settings must receive the shake preference callback")
 	changeShake(true)
@@ -3309,12 +3375,23 @@ local function checkRemoteBinding(clientSources: Sources)
 	end
 	folder.ChildAdded:Fire(stateSync)
 	replicated.ChildAdded:Fire(folder)
-	stateSync.OnClientEvent:Fire({ cash = 123, isRushHour = true })
+	stateSync.OnClientEvent:Fire({
+		cash = 123,
+		isRushHour = true,
+		settings = { cameraShake = false, gearVisible = false },
+	})
 	assert(
 		stateUpdates == 1 and arrowUpdates == 1 and urgencyUpdates == 1 and lastCash == 123,
 		"late folder must listen once and normalize"
 	)
 	assert(not rush.Visible, "initial true StateSync must skip the Rush banner")
+	assert(
+		shake.Text == "Camera Shake: OFF"
+			and gear.Text == "Show Gear: OFF"
+			and player:GetAttribute("CameraShakeEnabled") == false
+			and lastUrgencyShake == false,
+		"joining StateSync must restore both settings and apply camera shake to urgency"
+	)
 
 	local newStateSync = newInstance("RemoteEvent")
 	newStateSync.Name = "StateSync"
@@ -3358,6 +3435,83 @@ local function checkRemoteBinding(clientSources: Sources)
 	expectUrgencyToast(bonk, "warning")
 	toast.OnClientEvent:Fire("Rush Hour has ended.")
 	assert(toastLabel.Visible and toastLabel.Text == "Rush Hour has ended.", "HUD must display the Rush end toast")
+
+	local settingsSync = newInstance("RemoteEvent")
+	settingsSync.Name = "StateSync"
+	settingsSync.Parent = newFolder
+	newFolder.ChildAdded:Fire(settingsSync)
+	hud.openModal("Settings")
+	shake.Activated:Fire()
+	gear.Activated:Fire()
+	settingsSync.OnClientEvent:Fire({})
+	assert(
+		shake.Text == "Camera Shake: OFF" and gear.Text == "Show Gear: OFF",
+		"missing UpdateSetting must keep taps local through StateSync"
+	)
+
+	local updateSetting = newInstance("RemoteEvent")
+	updateSetting.Name = "UpdateSetting"
+	local sent = {}
+	updateSetting.FireServer = function(_, ...)
+		local payload = ...
+		assert(select("#", ...) == 1 and type(payload) == "table", "UpdateSetting must send one table")
+		local fields = 0
+		for field in payload do
+			assert(field == "key" or field == "value", "UpdateSetting must send exactly key and value")
+			fields += 1
+		end
+		assert(fields == 2 and type(payload.value) == "boolean", "UpdateSetting must send exactly key and value")
+		local previous = sent[#sent]
+		local now = hudServices.now()
+		assert(not previous or now - previous.time >= 0.249, "UpdateSetting sends must be spaced by 0.25s")
+		table.insert(sent, { time = now, key = payload.key, value = payload.value })
+	end
+	updateSetting.Parent = newFolder
+	newFolder.ChildAdded:Fire(updateSetting)
+	local function sync(cameraShake: boolean, gearVisible: boolean)
+		settingsSync.OnClientEvent:Fire({ settings = { cameraShake = cameraShake, gearVisible = gearVisible } })
+	end
+	local function expectSend(index: number, key: string, value: boolean)
+		local request = sent[index]
+		assert(
+			#sent == index and request.key == key and request.value == value,
+			"UpdateSetting must send the final value of " .. key
+		)
+	end
+
+	sync(true, true)
+	assert(shake.Text == "Camera Shake: ON" and gear.Text == "Show Gear: ON", "StateSync must update both toggles")
+	assert(#sent == 0, "applying StateSync must not send UpdateSetting")
+	gear.Activated:Fire()
+	expectSend(1, "gearVisible", false)
+	sync(true, true)
+	assert(gear.Text == "Show Gear: OFF", "a stale StateSync must keep the tapped value")
+	hudServices.advance(0.2)
+	shake.Activated:Fire()
+	gear.Activated:Fire()
+	gear.Activated:Fire()
+	sync(false, false)
+	sync(true, true)
+	assert(
+		shake.Text == "Camera Shake: OFF" and gear.Text == "Show Gear: OFF",
+		"StateSync must not clear pending settings while queued"
+	)
+	assert(#sent == 1, "pending toggles must wait for the send interval")
+	hudServices.advance(0.06)
+	expectSend(2, "cameraShake", false)
+	hudServices.advance(0.25)
+	expectSend(3, "gearVisible", false)
+	sync(true, false)
+	sync(true, true)
+	assert(gear.Text == "Show Gear: ON", "a matching StateSync must clear pending settings")
+	hudServices.advance(1.7)
+	assert(shake.Text == "Camera Shake: OFF", "timeout must start after the queued setting is sent")
+	hudServices.advance(0.05)
+	assert(
+		shake.Text == "Camera Shake: ON" and lastUrgencyShake == true,
+		"a rejected setting must resync to the latest StateSync after timeout"
+	)
+	assert(#sent == 3, "applying StateSync must not send UpdateSetting")
 	clientScript.Destroying:Fire()
 	assert(boothStops == 1 and urgencyStops == 1, "script teardown must destroy booths and urgency")
 	assert(
@@ -4027,8 +4181,8 @@ for _, mutation in
 		{ "local step = buttonWidth + 8", "local step = buttonWidth - 8", "menu buttons must not overlap" },
 		{ 'bindModal("Settings", 5, palette.settings, settings)', "", "menu must have five buttons" },
 		{
-			"setShakeEnabled(shakeEnabled)\n\tshakeToggle.Activated",
-			"setShakeEnabled(shakeEnabled)\n\tsettingsRoot.BackgroundTransparency = 0.4\n\tshakeToggle.Activated",
+			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 200)',
+			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 200)\n\tsettingsRoot.BackgroundTransparency = 0.4',
 			"SettingsModal must be fully transparent",
 		},
 		{
@@ -4056,6 +4210,104 @@ reject(
 	"urgency.setShakeEnabled(enabled)",
 	"urgency.setShakeEnabled(not enabled)",
 	"Settings must update urgency, the local attribute and its displayed state",
+	checkRemoteBinding
+)
+for _, mutation in
+	{
+		{
+			'local settingKeys: { Theme.SettingKey } = { "cameraShake", "gearVisible" }',
+			'local settingKeys: { Theme.SettingKey } = { "gearVisible", "cameraShake" }',
+			"Show Gear must be below Camera Shake",
+		},
+		{ "toggle.Size = UDim2.new(1, 0, 0, 48)", "toggle.Size = UDim2.new(1, 0, 0, 40)", "same 48px button style" },
+		{
+			"palette.settings, 340, 200)",
+			"palette.settings, 340, 156)",
+			"both Settings rows must fit in the scroll window",
+		},
+	}
+do
+	reject("HUDController.luau", mutation[1], mutation[2], mutation[3], function(changed)
+		checkHUD(changed, 1280, 720)
+	end)
+end
+for _, mutation in
+	{
+		{
+			"deps.requestSetting({ key = key, value = change.value })",
+			'deps.requestSetting({ key = key, value = change.value, source = "Settings" })',
+			"UpdateSetting must send exactly key and value",
+		},
+		{
+			"deps.requestSetting({ key = key, value = change.value })",
+			"deps.requestSetting({ key = key, value = not change.value })",
+			"UpdateSetting must send the final value of gearVisible",
+		},
+		{
+			"syncSettings(state.settings)",
+			"syncSettings(deps.initial.settings)",
+			"joining StateSync must restore both settings",
+		},
+		{
+			"not change.sent or change.value ~= state[key]",
+			"not change.sent",
+			"a stale StateSync must keep the tapped value",
+		},
+		{
+			"not change.sent or change.value ~= state[key]",
+			"change.value ~= state[key]",
+			"StateSync must not clear pending settings while queued",
+		},
+		{
+			"pending[key] = nil\n\t\t\tlocalOverrides[key] = nil",
+			"localOverrides[key] = nil",
+			"a matching StateSync must clear pending settings",
+		},
+		{
+			"SETTING_ECHO_TIMEOUT = 2",
+			"SETTING_ECHO_TIMEOUT = 1.9",
+			"timeout must start after the queued setting is sent",
+		},
+		{
+			"SETTING_ECHO_TIMEOUT = 2",
+			"SETTING_ECHO_TIMEOUT = 3",
+			"a rejected setting must resync to the latest StateSync after timeout",
+		},
+		{
+			"SETTING_SEND_INTERVAL = 0.25",
+			"SETTING_SEND_INTERVAL = 0.1",
+			"UpdateSetting sends must be spaced by 0.25s",
+		},
+		{
+			"pending[key] = { value = value, sent = false }",
+			"if not previous or previous.sent then pending[key] = { value = value, sent = false } end",
+			"UpdateSetting must send the final value of gearVisible",
+		},
+		{
+			"localOverrides[key] and not deps.hasSettingsRemote()",
+			"false",
+			"missing UpdateSetting must keep taps local through StateSync",
+		},
+		{
+			"applySetting(key, state[key])",
+			'applySetting(key, state[key])\nif key == "gearVisible" and deps.hasSettingsRemote() then deps.requestSetting({ key = key, value = state[key] }) end',
+			"applying StateSync must not send UpdateSetting",
+		},
+	}
+do
+	reject("HUDController.luau", mutation[1], mutation[2], mutation[3], checkRemoteBinding)
+end
+reject(
+	"init.client.luau",
+	"return events.UpdateSetting ~= nil",
+	'return Remotes.getRemote("UpdateSetting") ~= nil',
+	"UpdateSetting lookup must not yield"
+)
+reject(
+	"init.client.luau",
+	'rawget(settings, "gearVisible") ~= false',
+	'rawget(settings, "gearVisible") == true',
+	"missing or invalid settings default to ON",
 	checkRemoteBinding
 )
 reject("HUDController.luau", "messageTop + toastTop", "toastTop", "menu must clear tutorial and toast")

@@ -26,8 +26,11 @@ type Deps = {
 	requestShake: (ShakerModal.Payload) -> (),
 	initialShakeEnabled: boolean,
 	setShakeEnabled: (boolean) -> (),
+	hasSettingsRemote: () -> boolean,
+	requestSetting: (Theme.SettingPayload) -> (),
 }
 type Modal = { root: Frame, close: TextButton, update: (Theme.Snapshot) -> () }
+type PendingSetting = { value: boolean, sent: boolean }
 
 local HUDController = {}
 local RUSH_POP_SCALE = 1.08
@@ -36,6 +39,8 @@ local RUSH_POP_TIME = 0.16
 local RUSH_SETTLE_TIME = 0.14
 local RUSH_HOLD_TIME = 3.5
 local RUSH_FADE_TIME = 0.35
+local SETTING_SEND_INTERVAL = 0.25
+local SETTING_ECHO_TIMEOUT = 2
 
 local function layer(parent: Instance, name: string, depth: number): Frame
 	local frame = Instance.new("Frame")
@@ -234,25 +239,101 @@ function HUDController.start(deps: Deps)
 	Theme.fitText(codesMessage, 26)
 	local codes: Modal = { root = codesRoot, close = codesClose, update = function() end }
 	local settingsRoot, _, settingsContent, settingsClose =
-		Theme.modal(modalLayer, "Settings", palette.settings, 340, 156)
+		Theme.modal(modalLayer, "Settings", palette.settings, 340, 200)
 	local toggleRows = Instance.new("UIListLayout")
 	toggleRows.SortOrder = Enum.SortOrder.LayoutOrder
 	toggleRows.Padding = UDim.new(0, 8)
 	toggleRows.Parent = settingsContent
-	local shakeToggle = Theme.button(settingsContent, "", palette.settings, 24)
-	shakeToggle.Size = UDim2.new(1, 0, 0, 48)
-	shakeToggle.LayoutOrder = 1
-	Theme.fitText(shakeToggle, 24)
-	local shakeEnabled = deps.initialShakeEnabled
-	local function setShakeEnabled(enabled: boolean)
-		shakeEnabled = enabled
-		shakeToggle.Text = if enabled then "Camera Shake: ON" else "Camera Shake: OFF"
+	local settingKeys: { Theme.SettingKey } = { "cameraShake", "gearVisible" }
+	local titles = { cameraShake = "Camera Shake", gearVisible = "Show Gear" }
+	local toggles: { [Theme.SettingKey]: TextButton } = {}
+	local values: Theme.Settings =
+		{ cameraShake = deps.initialShakeEnabled, gearVisible = deps.initial.settings.gearVisible }
+	local savedSettings: Theme.Settings? = nil
+	local pending: { [Theme.SettingKey]: PendingSetting } = {}
+	local localOverrides: { [Theme.SettingKey]: boolean } = {}
+	local queued: { Theme.SettingKey } = {}
+	local coolingDown = false
+
+	local function displaySetting(key: Theme.SettingKey, value: boolean)
+		values[key] = value
+		toggles[key].Text = titles[key] .. (if value then ": ON" else ": OFF")
 	end
-	setShakeEnabled(shakeEnabled)
-	shakeToggle.Activated:Connect(function()
-		setShakeEnabled(not shakeEnabled)
-		deps.setShakeEnabled(shakeEnabled)
-	end)
+
+	local function applySetting(key: Theme.SettingKey, value: boolean)
+		local changed = values[key] ~= value
+		displaySetting(key, value)
+		if key == "cameraShake" and changed then
+			deps.setShakeEnabled(value)
+		end
+	end
+
+	local function sendNextSetting()
+		while not coolingDown and #queued > 0 do
+			local key: Theme.SettingKey = table.remove(queued, 1) :: Theme.SettingKey
+			local change = pending[key]
+			if not deps.hasSettingsRemote() then
+				pending[key] = nil
+				localOverrides[key] = true
+				continue
+			end
+			coolingDown = true
+			change.sent = true
+			deps.requestSetting({ key = key, value = change.value })
+			task.delay(SETTING_SEND_INTERVAL, function()
+				coolingDown = false
+				sendNextSetting()
+			end)
+			task.delay(SETTING_ECHO_TIMEOUT, function()
+				-- An echo or a newer tap may already have replaced this request.
+				if pending[key] == change then
+					pending[key] = nil
+					if savedSettings then
+						applySetting(key, savedSettings[key])
+					end
+				end
+			end)
+		end
+	end
+
+	for order, settingKey in settingKeys do
+		local key: Theme.SettingKey = settingKey :: Theme.SettingKey
+		local toggle = Theme.button(settingsContent, "", palette.settings, 24)
+		toggle.Size = UDim2.new(1, 0, 0, 48)
+		toggle.LayoutOrder = order
+		Theme.fitText(toggle, 24)
+		toggles[key] = toggle
+		displaySetting(key, values[key])
+		toggle.Activated:Connect(function()
+			local value = not values[key]
+			applySetting(key, value)
+			local previous = pending[key]
+			if not previous or previous.sent then
+				table.insert(queued, key)
+			end
+			localOverrides[key] = nil
+			pending[key] = { value = value, sent = false }
+			sendNextSetting()
+		end)
+	end
+
+	local function syncSettings(state: Theme.Settings)
+		savedSettings = state
+		for _, settingKey in settingKeys do
+			local key: Theme.SettingKey = settingKey :: Theme.SettingKey
+			local change = pending[key]
+			if change and (not change.sent or change.value ~= state[key]) then
+				continue
+			end
+			if localOverrides[key] and not deps.hasSettingsRemote() then
+				continue
+			end
+			pending[key] = nil
+			localOverrides[key] = nil
+			applySetting(key, state[key])
+		end
+	end
+
 	local settings: Modal = { root = settingsRoot, close = settingsClose, update = function() end }
 	local active: Modal? = nil
 	local snapshot = deps.initial
@@ -475,6 +556,8 @@ function HUDController.start(deps: Deps)
 
 	return {
 		destroy = function()
+			table.clear(queued)
+			table.clear(pending)
 			gui:Destroy()
 		end,
 		openModal = openModal,
@@ -482,7 +565,9 @@ function HUDController.start(deps: Deps)
 			chaseClearance = pixels
 			layout()
 		end,
-		setShakeEnabled = setShakeEnabled,
+		setShakeEnabled = function(enabled: boolean)
+			displaySetting("cameraShake", enabled)
+		end,
 		update = function(state: Theme.Snapshot)
 			if receivedState and not snapshot.isRushHour and state.isRushHour then
 				rushPending = true
@@ -491,6 +576,7 @@ function HUDController.start(deps: Deps)
 				rushPending = false
 			end
 			snapshot = state
+			syncSettings(state.settings)
 			for mutation, group in state.index do
 				local seen = known[mutation] or {}
 				known[mutation] = seen

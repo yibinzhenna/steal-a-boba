@@ -3,6 +3,9 @@
 export type Discoveries = { [string]: { [string]: boolean } }
 export type CarriedBoba = { bobaId: string, mutation: string }
 export type PedestalBoba = CarriedBoba & { slot: number }
+export type SettingKey = "cameraShake" | "gearVisible"
+export type Settings = { cameraShake: boolean, gearVisible: boolean }
+export type SettingPayload = { key: SettingKey, value: boolean }
 
 export type Snapshot = {
 	cash: number,
@@ -22,6 +25,7 @@ export type Snapshot = {
 	pedestalBobas: { PedestalBoba },
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
+	settings: Settings,
 	rebirthRequiredBobas: { string }?,
 }
 

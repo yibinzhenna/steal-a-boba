@@ -193,6 +193,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 		return type(value) == "boolean"
 	end, "tutorialDone", "TutorialDone") == true
 	local pedestals = tableField(data, "pedestals") or {}
+	local settings = tableField(data, "settings") or {}
 
 	return {
 		cash = numberField(data, "cash", "Cash") or 0,
@@ -212,6 +213,10 @@ local function normalize(payload: unknown): Theme.Snapshot
 		pedestalBobas = normalizePedestalBobas(pedestals),
 		ownedGear = ownedGear,
 		equippedShoe = if shoe and shoe.kind == "speed" then shoe.id else nil,
+		settings = {
+			cameraShake = rawget(settings, "cameraShake") ~= false,
+			gearVisible = rawget(settings, "gearVisible") ~= false,
+		},
 		rebirthRequiredBobas = requiredBobas,
 	}
 end
@@ -272,7 +277,7 @@ local function styleCollectSigns()
 	end
 end
 
-local events: { [string]: RemoteEvent } = {}
+local events: { [string]: RemoteEvent? } = {}
 local stopCollectSigns = styleCollectSigns()
 local player = Players.LocalPlayer
 local function isShakeEnabled(): boolean
@@ -297,6 +302,14 @@ local hud = HUDController.start({
 	setShakeEnabled = function(enabled)
 		urgency.setShakeEnabled(enabled)
 		player:SetAttribute("CameraShakeEnabled", enabled)
+	end,
+	hasSettingsRemote = function()
+		return events.UpdateSetting ~= nil
+	end,
+	requestSetting = function(payload)
+		if events.UpdateSetting then
+			events.UpdateSetting:FireServer(payload)
+		end
 	end,
 	requestUpgrade = function()
 		if events.UpgradeSpeed then
@@ -354,7 +367,8 @@ local function bindRemote(remote: Instance)
 	if
 		remote.Parent ~= boundFolder
 		or not remote:IsA("RemoteEvent")
-		or Remotes.Definitions[name] ~= "RemoteEvent"
+		-- The shared definitions on older builds do not list UpdateSetting.
+		or (name ~= "UpdateSetting" and Remotes.Definitions[name] ~= "RemoteEvent")
 		or events[name] == remote
 	then
 		return
