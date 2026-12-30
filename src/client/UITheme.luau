@@ -7,6 +7,7 @@ export type PedestalBoba = CarriedBoba & { slot: number }
 export type Snapshot = {
 	cash: number,
 	cashPerSecond: number,
+	isRushHour: boolean,
 	speedLevel: number,
 	walkSpeed: number,
 	rebirthTier: number,
@@ -15,8 +16,6 @@ export type Snapshot = {
 	carriedBoba: CarriedBoba?,
 	tutorialStep: "grab" | "return",
 	index: Discoveries,
-	rushHourEndsAt: number?,
-	rushHourRemaining: number?,
 	baseId: string?,
 	baseIndex: number?,
 	pedestals: { [number]: boolean },
@@ -105,11 +104,6 @@ function Theme.money(amount: number): string
 		end
 	end
 	return "$0"
-end
-
-function Theme.time(seconds: number): string
-	local whole = math.max(0, math.ceil(seconds))
-	return string.format("%.0f:%02d", math.floor(whole / 60), whole % 60)
 end
 
 function Theme.round(gui: GuiObject, radius: number)

@@ -1,9 +1,8 @@
 --!strict
 
 local GuiService = game:GetService("GuiService")
-local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
-local Workspace = game:GetService("Workspace")
 
 local Theme = require(script.Parent.UITheme)
 local GearModal = require(script.Parent.GearModal)
@@ -27,6 +26,12 @@ type Deps = {
 type Modal = { root: Frame, close: TextButton, update: (Theme.Snapshot) -> () }
 
 local HUDController = {}
+local RUSH_POP_SCALE = 1.08
+local RUSH_HEIGHT = 62
+local RUSH_POP_TIME = 0.16
+local RUSH_SETTLE_TIME = 0.14
+local RUSH_HOLD_TIME = 3.5
+local RUSH_FADE_TIME = 0.35
 
 local function layer(parent: Instance, name: string, depth: number): Frame
 	local frame = Instance.new("Frame")
@@ -37,6 +42,25 @@ local function layer(parent: Instance, name: string, depth: number): Frame
 	frame.ZIndex = depth
 	frame.Parent = parent
 	return frame
+end
+
+local function rushLine(parent: Frame, copy: string, size: number, top: number, height: number): (TextLabel, UIStroke)
+	local label = Theme.label(parent, copy, size)
+	label.Position = UDim2.fromOffset(0, top)
+	label.Size = UDim2.new(1, 0, 0, height)
+	label.Active = false
+	label.Interactable = false
+	label.TextColor3 = Color3.fromRGB(255, 200, 40)
+	label.TextStrokeTransparency = 1
+	label.TextWrapped = true
+	Theme.fitText(label, size)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Color = palette.outline
+	stroke.Thickness = 2.5
+	stroke.Parent = label
+	return label, stroke
 end
 
 function HUDController.start(deps: Deps)
@@ -98,23 +122,6 @@ function HUDController.start(deps: Deps)
 	income.TextXAlignment = Enum.TextXAlignment.Left
 	Theme.fitText(income, 17)
 
-	local rush = Theme.label(footer, "Rush Hour --:--", 17)
-	rush.AnchorPoint = Vector2.new(1, 1)
-	rush.Position = UDim2.fromScale(1, 1)
-	rush.Size = UDim2.new(0.3, -8, 0, 44)
-	rush.BackgroundColor3 = palette.body
-	rush.BackgroundTransparency = 0
-	Theme.round(rush, 14)
-	Theme.outline(rush, 3)
-	Theme.fitText(rush, 17)
-	local rushLimit = Instance.new("UISizeConstraint")
-	rushLimit.MaxSize = Vector2.new(170, 44)
-	rushLimit.Parent = rush
-	local inset = Instance.new("UIPadding")
-	inset.PaddingLeft = UDim.new(0, 6)
-	inset.PaddingRight = UDim.new(0, 6)
-	inset.Parent = rush
-
 	local banner = Theme.label(hud, "Cross the line and grab a Boba!", 30)
 	banner.Name = "TutorialBanner"
 	banner.AnchorPoint = Vector2.new(0.5, 0)
@@ -139,6 +146,63 @@ function HUDController.start(deps: Deps)
 	toastLimit.MaxSize = Vector2.new(440, Theme.ToastHeight)
 	toastLimit.Parent = toast
 	local toastGeneration = 0
+
+	local rush = layer(messages, "RushHourBanner", 1)
+	rush.AnchorPoint = Vector2.new(0.5, 0)
+	rush.Interactable = false
+	rush.Visible = false
+	local rushScale = Instance.new("UIScale")
+	rushScale.Scale = 1
+	rushScale.Parent = rush
+	local rushTitle, titleStroke = rushLine(rush, "RUSH HOUR!", 34, 0, 34)
+	local rushSubtitle, subtitleStroke = rushLine(rush, "3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN", 18, 34, 28)
+	local popIn = TweenService:Create(rushScale, TweenInfo.new(RUSH_POP_TIME), { Scale = RUSH_POP_SCALE })
+	local settle = TweenService:Create(rushScale, TweenInfo.new(RUSH_SETTLE_TIME), { Scale = 1 })
+	local fadeInfo = TweenInfo.new(RUSH_FADE_TIME)
+	local fades = {
+		TweenService:Create(rushTitle, fadeInfo, { TextTransparency = 1 }),
+		TweenService:Create(rushSubtitle, fadeInfo, { TextTransparency = 1 }),
+		TweenService:Create(titleStroke, fadeInfo, { Transparency = 1 }),
+		TweenService:Create(subtitleStroke, fadeInfo, { Transparency = 1 }),
+	}
+	local rushTimer: thread? = nil
+	local rushPending = false
+	local function stopRush()
+		if rushTimer then
+			task.cancel(rushTimer)
+			rushTimer = nil
+		end
+		popIn:Cancel()
+		settle:Cancel()
+		for _, tween in fades do
+			tween:Cancel()
+		end
+		rush.Visible = false
+	end
+
+	local function playRush(onFinished: () -> ())
+		rushScale.Scale = 0.78
+		rushTitle.TextTransparency = 0
+		rushSubtitle.TextTransparency = 0
+		titleStroke.Transparency = 0
+		subtitleStroke.Transparency = 0
+		rush.Visible = true
+		popIn:Play()
+		rushTimer = task.delay(RUSH_POP_TIME, function()
+			settle:Play()
+			rushTimer = task.delay(RUSH_SETTLE_TIME + RUSH_HOLD_TIME, function()
+				for _, tween in fades do
+					tween:Play()
+				end
+				rushTimer = task.delay(RUSH_FADE_TIME, function()
+					rushTimer = nil
+					rushPending = false
+					rush.Visible = false
+					onFinished()
+				end)
+			end)
+		end)
+	end
 
 	local gearShop = GearModal.create(modalLayer)
 	local speedShop = ShopModal.create(modalLayer, deps.requestUpgrade)
@@ -192,7 +256,6 @@ function HUDController.start(deps: Deps)
 	local receivedState = false
 	local unread = 0
 	local badge: TextLabel? = nil
-	local rushEndsAt: number? = nil
 	local menuButtons: { TextButton } = {}
 
 	local chaseClearance = 0
@@ -206,7 +269,6 @@ function HUDController.start(deps: Deps)
 			else 10
 		footer.Position = UDim2.new(0, 12, 1, -controlBottom)
 		stats.Size = if phone then UDim2.fromOffset(if portrait then 112 else 132, 84) else UDim2.new(0.3, -8, 1, 0)
-		rush.Size = if phone then UDim2.fromOffset(if portrait then 108 else 128, 44) else UDim2.new(0.3, -8, 0, 44)
 		local bannerHeight = if phone and not portrait then 24 else Theme.BannerHeight
 		local toastHeight = if phone and not portrait then 29 else Theme.ToastHeight
 		local messageWidth = if phone and not portrait then math.min(410, size.X - 304) else size.X - 24
@@ -244,6 +306,36 @@ function HUDController.start(deps: Deps)
 			then chaseClearance + 62
 			elseif phone then math.max(chaseClearance, 56)
 			else chaseClearance
+		local compactLandscape = phone and not portrait
+		-- Compact landscape needs the center lane for Drop while carrying.
+		local rushCanShow = rushPending
+			and active == nil
+			and not (compactLandscape and (snapshot.carrying or chaseClearance > 0))
+		if rushCanShow and not rush.Visible then
+			playRush(layout)
+		elseif not rushCanShow and rush.Visible then
+			stopRush()
+			rushPending = snapshot.isRushHour
+		end
+		local rushWidth = messageWidth
+		local rushHeight = RUSH_HEIGHT
+		local titleHeight = 34
+		if compactLandscape then
+			-- Center the banner in the gap between the two groups of menu buttons.
+			local rebirthButton = menuButtons[3]
+			local menuEdge = menuArea.Position.X.Offset + rebirthButton.Position.X.Offset + rebirthButton.Size.X.Offset
+			rushWidth = size.X - 2 * menuEdge
+			rushHeight = 46
+			titleHeight = 20
+		end
+		rushTitle.Size = UDim2.new(1, 0, 0, titleHeight)
+		rushSubtitle.Position = UDim2.fromOffset(0, titleHeight)
+		rushSubtitle.Size = UDim2.new(1, 0, 0, rushHeight - titleHeight)
+		rush.Size = UDim2.fromOffset(math.min(436, (rushWidth - 8) / RUSH_POP_SCALE), rushHeight)
+		rush.Position = UDim2.new(0.5, 0, 0, if compactLandscape then 5 else messageTop + 5)
+		if rush.Visible and not compactLandscape then
+			messageTop += math.ceil(RUSH_HEIGHT * RUSH_POP_SCALE) + 8
+		end
 		banner.Position = UDim2.new(0.5, 0, 0, messageTop + 3)
 		local toastTop = if banner.Visible then 3 + bannerHeight + Theme.MessageGap else Theme.MessageGap
 		toast.Position = if phone
@@ -337,29 +429,17 @@ function HUDController.start(deps: Deps)
 			closeModal()
 		end
 	end)
-	local function updateRush()
-		local deadline = rushEndsAt
-		local remaining = if deadline then deadline - Workspace:GetServerTimeNow() else nil
-		rush.Text = if remaining == nil
-			then "Rush Hour --:--"
-			elseif remaining <= 0 then "Rush Hour!"
-			else "Rush Hour in " .. Theme.time(remaining)
-		rush.BackgroundColor3 = if remaining and remaining <= 0 then palette.red else palette.body
-	end
-	local elapsed = 0
-	local clock = RunService.Heartbeat:Connect(function(dt)
-		elapsed += dt
-		if elapsed >= 0.25 and rushEndsAt then
-			elapsed = 0
-			updateRush()
-		end
-	end)
 	gui.Destroying:Connect(function()
 		escape:Disconnect()
-		clock:Disconnect()
 		insetChanged:Disconnect()
 		menu:Destroy()
 		toastGeneration += 1
+		stopRush()
+		popIn:Destroy()
+		settle:Destroy()
+		for _, tween in fades do
+			tween:Destroy()
+		end
 	end)
 
 	local function render(state: Theme.Snapshot)
@@ -371,11 +451,6 @@ function HUDController.start(deps: Deps)
 			then "Place on an empty pedestal in YOUR CAFE!"
 			else "Cross the line and grab a Boba!"
 		layout()
-		rushEndsAt = state.rushHourEndsAt
-		if not rushEndsAt and state.rushHourRemaining then
-			rushEndsAt = Workspace:GetServerTimeNow() + state.rushHourRemaining
-		end
-		updateRush()
 	end
 	render(snapshot)
 
@@ -390,6 +465,12 @@ function HUDController.start(deps: Deps)
 		end,
 		setShakeEnabled = setShakeEnabled,
 		update = function(state: Theme.Snapshot)
+			if receivedState and not snapshot.isRushHour and state.isRushHour then
+				rushPending = true
+				stopRush()
+			elseif not state.isRushHour and not rush.Visible then
+				rushPending = false
+			end
 			snapshot = state
 			for mutation, group in state.index do
 				local seen = known[mutation] or {}

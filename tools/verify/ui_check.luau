@@ -234,14 +234,12 @@ local function validate(sources: Sources)
 			'"Codes coming soon!"',
 			'"Cross the line and grab a Boba!"',
 			'"Place on an empty pedestal in YOUR CAFE!"',
-			'"Rush Hour',
 			'"Speed 16"',
 			'"$0"',
 			'"+$0/s"',
 			"tutorialDone",
 			"Enum.KeyCode.Escape",
 			"not gameProcessed",
-			"GetServerTimeNow",
 			"closeModal()",
 			"messageTop + 3",
 			"messageTop + toastTop",
@@ -357,11 +355,14 @@ local theme = luau.load(sources["UITheme.luau"], {
 })()
 local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
 local init = sources["init.client.luau"]
-local first = assert(string.find(init, "local function matchingField", 1, true), "missing normalizer boundary")
-local last = assert(string.find(init, "local events:", first, true), "missing wiring boundary")
-local normalize = luau.load(string.sub(init, first, last - 1) .. "\nreturn normalize", {
-	environment = { Catalog = catalog, Theme = theme },
-})()
+local function loadNormalizer(source: string)
+	local first = assert(string.find(source, "local function matchingField", 1, true), "missing normalizer boundary")
+	local last = assert(string.find(source, "local events:", first, true), "missing wiring boundary")
+	return luau.load(string.sub(source, first, last - 1) .. "\nreturn normalize", {
+		environment = { Catalog = catalog, Theme = theme },
+	})()
+end
+local normalize = loadNormalizer(init)
 
 local empty = normalize(nil)
 assert(next(empty.pedestals) == nil, "missing pedestal data must leave every slot empty")
@@ -439,10 +440,7 @@ assert(
 	empty.rebirthTier == 0 and not empty.tutorialDone and not empty.carrying and empty.tutorialStep == "grab",
 	"incorrect tutorial defaults"
 )
-assert(
-	next(empty.index) == nil and empty.baseId == nil and empty.baseIndex == nil and empty.rushHourEndsAt == nil,
-	"incorrect optional state defaults"
-)
+assert(next(empty.index) == nil and empty.baseId == nil and empty.baseIndex == nil, "incorrect optional state defaults")
 assert(
 	empty.ownedGear.BobaStrawBat and empty.ownedGear.TapiocaTrap and empty.rebirthRequiredBobas == nil,
 	"incorrect default gear or rebirth requirements"
@@ -458,7 +456,6 @@ local aliases = normalize({
 	TutorialDone = true,
 	carryingBoba = {},
 	baseName = "Base_7",
-	RushHourEndsAt = 1700000100,
 	gear = { "TapiocaTrap", "UnknownGear" },
 	rebirthRequiredBobas = { "classic_milk_tea", 1, "unknown", "classic_milk_tea" },
 	discovered = {
@@ -475,10 +472,7 @@ assert(
 	aliases.rebirthTier == 2 and aliases.tutorialDone and aliases.carrying and aliases.tutorialStep == "return",
 	"tutorial aliases did not resolve"
 )
-assert(
-	aliases.baseIndex == 7 and aliases.rushHourEndsAt == 1700000100,
-	"base name or absolute rush timer did not resolve"
-)
+assert(aliases.baseIndex == 7, "base name did not resolve")
 assert(
 	aliases.ownedGear.TapiocaTrap and not aliases.ownedGear.BobaStrawBat and aliases.ownedGear.UnknownGear == nil,
 	"gear array did not normalize"
@@ -504,7 +498,6 @@ local mixed = normalize({
 	tutorialStep = "grab",
 	baseIndex = 9,
 	BaseIndex = 3,
-	rushHourRemaining = 45,
 	ownedGear = { BobaStrawBat = true, TapiocaTrap = false },
 	Index = { "matcha_latte", "taro_pearl:Diamond", "taro_pearl:unknown", "x:y:z", false },
 })
@@ -512,10 +505,7 @@ assert(
 	mixed.cashPerSecond == 20 and mixed.walkSpeed == 22 and mixed.rebirthTier == 1,
 	"uppercase numeric aliases did not resolve"
 )
-assert(
-	mixed.baseIndex == 3 and mixed.rushHourRemaining == 45 and mixed.rushHourEndsAt == nil,
-	"base fallback or relative rush timer did not resolve"
-)
+assert(mixed.baseIndex == 3, "base fallback did not resolve")
 assert(
 	mixed.carrying and mixed.tutorialStep == "grab" and mixed.ownedGear.BobaStrawBat and not mixed.ownedGear.TapiocaTrap,
 	"explicit tutorial step or gear set did not resolve"
@@ -537,10 +527,7 @@ assert(
 	theme.money(0) == "$0" and theme.money(1200) == "$1.2K" and theme.money(3400000) == "$3.4M",
 	"cash formatting was incorrect"
 )
-assert(
-	theme.money(999970) == "$1M" and theme.time(65) == "1:05" and theme.time(-1) == "0:00",
-	"rounded cash or countdown formatting was incorrect"
-)
+assert(theme.money(999970) == "$1M", "rounded cash formatting was incorrect")
 
 local assigned = normalize({ baseId = "Base_2" })
 assert(assigned.baseId == "Base_2" and assigned.baseIndex == 2, "baseId must survive normalization")
@@ -1022,11 +1009,59 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	local newInstance = mockInstances(roblox.Vector2.new(core.width, core.height))
 	local replicated = newInstance("ReplicatedStorage")
 	replicated.Shared = { BobaCatalog = "Catalog" }
+	local clock = 0
+	local timers: { [any]: { time: number, callback: () -> () } } = {}
+	local function delay(seconds: number, callback: () -> ())
+		local handle = {}
+		timers[handle] = { time = clock + seconds, callback = callback }
+		return handle
+	end
+	local function cancel(handle: any)
+		timers[handle] = nil
+	end
+	local function advance(seconds: number)
+		local deadline = clock + seconds
+		while true do
+			local nextHandle, nextTime = nil, deadline
+			for handle, timer in timers do
+				if timer.time <= nextTime then
+					nextHandle, nextTime = handle, timer.time
+				end
+			end
+			if nextHandle == nil then
+				break
+			end
+			clock = nextTime
+			local callback = timers[nextHandle].callback
+			cancel(nextHandle)
+			callback()
+		end
+		clock = deadline
+	end
 	local services: { [string]: any } = {
 		ReplicatedStorage = replicated,
+		advance = advance,
+		timers = timers,
 		TweenService = {
-			Create = function()
-				return {}
+			Create = function(_, target, duration, goals)
+				local timer
+				local function stop()
+					if timer then
+						cancel(timer)
+					end
+				end
+				return {
+					Play = function()
+						stop()
+						timer = delay(duration, function()
+							for property, value in goals do
+								target[property] = value
+							end
+						end)
+					end,
+					Cancel = stop,
+					Destroy = stop,
+				}
 			end,
 		},
 		UserInputService = { InputBegan = signal(), TouchEnabled = touch },
@@ -1064,8 +1099,12 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 				ShakerModal = "ShakerModal",
 			},
 		},
-		task = { delay = function() end },
-		TweenInfo = { new = function() end },
+		task = { delay = delay, cancel = cancel },
+		TweenInfo = {
+			new = function(duration)
+				return duration
+			end,
+		},
 	}
 	for key, value in overrides do
 		environment[key] = value
@@ -1299,7 +1338,7 @@ local function checkArrowTrail(clientSources: Sources)
 	expectTarget(10, "a SlotAnchor directly under the cafe must work without a Pedestals folder")
 	controller.destroy()
 	assert(
-		trail.Parent == nil and services.RunService.Heartbeat:count() == 1,
+		trail.Parent == nil and services.RunService.Heartbeat:count() == 0,
 		"arrow teardown must remove its pool and heartbeat"
 	)
 end
@@ -1361,21 +1400,25 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	checkLayers(gui, area)
 
 	local footerNode = query(query(gui, "Name", "HUD"), "Name", "Footer")
+	for _, child in footerNode:GetDescendants() do
+		assert(
+			type(child.Text) ~= "string" or not string.find(string.lower(child.Text), "rush hour", 1, true),
+			"footer must not display Rush Hour"
+		)
+	end
 	local footer = rect(footerNode, area)
 	local statsNode = query(footerNode, "Name", "Stats")
 	local stats = rect(statsNode, footer)
 	local speedRow = query(statsNode, "Name", "SpeedRow")
 	local plus = query(speedRow, "Text", "+")
 	local speedButton = rect(plus, rect(speedRow, stats))
-	local rush = rect(query(footerNode, "Text", "Rush Hour --:--"), footer)
-	assert(contains(area, stats) and contains(area, rush) and separate(stats, rush), "stats and Rush Hour must fit")
+	assert(contains(area, stats), "stats must fit")
 	if touch then
 		checkTouchTarget(speedButton)
 		checkNativeZones(stats, device, "stats")
 		checkNativeZones(speedButton, device, "Speed +")
-		checkNativeZones(rush, device, "Rush Hour")
 	else
-		assert(stats.x + stats.width <= width * 0.3 and rush.x >= width * 0.7, "desktop stats must clear Backpack")
+		assert(stats.x + stats.width <= width * 0.3, "desktop stats must clear Backpack")
 		assert(footer.y + footer.height == area.y + area.height - 10, "desktop footer must keep its native position")
 	end
 
@@ -2129,6 +2172,97 @@ local function checkBooths(clientSources: Sources)
 end
 
 local rejected = 0
+local function checkRushAnimation(clientSources: Sources)
+	local hud, gui, services = startHUD(clientSources, 375, 667)
+	local rush = query(query(gui, "Name", "Messages"), "Name", "RushHourBanner")
+	assert(not rush.Visible, "Rush banner must be hidden on join")
+	local active, normal = normalize({ isRushHour = true }), empty
+	hud.update(active)
+	assert(not rush.Visible, "Rush banner must skip initial true sync")
+	hud.update(active)
+	assert(not rush.Visible, "Rush banner must skip true-to-true sync")
+	hud.update(normal)
+	assert(not rush.Visible, "Rush banner must skip true-to-false sync")
+	hud.update(normal)
+	assert(not rush.Visible, "Rush banner must skip false-to-false sync")
+	hud.update(active)
+	assert(rush.Visible, "Rush banner must show on false-to-true sync")
+	assert(
+		rush.BackgroundTransparency == 1 and not rush.Active and not rush.Interactable,
+		"Rush banner must pass input through with no box"
+	)
+	local labels, strokes = {}, {}
+	for _, label in rush:GetChildren() do
+		if label:IsA("TextLabel") then
+			table.insert(labels, label)
+			assert(
+				label.BackgroundTransparency == 1 and not label.Active and not label.Interactable,
+				"Rush text must have no background and pass input through"
+			)
+			assert(label.TextColor3 == roblox.Color3.fromRGB(255, 200, 40), "Rush text must be gold")
+			assert(
+				label.Font == (roblox.Enum.Font.FredokaOne or roblox.Enum.Font.GothamBlack),
+				"Rush text must use the theme font"
+			)
+			assert(label.TextStrokeTransparency == 1, "Rush text must disable legacy outlines")
+			local stroke = query(label, "ClassName", "UIStroke")
+			assert(
+				stroke.ApplyStrokeMode == roblox.Enum.ApplyStrokeMode.Contextual
+					and stroke.Color == roblox.Color3.fromRGB(12, 14, 23)
+					and stroke.Thickness >= 2
+					and stroke.Thickness <= 3,
+				"Rush text needs a dark contextual stroke"
+			)
+			table.insert(strokes, stroke)
+			checkReadable(label)
+		end
+	end
+	local title = query(rush, "Text", "RUSH HOUR!")
+	local subtitle = query(rush, "Text", "3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN")
+	assert(
+		#labels == 2 and title.TextSize > subtitle.TextSize and subtitle.TextWrapped,
+		"Rush copy must have a smaller wrapping subtitle"
+	)
+	local scale = query(rush, "ClassName", "UIScale")
+	assert(scale.Scale < 1, "Rush pop must start below normal scale")
+	services.advance(0.17)
+	assert(scale.Scale > 1 and scale.Scale <= 1.1, "Rush pop must tween above normal scale")
+	services.advance(0.14)
+	assert(scale.Scale == 1, "Rush pop must settle at normal scale")
+	services.advance(3.45)
+	hud.update(active)
+	assert(
+		rush.Visible and scale.Scale == 1 and title.TextTransparency == 0,
+		"Repeated true sync must preserve the Rush hold"
+	)
+	services.advance(0.5)
+	assert(not rush.Visible, "Rush banner must auto-hide after its hold and fade")
+	for _, label in labels do
+		assert(label.TextTransparency == 1, "Rush banner must tween both text fades")
+	end
+	for _, stroke in strokes do
+		assert(stroke.Transparency == 1, "Rush banner must tween both stroke fades")
+	end
+	hud.update(active)
+	assert(not rush.Visible, "Repeated true sync must leave the Rush banner hidden")
+	hud.update(normal)
+	hud.update(active)
+	assert(rush.Visible and scale.Scale < 1, "Later Rush cycle must replay the pop")
+	for _, label in labels do
+		assert(label.TextTransparency == 0, "Later Rush cycle must reset text transparency")
+	end
+	for _, stroke in strokes do
+		assert(stroke.Transparency == 0, "Later Rush cycle must reset stroke transparency")
+	end
+	services.advance(3.9)
+	hud.update(normal)
+	hud.update(active)
+	services.advance(0.5)
+	assert(rush.Visible and title.TextTransparency == 0, "Old Rush fade and timer must leave the new banner visible")
+	hud.destroy()
+	assert(next(services.timers) == nil, "HUD teardown must cancel Rush tweens and timers")
+end
+
 local function checkUrgency(
 	clientSources: Sources,
 	viewportWidth: number?,
@@ -2450,7 +2584,6 @@ local function checkUrgency(
 		)
 	end
 	table.insert(neighbors, statsBounds)
-	table.insert(neighbors, rect(query(footer, "Text", "Rush Hour --:--"), footerBounds))
 	for _, bounds in { bannerBounds, badgeBounds, dropBounds, tutorial, toastBounds } do
 		assert(contains(device, bounds), "urgency controls and messages must fit in the safe area")
 		for _, hudBounds in neighbors do
@@ -2461,6 +2594,73 @@ local function checkUrgency(
 		end
 	end
 	assert(separate(dropBounds, toastBounds) and separate(dropBounds, tutorial), "messages must clear Drop")
+	local rush = query(messages, "Name", "RushHourBanner")
+	local rushScale = query(rush, "ClassName", "UIScale")
+	local landscape = isPhone(hudArea) and hudArea.width >= 550
+	local function checkRushBounds(chasing: boolean)
+		assert(rush.Visible, "Rush banner must show when its lane is clear")
+		local bounds = rect(rush, hudArea)
+		assert(contains(hudArea, bounds) and contains(device, bounds), "Rush pop must fit the HUD safe area")
+		assert(near(bounds.x + bounds.width / 2, hudArea.x + hudArea.width / 2), "Rush pop must be centered")
+		if chasing then
+			assert(
+				separate(bounds, bannerBounds) and separate(bounds, badgeBounds),
+				"Rush pop must clear RUN!! and the chase badge"
+			)
+		end
+		assert(not drop.Visible or separate(bounds, dropBounds), "Rush pop must clear Drop")
+		for _, neighbor in menuGeometry(menu, rect(menu, hudArea), isPhone(hudArea)) do
+			assert(separate(bounds, neighbor), "Rush pop must clear menu")
+		end
+		assert(separate(bounds, statsBounds), "Rush pop must clear stats")
+		local shiftedTutorial = rect(query(hudLayer, "Name", "TutorialBanner"), hudArea)
+		local shiftedToast = rect(toast, hudArea)
+		assert(
+			contains(hudArea, shiftedTutorial)
+				and contains(hudArea, shiftedToast)
+				and separate(bounds, shiftedTutorial)
+				and separate(bounds, shiftedToast)
+				and separate(shiftedTutorial, shiftedToast),
+			"Rush pop must leave room for tutorial and toast"
+		)
+		if touch then
+			checkNativeZones(bounds, device, "Rush pop")
+			checkNativeZones(shiftedTutorial, device, "tutorial with Rush")
+			checkNativeZones(shiftedToast, device, "toast with Rush")
+		end
+	end
+	hud.update(normalize({ isRushHour = true, carrying = true }))
+	if landscape then
+		assert(not rush.Visible, "Compact landscape Rush must wait for the chase lane to clear")
+	else
+		services.advance(0.17)
+		checkRushBounds(true)
+	end
+	carry(false)
+	hud.update(normalize({ isRushHour = true }))
+	if landscape then
+		services.advance(0.17)
+	end
+	checkRushBounds(false)
+	carry(true)
+	hud.update(normalize({ isRushHour = true, carrying = true }))
+	if landscape then
+		assert(not rush.Visible, "Compact landscape Rush must yield to a new chase")
+	else
+		checkRushBounds(true)
+	end
+	carry(false)
+	hud.update(normalize({ isRushHour = true }))
+	services.advance(4.2)
+	assert(not rush.Visible, "Rush banner must hide when its animation finishes")
+	hud.update(empty)
+	carry(true)
+	assert(
+		rect(query(hudLayer, "Name", "TutorialBanner"), hudArea).y == tutorial.y
+			and rect(toast, hudArea).y == toastBounds.y,
+		"Rush banner must restore tutorial and toast placement"
+	)
+	hud.showToast("Welcome")
 	local function checkTouchControls()
 		local checkedDrop, checkedPlus = rect(drop, device), rect(plus, rowBounds)
 		for _, target in { checkedDrop, checkedPlus } do
@@ -2650,6 +2850,18 @@ local function checkUrgency(
 end
 
 local function checkRemoteBinding(clientSources: Sources)
+	local hud, gui = startHUD(clientSources, 375, 667)
+	local toastLabel = query(query(gui, "Name", "Messages"), "Name", "Toast")
+	local rush = query(query(gui, "Name", "Messages"), "Name", "RushHourBanner")
+	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
+	assert(
+		normalizeSnapshot(nil).isRushHour == false
+			and normalizeSnapshot({ isRushHour = false }).isRushHour == false
+			and normalizeSnapshot({ isRushHour = "true" }).isRushHour == false
+			and normalizeSnapshot({ isRushHour = 1 }).isRushHour == false
+			and normalizeSnapshot({ isRushHour = true }).isRushHour == true,
+		"Rush state must normalize to a boolean"
+	)
 	local newInstance = mockInstances(roblox.Vector2.zero)
 	local replicated = newInstance("ReplicatedStorage")
 	local folder = newInstance("Folder")
@@ -2657,11 +2869,13 @@ local function checkRemoteBinding(clientSources: Sources)
 	local stateSync = newInstance("RemoteEvent")
 	stateSync.Name = "StateSync"
 	stateSync.Parent = folder
+	local joinToast = newInstance("RemoteEvent")
+	joinToast.Name = "Toast"
+	joinToast.Parent = folder
 	local stateUpdates, arrowUpdates, toasts = 0, 0, 0
 	local boothStarts, boothStops = 0, 0
 	local urgencyUpdates, urgencyStops = 0, 0
 	local lastUrgencyToast, lastUrgencyKind = "", nil
-	local displayedToast = ""
 	local function expectUrgencyToast(message: string, kind: string?)
 		assert(
 			lastUrgencyToast == message and lastUrgencyKind == kind,
@@ -2686,7 +2900,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local bindingStart = assert(string.find(source, "local events:", 1, true))
 	local wiring = luau.load(string.sub(source, bindingStart), {
 		environment = {
-			normalize = normalize,
+			normalize = normalizeSnapshot,
 			styleCollectSigns = function()
 				return function() end
 			end,
@@ -2709,9 +2923,10 @@ local function checkRemoteBinding(clientSources: Sources)
 						update = function(snapshot)
 							stateUpdates += 1
 							lastCash = snapshot.cash
+							hud.update(snapshot)
 						end,
 						showToast = function(message)
-							displayedToast = message
+							hud.showToast(message)
 							toasts += 1
 						end,
 					}
@@ -2785,6 +3000,8 @@ local function checkRemoteBinding(clientSources: Sources)
 	assert(upgradeCalls == 0, "requestUpgrade must tolerate an unavailable remote")
 	folder.Parent = replicated
 	replicated.ChildAdded:Fire(folder)
+	joinToast.OnClientEvent:Fire("Rush Hour has started!")
+	assert(toasts == 0 and not toastLabel.Visible and not rush.Visible, "Rush start toast must be suppressed on join")
 	upgrade()
 	assert(upgradeCalls == 1, "requestUpgrade must fire UpgradeSpeed")
 	for name, payload in { SellBoba = { mode = "slot", slotIndex = 9 }, ShakeBobas = { slotIndices = { 1, 4, 7 } } } do
@@ -2810,11 +3027,12 @@ local function checkRemoteBinding(clientSources: Sources)
 	end
 	folder.ChildAdded:Fire(stateSync)
 	replicated.ChildAdded:Fire(folder)
-	stateSync.OnClientEvent:Fire({ cash = 123 })
+	stateSync.OnClientEvent:Fire({ cash = 123, isRushHour = true })
 	assert(
 		stateUpdates == 1 and arrowUpdates == 1 and urgencyUpdates == 1 and lastCash == 123,
 		"late folder must listen once and normalize"
 	)
+	assert(not rush.Visible, "initial true StateSync must skip the Rush banner")
 
 	local newStateSync = newInstance("RemoteEvent")
 	newStateSync.Name = "StateSync"
@@ -2823,11 +3041,14 @@ local function checkRemoteBinding(clientSources: Sources)
 	stateSync.Parent = nil
 	folder.ChildRemoved:Fire(stateSync)
 	stateSync.OnClientEvent:Fire({ Cash = 999 })
-	newStateSync.OnClientEvent:Fire({ Cash = 456 })
+	newStateSync.OnClientEvent:Fire({ Cash = 456, isRushHour = false })
 	assert(
 		stateUpdates == 2 and arrowUpdates == 2 and urgencyUpdates == 2 and lastCash == 456,
 		"re-created StateSync must replace the listener"
 	)
+	assert(not rush.Visible, "falling StateSync must skip the Rush banner")
+	newStateSync.OnClientEvent:Fire({ Cash = 456, isRushHour = true })
+	assert(rush.Visible, "rising StateSync must show the Rush banner")
 
 	local newFolder = newInstance("Folder")
 	newFolder.Name = "Remotes"
@@ -2843,12 +3064,18 @@ local function checkRemoteBinding(clientSources: Sources)
 	expectUrgencyToast("Welcome", nil)
 	toast.OnClientEvent:Fire("Bonk", "warning")
 	expectUrgencyToast("Bonk", "warning")
-	assert(stateUpdates == 2 and toasts == 2, "replacement folder must remove old listeners and receive events")
+	assert(stateUpdates == 3 and toasts == 2, "replacement folder must remove old listeners and receive events")
 	local bonk = "An Angry Barista knocked your Boba loose!"
 	toast.OnClientEvent:Fire(bonk, "warning")
 	expectUrgencyToast(bonk, "warning")
-	assert(displayedToast == "An Angry Bobarista knocked your Boba loose!", "bonk toast must display Bobarista")
-	checkDisplayText(displayedToast)
+	assert(toastLabel.Text == "An Angry Bobarista knocked your Boba loose!", "bonk toast must display Bobarista")
+	checkDisplayText(toastLabel.Text)
+	toastLabel.Visible = false
+	toast.OnClientEvent:Fire({ text = "Rush Hour has started!" })
+	assert(not toastLabel.Visible and toasts == 3, "Rush start toast must be suppressed during play")
+	expectUrgencyToast(bonk, "warning")
+	toast.OnClientEvent:Fire("Rush Hour has ended.")
+	assert(toastLabel.Visible and toastLabel.Text == "Rush Hour has ended.", "HUD must display the Rush end toast")
 	clientScript.Destroying:Fire()
 	assert(boothStops == 1 and urgencyStops == 1, "script teardown must destroy booths and urgency")
 	assert(
@@ -2856,7 +3083,7 @@ local function checkRemoteBinding(clientSources: Sources)
 		"script teardown must disconnect Settings"
 	)
 	toast.OnClientEvent:Fire("Welcome")
-	assert(toasts == 3, "script teardown must disconnect remote listeners")
+	assert(toasts == 4, "script teardown must disconnect remote listeners")
 end
 
 checkArrows(sources)
@@ -2955,6 +3182,7 @@ end
 checkRotation(sources)
 checkCollectSigns(sources)
 checkArrowTrail(sources)
+checkRushAnimation(sources)
 checkUrgency(sources, 375, 667, 36, true)
 checkUrgency(sources, 667, 375)
 checkUrgency(sources, 667, 375, 58)
@@ -2999,6 +3227,92 @@ local function reject(file: string, before: string, after: string, reason: strin
 	rejected += 1
 end
 
+for _, mutation in
+	{
+		{ "local rushPending = false", "local rushPending = true", "Rush banner must be hidden on join" },
+		{
+			"receivedState and not snapshot.isRushHour and state.isRushHour",
+			"not snapshot.isRushHour and state.isRushHour",
+			"Rush banner must skip initial true sync",
+		},
+		{
+			"receivedState and not snapshot.isRushHour and state.isRushHour",
+			"receivedState and state.isRushHour",
+			"Rush banner must skip true-to-true sync",
+		},
+		{
+			"receivedState and not snapshot.isRushHour and state.isRushHour",
+			"receivedState and snapshot.isRushHour and not state.isRushHour",
+			"Rush banner must skip true-to-false sync",
+		},
+		{
+			"receivedState and not snapshot.isRushHour and state.isRushHour",
+			"false",
+			"Rush banner must show on false-to-true sync",
+		},
+		{ "Color3.fromRGB(255, 200, 40)", "Color3.fromRGB(255, 255, 255)", "Rush text must be gold" },
+		{
+			"rush.Interactable = false",
+			"rush.BackgroundTransparency = 0",
+			"Rush banner must pass input through with no box",
+		},
+		{
+			"3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN",
+			"3X MUTATIONS",
+			"missing 3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN",
+		},
+		{ "popIn:Play()", "", "Rush pop must tween above normal scale" },
+		{ "tween:Play()", "", "Rush banner must tween both text fades" },
+		{ "task.delay(RUSH_FADE_TIME, function()", "task.delay(60, function()", "Rush banner must auto-hide" },
+	}
+do
+	reject("HUDController.luau", mutation[1], mutation[2], mutation[3], checkRushAnimation)
+end
+reject("HUDController.luau", "messageTop + 5", "5", "Rush pop must clear RUN!! and the chase badge", checkUrgency)
+reject(
+	"HUDController.luau",
+	"math.min(436, (rushWidth - 8) / RUSH_POP_SCALE)",
+	"size.X",
+	"Rush pop must fit the HUD safe area",
+	function(changed)
+		checkUrgency(changed, 812, 375, 48)
+	end
+)
+reject(
+	"HUDController.luau",
+	"math.ceil(RUSH_HEIGHT * RUSH_POP_SCALE) + 8",
+	"0",
+	"Rush pop must leave room for tutorial and toast",
+	checkUrgency
+)
+reject(
+	"init.client.luau",
+	'rawget(data, "isRushHour") == true',
+	'not not rawget(data, "isRushHour")',
+	"Rush state must normalize to a boolean",
+	checkRemoteBinding
+)
+reject(
+	"init.client.luau",
+	' and message ~= "Rush Hour has started!"',
+	"",
+	"Rush start toast must be suppressed on join",
+	checkRemoteBinding
+)
+reject(
+	"init.client.luau",
+	'message ~= "Rush Hour has started!"',
+	'message ~= "Rush Hour has started!" and message ~= "Rush Hour has ended."',
+	"HUD must display the Rush end toast",
+	checkRemoteBinding
+)
+
+reject(
+	"HUDController.luau",
+	'local stats = layer(footer, "Stats", 1)',
+	'local stats = layer(footer, "Stats", 1)\n\tTheme.label(footer, "Rush Hour in 4:00", 17)',
+	"footer must not display Rush Hour"
+)
 reject(
 	"HUDController.luau",
 	'bindModal("Shop", 1, palette.shop, shop)',

@@ -194,6 +194,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 	return {
 		cash = numberField(data, "cash", "Cash") or 0,
 		cashPerSecond = numberField(data, "cashPerSecond", "incomePerSecond", "CashPerSecond") or 0,
+		isRushHour = rawget(data, "isRushHour") == true,
 		speedLevel = speedLevel,
 		walkSpeed = numberField(data, "walkSpeed", "WalkSpeed") or (if speed then speed.walkSpeed else 16),
 		rebirthTier = math.floor(numberField(data, "rebirthTier", "rebirths", "RebirthTier") or 0),
@@ -202,8 +203,6 @@ local function normalize(payload: unknown): Theme.Snapshot
 		carriedBoba = normalizeBoba(rawget(data, "carrying")),
 		tutorialStep = step,
 		index = normalizeIndex(tableField(data, "index", "discovered", "Index") or {}),
-		rushHourEndsAt = numberField(data, "rushHourEndsAt", "RushHourEndsAt"),
-		rushHourRemaining = numberField(data, "rushHourRemaining"),
 		baseId = baseId,
 		baseIndex = baseIndex,
 		pedestals = normalizePedestals(pedestals),
@@ -358,7 +357,7 @@ local function bindRemote(remote: Instance)
 				message = rawget(details, "message") or rawget(details, "text")
 				kind = kind or rawget(details, "kind")
 			end
-			if type(message) == "string" and message ~= "" then
+			if type(message) == "string" and message ~= "" and message ~= "Rush Hour has started!" then
 				local displayMessage = string.gsub(message, "%f[%a]Barista%f[%A]", "Bobarista")
 				displayMessage = string.gsub(displayMessage, "%f[%a]BARISTA%f[%A]", "BOBARISTA")
 				hud.showToast(displayMessage)
