@@ -16,6 +16,7 @@ local Definitions: { [string]: RemoteClass } = {
 	CollectCash = "RemoteEvent",
 	UpgradeSpeed = "RemoteEvent",
 	UnlockZone = "RemoteEvent",
+	UnlockSlot = "RemoteEvent",
 	BuyGear = "RemoteEvent",
 	EquipGear = "RemoteEvent",
 	UpdateSetting = "RemoteEvent",

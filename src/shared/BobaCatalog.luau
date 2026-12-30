@@ -31,6 +31,21 @@ export type RebirthTier = { tier: number, requiredCash: number, cashMultiplier: 
 
 local rgb = Color3.fromRGB
 
+local StartingSlots = 4
+local MaxSlots = 10
+local SlotUnlockCosts: { [number]: number? } = table.freeze({
+	[5] = 1000,
+	[6] = 5000,
+	[7] = 15000,
+	[8] = 40000,
+	[9] = 100000,
+	[10] = 250000,
+})
+
+local function getSlotUnlockCost(slot: number): number?
+	return SlotUnlockCosts[slot]
+end
+
 local Zones: { Zone } = {
 	{
 		id = "Zone1_MilkTea",
@@ -331,6 +346,10 @@ local function computeIncome(
 end
 
 return table.freeze({
+	StartingSlots = StartingSlots,
+	MaxSlots = MaxSlots,
+	SlotUnlockCosts = SlotUnlockCosts,
+	getSlotUnlockCost = getSlotUnlockCost,
 	Zones = table.freeze(Zones),
 	Bobas = table.freeze(Bobas),
 	Rarities = table.freeze(Rarities),

@@ -430,6 +430,7 @@ do
 end
 
 local studioPlacePrompt = make("ProximityPrompt", "PlacePrompt", bases.Base_1.Pedestals.Pedestal_5.SlotAnchor)
+make("Attachment", "PromptPoint", bases.Base_1.Pedestals.Pedestal_10.SlotAnchor)
 local studioPendingSign = make("BillboardGui", "PendingCashSign", bases.Base_2.CollectZone)
 local ownerLabel = make("TextLabel", "OwnerLabel", make("SurfaceGui", "StudioSign", bases.Base_2))
 ownerLabel.Text = "OPEN CAFE"
@@ -631,13 +632,14 @@ end
 
 expect(countdownLabel.Text == "04:00", "Rush Hour sign directly under Map is initialized from the timer")
 
-local function checkPlacePrompts(base: any, enabled: boolean)
+local function checkPlacePrompts(base: any, unlockedSlots: number)
 	for slot = 1, 10 do
 		local anchor = base.Pedestals["Pedestal_" .. slot]:FindFirstChild("SlotAnchor")
 		if anchor then
-			local prompt = anchor.PlacePrompt
+			local host = anchor:FindFirstChild("PromptPoint") or anchor
+			local prompt = host.PlacePrompt
 			expect(
-				#anchor:GetChildren() == 1
+				#host:GetChildren() == (if slot <= 4 then 1 else 2)
 					and anchor.CanQuery
 					and prompt:IsA("ProximityPrompt")
 					and prompt.ActionText == "Place"
@@ -645,7 +647,7 @@ local function checkPlacePrompts(base: any, enabled: boolean)
 					and prompt.HoldDuration == 0
 					and prompt.MaxActivationDistance == 10
 					and not prompt.RequiresLineOfSight
-					and prompt.Enabled == enabled,
+					and prompt.Enabled == (slot <= unlockedSlots),
 				base.Name .. " slot " .. slot .. " has the configured PlacePrompt"
 			)
 		end
@@ -653,9 +655,13 @@ local function checkPlacePrompts(base: any, enabled: boolean)
 end
 
 for index = 1, 6 do
-	checkPlacePrompts(bases["Base_" .. index], false)
+	checkPlacePrompts(bases["Base_" .. index], 0)
 end
 expect(studioPlacePrompt.Triggered:ListenerCount() == 1, "The Studio PlacePrompt is reused and wired once")
+expect(
+	bases.Base_1.Pedestals.Pedestal_10.SlotAnchor.PromptPoint.UnlockPrompt:IsA("ProximityPrompt"),
+	"UnlockPrompt uses the slot's PromptPoint when it exists"
+)
 
 local function carriedTools(player: any): { any }
 	local result = {}
@@ -1105,7 +1111,7 @@ for index = 1, 7 do
 	expect(snapshot.cashPerSecond == 0 and snapshot.cashPerSecond == snapshot.incomePerSec, "Join reports zero income")
 	if index <= 6 then
 		expect(state.baseId == "Base_" .. index, "Lowest free base assigned in order")
-		checkPlacePrompts(bases[state.baseId], true)
+		checkPlacePrompts(bases[state.baseId], catalog.StartingSlots)
 	else
 		reject(state.baseId, "seventh player has no base")
 		expect(toasts[player] == "All cafe bases are occupied.", "Unassigned player received toast")
@@ -1140,7 +1146,7 @@ expect(ownerButton.Text == players[4].DisplayName .. "'s Cafe", "OwnerLabel supp
 reject(bases.Base_1:FindFirstChild("OwnerLabel", true), "base claimed with no owner label")
 Runway.removePlayer(released)
 Base.removePlayer(released, State.getState(released))
-checkPlacePrompts(bases.Base_2, false)
+checkPlacePrompts(bases.Base_2, 0)
 expect(ownerLabel.Text == "OPEN CAFE", "Released base displays OPEN CAFE")
 reject(studioPendingSign.Parent, "released base no longer displays its pending cash sign")
 State.removePlayer(released)
@@ -1191,6 +1197,7 @@ for _, case in invalidGrabs do
 end
 
 local state = State.createState()
+state.unlockedSlots = catalog.MaxSlots
 state.baseId = "Base_1"
 reject(Base.canDeposit(state, boundary - 1, boundary, 3), "deposit without a Boba")
 state.carrying = sample
@@ -1659,6 +1666,8 @@ expect(toasts[player] == "Rush Hour has ended.", "Rush Hour end toast")
 expect(countdownLabel.Text == "04:00", "Countdown label returns to the normal phase")
 
 do
+	live.unlockedSlots = catalog.MaxSlots
+	Base.restorePedestals(player)
 	local customers = make("Folder", "Customers", assets)
 	local second = make("Model", "Customer_2", customers)
 	second.PrimaryPart = part("Body", second, 0, 0, 0)
@@ -1865,7 +1874,7 @@ do
 	)
 	reject(pendingSign.Enabled, "rebirth hides the pending cash sign")
 	checkSnapshotIncome(updates[player], 2, "Rebirth after customer deposits")
-	checkPlacePrompts(bases.Base_1, true)
+	checkPlacePrompts(bases.Base_1, catalog.MaxSlots)
 
 	first.Parent = customers
 	depositSample(1, 1, false)
@@ -2293,7 +2302,7 @@ end
 Base.removePlayer(player, live)
 State.removePlayer(player)
 expect(not live.carrying and not live.baseId and #carriedTools(player) == 0, "Leaving releases carry and base")
-checkPlacePrompts(bases.Base_1, false)
+checkPlacePrompts(bases.Base_1, 0)
 reject(#placedBobas:GetChildren() > 0, "leaving removes both the customer and cup")
 reject(pendingSign.Parent, "leaving removes the pending cash sign")
 
@@ -2857,6 +2866,7 @@ end
 do
 	local seller = makePlayer(10)
 	local state = State.addPlayer(seller)
+	state.unlockedSlots = catalog.MaxSlots
 	Base.assignPlayer(seller, state)
 	local base = bases[state.baseId]
 	local otherVisuals = placedBobas:GetChildren()
@@ -2962,7 +2972,7 @@ do
 			"Selling all credits one total and clears only the owner's pedestals and visuals"
 		)
 		checkSnapshotIncome(updates[seller], state.rebirthLevel, "Selling all")
-		checkPlacePrompts(base, true)
+		checkPlacePrompts(base, catalog.MaxSlots)
 	end
 
 	local pickup = spawnTestPickup(seller, boba.id, "Diamond")
@@ -4669,6 +4679,7 @@ function persistence.verify()
 
 			local carrying = { bobaId = "classic_milk_tea", mutation = "Normal", pickupId = "loading" }
 			state.carrying = carrying
+			state.unlockedSlots = catalog.MaxSlots
 			state.cash = 10000
 			state.pendingCash = 5.75
 			for slot = 7, 9 do
@@ -6395,6 +6406,7 @@ function persistence.verifyModifiers(previousId: string)
 		cycle += 1
 	end
 	local function stock(count: number)
+		state.unlockedSlots = catalog.MaxSlots
 		state.pedestals = {}
 		for slot = 1, count do
 			table.insert(
@@ -7715,6 +7727,7 @@ function persistence.verifyBobaStorage()
 	}
 	local loading = makePlayer(608)
 	local loadingState = State.addPlayer(loading, true)
+	loadingState.unlockedSlots = catalog.MaxSlots
 	Base.assignPlayer(loading, loadingState)
 	loadingState.pedestals[1] = State.makePedestal(record(10, 29), 8)
 	loadingState.storage[1] = State.makeStoredBoba(loadingState, record(11, 95))
@@ -7782,26 +7795,6 @@ function persistence.verifyBobaStorage()
 	local function prompt(slot: number): any
 		return base.Pedestals["Pedestal_" .. slot].SlotAnchor:FindFirstChild("PlacePrompt", true)
 	end
-
-	local isSlotAvailable = Base.isSlotAvailable
-	Base.isSlotAvailable = function(candidate: any, slot: number)
-		return isSlotAvailable(candidate, slot) and slot ~= 4 and slot ~= 8
-	end
-	state.carrying = { bobaId = id, mutation = "Normal", pickupId = "locked" }
-	reject(Base.canDeposit(state, boundary, boundary, 1, 4), "Deposit rejects an unavailable slot")
-	state.carrying = nil
-	refuse("EquipBoba", { uid = 11, slotIndex = 4 }, "That pedestal is unavailable.")
-	refuse("SwapBoba", { uid = 11, slotIndex = 8 }, "That pedestal is unavailable.")
-	fire(guest, "EquipBest", {})
-	expect(
-		state.pedestals[1].slot == 8
-			and state.pedestals[1].uid == 10
-			and state.pedestals[2].slot == 1
-			and not prompt(4).Enabled,
-		"Equip Best preserves unavailable occupied slots and disables unavailable prompts"
-	)
-	Base.isSlotAvailable = isSlotAvailable
-	fire(guest, "StoreBoba", { uid = 11 })
 
 	pending = state.pendingCash
 	fire(guest, "StoreBoba", { uid = 10 })
@@ -7967,6 +7960,428 @@ function persistence.verifyBobaStorage()
 end
 
 persistence.verifyBobaStorage()
+
+function persistence.verifySeatMigration()
+	local data = persistence.module
+	local fresh = data.serialize(State.createState())
+	expect(fresh.version == 1 and fresh.unlockedSlots == 4, "Fresh saves record four seats in schema v1")
+	expect(data.sanitize(fresh).unlockedSlots == 4, "Fresh state round-trips with four seats")
+	fresh.unlockedSlots = nil
+	expect(data.sanitize(fresh).unlockedSlots == 4, "Legacy starter defaults alone are not progress")
+	expect(data.sanitize(nil).unlockedSlots == 4 and data.sanitize({}).unlockedSlots == 4, "Empty saves start at four")
+
+	local id = "classic_milk_tea"
+	for field, value in
+		{
+			rebirthLevel = 1,
+			discovered = { [id .. ":Normal"] = true },
+			speedLevel = 2,
+			pedestals = { { slot = 8, bobaId = id, mutation = "Normal" } },
+			storage = { { bobaId = id, mutation = "Normal" } },
+			ownedGear = { Sneakers = true },
+			equippedShoe = "Sneakers",
+			unlockedZone = 2,
+			tutorialDone = true,
+			cash = 1,
+			pendingCash = 0.25,
+		}
+	do
+		expect(data.sanitize({ [field] = value }).unlockedSlots == 10, "Legacy seat migration recognizes " .. field)
+	end
+	for _, value in { "7", true, {}, 0 / 0, math.huge, -math.huge, 7.5 } do
+		expect(
+			data.sanitize({ unlockedSlots = value, cash = 1 }).unlockedSlots == 4,
+			"Invalid seat count defaults to four"
+		)
+	end
+	for _, case in { { -5, 4 }, { 0, 4 }, { 7, 7 }, { 15, 10 } } do
+		expect(
+			data.sanitize({ unlockedSlots = case[1] }).unlockedSlots == case[2],
+			"Finite integers clamp to seat limits"
+		)
+	end
+	for _, value in { 5, false } do
+		local profile = data.sanitize({
+			unlockedSlots = value,
+			pedestals = { { slot = 9, bobaId = id, mutation = "Normal" }, { slot = 3, bobaId = id, mutation = "Gold" } },
+		})
+		expect(
+			profile.unlockedSlots == 9 and #profile.pedestals == 2,
+			"Highest occupied seat survives a lower seat count"
+		)
+	end
+end
+
+function persistence.verifySeatPurchases()
+	local savedRequestOffset = persistence.coinWallElapsed
+	local function fire(who: any, name: string, ...: any)
+		persistence.coinWallElapsed = (persistence.coinWallElapsed or 0) + 0.16
+		remotes[name].OnServerEvent:Fire(who, ...)
+	end
+	local function leave(who: any)
+		playerService.PlayerRemoving:Fire(who)
+		table.remove(players, assert(table.find(players, who)))
+	end
+	local guest = makePlayer(641)
+	local ready = false
+	persistence.store.beforeUpdate = function()
+		persistence.store.beforeUpdate = nil
+		repeat
+			coroutine.yield()
+		until ready
+	end
+	playerService.PlayerAdded:Fire(guest)
+	local state = State.getState(guest)
+	local baseId = assert(state.baseId)
+	local base = bases[baseId]
+	local function anchor(slot: number): any
+		return base.Pedestals["Pedestal_" .. slot].SlotAnchor
+	end
+	local function unlockPrompt(slot: number): any
+		local point = anchor(slot):FindFirstChild("PromptPoint") or anchor(slot)
+		return point.UnlockPrompt
+	end
+	local function checkUnlockPrompts(unlocked: number?)
+		local prices = { "1,000", "5,000", "15,000", "40,000", "100,000", "250,000" }
+		for slot = 5, 10 do
+			local point = anchor(slot):FindFirstChild("PromptPoint") or anchor(slot)
+			local prompt = unlockPrompt(slot)
+			expect(
+				prompt.Enabled == (unlocked ~= nil and slot == unlocked + 1)
+					and prompt.Parent == point
+					and prompt.ActionText == "Unlock Seat"
+					and prompt.ObjectText == "Seat " .. slot .. " - $" .. prices[slot - 4]
+					and prompt.HoldDuration == 0.75
+					and prompt.MaxActivationDistance == 10,
+				"Seat " .. slot .. " has the configured unlock prompt"
+			)
+			reject(prompt.Enabled and point.PlacePrompt.Enabled, "Seat prompts never overlap")
+		end
+	end
+	local function locks(): { any }
+		local found = {}
+		for _, visual in placedBobas:GetChildren() do
+			if visual.Name == "PedestalLock" then
+				table.insert(found, visual)
+			end
+		end
+		return found
+	end
+	local function checkLocks(unlocked: number): { any }
+		local current = locks()
+		expect(#current == 10 - unlocked, "There is one lock per locked seat")
+		for slot = unlocked + 1, 10 do
+			local partAnchor = anchor(slot)
+			local top = partAnchor.CFrame * CFrame.new(0, partAnchor.Size.Y / 2, 0)
+			local matches = 0
+			for _, lock in current do
+				if cframesMatch(lock:GetPivot(), top) then
+					matches += 1
+				end
+			end
+			expect(matches == 1, "Seat " .. slot .. " has a lock at the anchor top with the anchor's rotation")
+		end
+		return current
+	end
+
+	local first, firstPrompt = anchor(5), unlockPrompt(5)
+	local near = first.Position + Vector3.new(0, 10, 0)
+	movePlayer(guest, near)
+	local function refusePurchase(label: string, attempt: () -> ())
+		local cash, unlocked, snapshot = state.cash, state.unlockedSlots, updates[guest]
+		attempt()
+		reject(state.cash ~= cash or state.unlockedSlots ~= unlocked or updates[guest] ~= snapshot, label)
+	end
+	state.cash = 1000
+	refusePurchase("Loading owner cannot buy through either entry point", function()
+		firstPrompt.Triggered:Fire(guest)
+		fire(guest, "UnlockSlot", { slotIndex = 5 })
+	end)
+	ready = true
+	tick(0)
+	expect(State.isReady(guest) and updates[guest].nextSlotCost == 1000, "Fresh owner can buy seat five after loading")
+	checkUnlockPrompts(4)
+	reject(#locks() > 0, "Absent asset leaves the prompt usable by itself")
+
+	state.cash = 999
+	refusePurchase("Insufficient cash is rejected by prompt and remote", function()
+		firstPrompt.Triggered:Fire(guest)
+		fire(guest, "UnlockSlot", { slotIndex = 5 })
+	end)
+	state.cash = 1000000
+	for _, payload in { {}, true, { slotIndex = 5, extra = true }, { slotIndex = 5, [1] = true } } do
+		refusePurchase("Malformed purchase payload", function()
+			fire(guest, "UnlockSlot", payload)
+		end)
+	end
+	refusePurchase("Missing payload and extra arguments", function()
+		fire(guest, "UnlockSlot")
+		fire(guest, "UnlockSlot", { slotIndex = 5 }, true)
+	end)
+	for _, slot in { 0, 4, 6, 11, -5, 0 / 0, math.huge, -math.huge, 5.5, "5", false, {} } do
+		refusePurchase("Invalid or out-of-order seat " .. tostring(slot), function()
+			fire(guest, "UnlockSlot", { slotIndex = slot })
+		end)
+	end
+	local otherOwner
+	for _, candidate in players do
+		local candidateState = State.getState(candidate)
+		if
+			candidate ~= guest
+			and candidateState
+			and candidateState.baseId
+			and State.isReady(candidate)
+			and State.getLivingRoot(candidate)
+		then
+			otherOwner = candidate
+			break
+		end
+	end
+	assert(otherOwner, "Expected another cafe owner")
+	local otherState = State.getState(otherOwner)
+	local otherCash, otherSlots = otherState.cash, otherState.unlockedSlots
+	local otherPivot = otherOwner.Character:GetPivot()
+	otherState.cash = 1000000
+	movePlayer(otherOwner, near)
+	refusePurchase("Non-owner cannot trigger the seat prompt", function()
+		firstPrompt.Triggered:Fire(otherOwner)
+	end)
+	expect(
+		otherState.cash == 1000000 and otherState.unlockedSlots == otherSlots,
+		"Another cafe's prompt cannot buy the visitor a seat"
+	)
+	otherState.cash = otherCash
+	otherOwner.Character:PivotTo(otherPivot)
+	local visitor = makePlayer(642)
+	local visitorState = State.addPlayer(visitor)
+	visitorState.cash = 1000
+	movePlayer(visitor, near)
+	fire(visitor, "UnlockSlot", { slotIndex = 5 })
+	expect(visitorState.cash == 1000 and visitorState.unlockedSlots == 4, "Player without a base cannot buy seats")
+	leave(visitor)
+	movePlayer(guest, near + Vector3.new(0, 0.01, 0))
+	refusePurchase("Prompt rejects triggers beyond ten studs", function()
+		firstPrompt.Triggered:Fire(guest)
+	end)
+	local originalPosition = first.Position
+	first.Position = Vector3.new(near.X, near.Y, boundary + 1)
+	movePlayer(guest, first.Position)
+	refusePurchase("Neither entry point can purchase on the runway", function()
+		firstPrompt.Triggered:Fire(guest)
+		fire(guest, "UnlockSlot", { slotIndex = 5 })
+	end)
+	first.Position = originalPosition
+	movePlayer(guest, near)
+	guest.Character.Humanoid.Health = 0
+	refusePurchase("Dead owner cannot purchase from either entry point", function()
+		firstPrompt.Triggered:Fire(guest)
+		fire(guest, "UnlockSlot", { slotIndex = 5 })
+	end)
+	guest.Character.Humanoid.Health = 100
+
+	local function bobaRecord(): any
+		return { uid = State.allocateBobaUid(state), bobaId = "classic_milk_tea", mutation = "Normal", xp = 0 }
+	end
+	for _ = 1, 6 do
+		table.insert(state.storage, State.makeStoredBoba(state, bobaRecord()))
+	end
+	local uid = state.storage[1].uid
+	fire(guest, "EquipBoba", { uid = uid, slotIndex = 5 })
+	expect(
+		#state.storage == 6 and #state.pedestals == 0 and toasts[guest] == "That seat is locked.",
+		"Equip rejects a locked seat"
+	)
+	fire(guest, "EquipBest", {})
+	expect(#state.storage == 2 and #state.pedestals == 4, "Equip Best stops at the last unlocked seat")
+	for _, pedestal in state.pedestals do
+		expect(pedestal.slot <= 4, "Equip Best only uses unlocked seats")
+	end
+	state.carrying = { bobaId = "classic_milk_tea", mutation = "Normal", pickupId = "seat_test" }
+	local carrying = state.carrying
+	local home = base.CollectZone.Position
+	movePlayer(guest, home)
+	reject(Base.canDeposit(state, home.Z, boundary, 0, 5), "canDeposit rejects a locked target")
+	reject(
+		Base.canDeposit(state, home.Z, boundary, 0),
+		"canDeposit cannot fill locked seats when unlocked seats are full"
+	)
+	fire(guest, "DepositBoba", 5)
+	expect(
+		state.carrying == carrying and #state.pedestals == 4 and toasts[guest] == "That seat is locked.",
+		"Deposit rejects a locked target"
+	)
+	fire(guest, "DepositBoba")
+	expect(state.carrying == carrying and #state.pedestals == 4, "Default deposit cannot fill a locked seat")
+	movePlayer(guest, first.Position)
+	first.PlacePrompt.Triggered:Fire(guest)
+	expect(state.carrying == carrying and #state.pedestals == 4, "Locked PlacePrompt cannot deposit")
+	state.carrying = nil
+
+	-- Simulate an inconsistent in-memory layout to exercise guards that would normally see empty locked seats.
+	local placedCount = #placedBobas:GetChildren()
+	for slot = 5, 7 do
+		table.insert(state.pedestals, State.makePedestal(bobaRecord(), slot))
+	end
+	Base.restorePedestals(guest)
+	expect(#placedBobas:GetChildren() == placedCount, "Restore skips locked pedestals")
+	fire(guest, "SwapBoba", { uid = state.storage[1].uid, slotIndex = 5 })
+	expect(
+		toasts[guest] == "That seat is locked." and #state.storage == 2 and #state.pedestals == 7,
+		"Swap rejects a locked target"
+	)
+	for _, slots in { { 1, 2, 5 }, { 5, 6, 7 } } do
+		fire(guest, "ShakeBobas", { slotIndices = slots })
+		expect(
+			toasts[guest] == "That seat is locked." and #state.pedestals == 7,
+			"Shake rejects locked inputs and targets"
+		)
+	end
+	table.clear(state.pedestals)
+	table.clear(state.storage)
+	Base.restorePedestals(guest)
+	movePlayer(guest, near)
+	state.cash = 1000
+	firstPrompt.Triggered:Fire(guest)
+	expect(
+		state.unlockedSlots == 5
+			and state.cash == 0
+			and updates[guest].unlockedSlots == 5
+			and updates[guest].nextSlotCost == 5000,
+		"Seat five purchases at the prompt range limit without a lock asset"
+	)
+	expect(
+		toasts[guest] == "Seat 5 unlocked!" and guest:GetAttribute("ToastKind") == "success",
+		"Purchase sends a seat success toast"
+	)
+	checkPlacePrompts(base, 5)
+	checkUnlockPrompts(5)
+	state.cash = 1000000
+	refusePurchase("Stale prompt and remote retry cannot charge again", function()
+		firstPrompt.Triggered:Fire(guest)
+		fire(guest, "UnlockSlot", { slotIndex = 5 })
+	end)
+
+	local props = make("Folder", "Props", assets)
+	local invalidTemplate = part("PedestalLock", props, 0, 0, 0)
+	Base.restorePedestals(guest)
+	reject(#locks() > 0, "A non-model lock template is skipped")
+	invalidTemplate:Destroy()
+	local template = make("Model", "PedestalLock", props)
+	template.Archivable = false
+	Base.restorePedestals(guest)
+	reject(#locks() > 0, "A non-archivable lock template is skipped")
+	template.Archivable = true
+	template.PrimaryPart = part("Base", template, 0, 1, 0)
+	template.PrimaryPart.PivotOffset = CFrame.new(0, -template.PrimaryPart.Size.Y / 2, 0)
+	local detail = part("Detail", template, 0, 2, 0)
+	detail.Anchored, detail.CanCollide, detail.CanTouch, detail.CanQuery = false, true, true, true
+	make("Script", "TemplateScript", detail)
+	make("ProximityPrompt", "TemplatePrompt", detail)
+	local rotatedAnchor = anchor(6)
+	local originalCFrame = rotatedAnchor.CFrame
+	rotatedAnchor.CFrame *= CFrame.Angles(math.rad(15), math.rad(30), 0)
+	Base.restorePedestals(guest)
+	for _, lock in checkLocks(5) do
+		for _, partInstance in { lock.PrimaryPart, lock.Detail } do
+			expect(
+				partInstance.Anchored
+					and not partInstance.CanCollide
+					and not partInstance.CanTouch
+					and not partInstance.CanQuery,
+				"Lock parts are anchored and noninteractive"
+			)
+		end
+		reject(
+			lock:FindFirstChildWhichIsA("LuaSourceContainer", true)
+				or lock:FindFirstChildWhichIsA("ProximityPrompt", true),
+			"Lock strips template scripts and prompts"
+		)
+	end
+	rotatedAnchor.CFrame = originalCFrame
+	local oldLocks = locks()
+	Base.restorePedestals(guest)
+	for _, lock in oldLocks do
+		reject(lock.Parent, "Restore replaces existing lock models")
+	end
+	checkLocks(5)
+
+	for slot = 6, 10 do
+		local price = catalog.getSlotUnlockCost(slot)
+		state.cash = price + 1000000
+		local prompt = unlockPrompt(slot)
+		local oldLocks = locks()
+		if slot % 2 == 0 then
+			fire(guest, "UnlockSlot", { slotIndex = slot })
+			movePlayer(guest, anchor(slot).Position)
+			prompt.Triggered:Fire(guest)
+		else
+			movePlayer(guest, anchor(slot).Position)
+			prompt.Triggered:Fire(guest)
+			fire(guest, "UnlockSlot", { slotIndex = slot })
+		end
+		expect(
+			state.unlockedSlots == slot
+				and state.cash == 1000000
+				and updates[guest].unlockedSlots == slot
+				and updates[guest].cash == 1000000
+				and updates[guest].nextSlotCost == catalog.getSlotUnlockCost(slot + 1),
+			"Prompt and remote arriving in either order only purchase seat " .. slot .. " once"
+		)
+		local removed = 0
+		for _, lock in oldLocks do
+			if not lock.Parent then
+				removed += 1
+			end
+		end
+		expect(removed == 1, "Purchase removes exactly one lock")
+		checkLocks(slot)
+		checkPlacePrompts(base, slot)
+		checkUnlockPrompts(slot)
+		if slot == 7 then
+			state.cash = catalog.getRebirthTier(1).requiredCash
+			fire(guest, "Rebirth")
+			expect(
+				state.rebirthLevel == 1 and state.unlockedSlots == 7 and updates[guest].unlockedSlots == 7,
+				"Rebirth preserves paid seats"
+			)
+			checkLocks(7)
+			checkUnlockPrompts(7)
+		end
+	end
+	leave(guest)
+	checkUnlockPrompts(nil)
+	expect(persistence.store.records.player_641.unlockedSlots == 10, "Purchased seats are saved on leave")
+
+	local successor = makePlayer(643)
+	persistence.store.records.player_643 = { unlockedSlots = 7 }
+	playerService.PlayerAdded:Fire(successor)
+	expect(
+		updates[successor].baseId == baseId
+			and updates[successor].unlockedSlots == 7
+			and updates[successor].nextSlotCost == 40000,
+		"Reassigned base applies the next owner's saved seats"
+	)
+	local successorLocks = checkLocks(7)
+	checkUnlockPrompts(7)
+	leave(successor)
+	checkUnlockPrompts(nil)
+	checkPlacePrompts(base, 0)
+	for _, lock in successorLocks do
+		reject(lock.Parent, "Leaving destroys the owner's remaining locks")
+	end
+	local freshOwner = makePlayer(644)
+	playerService.PlayerAdded:Fire(freshOwner)
+	expect(updates[freshOwner].baseId == baseId, "Released cafe is reassigned again")
+	checkLocks(4)
+	checkUnlockPrompts(4)
+	leave(freshOwner)
+	reject(#locks() > 0, "No lock models remain after release")
+	props:Destroy()
+	persistence.coinWallElapsed = savedRequestOffset
+end
+
+persistence.verifySeatMigration()
+persistence.verifySeatPurchases()
 
 persistence.verify()
 
