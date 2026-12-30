@@ -1,37 +1,67 @@
 --!strict
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local Theme = require(script.Parent.UITheme)
 local palette = Theme.Palette
 
+export type Payload = { gearId: string? }
+
+local shoeNames: { [string]: string } = {
+	Sneakers = "Sneakers",
+	RunningShoes = "Running Shoes",
+	RocketBoots = "Rocket Boots",
+	GalaxyKicks = "Galaxy Kicks",
+}
+
 local GearModal = {}
 
-function GearModal.create(parent: Instance)
+function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), requestEquip: (Payload) -> ())
 	local root, _, content, close = Theme.modal(parent, "GEAR SHOP", palette.shop, 520, 301)
+	local latest: Theme.Snapshot?
 
 	local function section(text: string, y: number)
 		local heading = Theme.label(content, text, 24)
-		heading.Position = UDim2.fromOffset(0, y)
-		heading.Size = UDim2.new(1, 0, 0, 28)
+		heading.Position = UDim2.fromOffset(4, y)
+		heading.Size = UDim2.new(1, -8, 0, 28)
 		heading.TextXAlignment = Enum.TextXAlignment.Left
+		Theme.fitText(heading, 24)
 	end
 
-	section("Hit Gears", 0)
+	local function cardLabel(card: Frame, text: string, y: number, height: number, size: number): TextLabel
+		local label = Theme.label(card, text, size)
+		label.Position = UDim2.fromOffset(12, y)
+		label.Size = UDim2.new(1, -138, 0, height)
+		label.TextXAlignment = Enum.TextXAlignment.Left
+		Theme.fitText(label, size)
+		return label
+	end
+
+	local function cardAt(name: string, y: number): Frame
+		local card = Theme.panel(content, name, palette.tile, 10, 3)
+		card.Position = UDim2.fromOffset(4, y)
+		card.Size = UDim2.new(1, -8, 0, 62)
+		return card
+	end
+
+	section("Hit Gears", 4)
 	local statuses: { [string]: TextLabel } = {}
 	for index, gear in Theme.Gear do
-		local card = Theme.panel(content, "GearItem", palette.tile, 10, 3)
-		card.Position = UDim2.fromOffset(0, 34 + (index - 1) * 49)
-		card.Size = UDim2.new(1, 0, 0, 42)
-
-		local name = Theme.label(card, gear.name, 22)
-		name.Position = UDim2.fromOffset(12, 0)
-		name.Size = UDim2.new(1, -164, 1, 0)
-		Theme.fitText(name, 22)
-		name.TextXAlignment = Enum.TextXAlignment.Left
+		local card = cardAt(gear.id, 38 + (index - 1) * 70)
+		cardLabel(card, gear.name, 6, 25, 22)
+		local entry = GearCatalog.getGear(gear.id)
+		if entry and entry.kind == "hit" then
+			local effect = if entry.stunSeconds
+				then string.format("Stuns Bobaristas for %gs", entry.stunSeconds)
+				else string.format("Traps Bobaristas for %gs", entry.trapSeconds or 0)
+			local effectLabel = cardLabel(card, effect, 32, 22, 16)
+			effectLabel.Size = UDim2.new(1, -24, 0, 22)
+		end
 
 		local status = Theme.label(card, "", 18)
 		status.AnchorPoint = Vector2.new(1, 0.5)
-		status.Position = UDim2.new(1, -10, 0.5, 0)
-		status.Size = UDim2.fromOffset(128, 28)
+		status.Position = UDim2.new(1, -10, 0, 18)
+		status.Size = UDim2.fromOffset(112, 24)
 		Theme.fitText(status, 18)
 		status.BackgroundColor3 = palette.body
 		status.BackgroundTransparency = 0
@@ -39,19 +69,53 @@ function GearModal.create(parent: Instance)
 		statuses[gear.id] = status
 	end
 
-	section("Speed Gears", 133)
-	local note = Theme.panel(content, "SpeedGearNote", palette.tile, 10, 3)
-	note.Position = UDim2.fromOffset(0, 168)
-	note.Size = UDim2.new(1, 0, 0, 42)
-	local noteText = Theme.label(note, "Speed Gears — Coming Soon!", 22)
-	noteText.Size = UDim2.fromScale(1, 1)
-	Theme.fitText(noteText, 22)
+	section("Speed Gears", 178)
+	local shoes = GearCatalog.getShoes()
+	local buttons: { [string]: TextButton } = {}
+	for index, shoe in shoes do
+		local id = shoe.id
+		local card = cardAt(id, 212 + (index - 1) * 70)
+		cardLabel(card, shoeNames[id], 6, 25, 22)
+		cardLabel(card, string.format("%gx Speed", shoe.speedMultiplier), 32, 22, 17)
+
+		local button = Theme.button(card, "", palette.shop, 19)
+		button.AnchorPoint = Vector2.new(1, 0.5)
+		button.Position = UDim2.new(1, -10, 0.5, 0)
+		button.Size = UDim2.fromOffset(112, math.max(48, Theme.MinTouchTarget))
+		Theme.fitText(button, 19)
+		buttons[id] = button
+		button.Activated:Connect(function()
+			local snapshot = latest
+			if not root.Visible or not snapshot then
+				return
+			end
+			if not snapshot.ownedGear[id] then
+				requestBuy({ gearId = id })
+			elseif snapshot.equippedShoe == id then
+				requestEquip({})
+			else
+				requestEquip({ gearId = id })
+			end
+		end)
+	end
 
 	local function update(snapshot: Theme.Snapshot)
+		latest = snapshot
 		for id, status in statuses do
-			local owned = id == "BobaStrawBat" and snapshot.ownedGear[id] == true
-			status.Text = if id == "TapiocaTrap" then "Coming Soon" elseif owned then "Owned" else "Locked"
+			local owned = snapshot.ownedGear[id] == true
+			status.Text = if owned then "Owned" else "Locked"
 			status.TextColor3 = if owned then palette.cash else palette.speed
+		end
+		for _, shoe in shoes do
+			local button = buttons[shoe.id]
+			if snapshot.ownedGear[shoe.id] then
+				local equipped = snapshot.equippedShoe == shoe.id
+				button.Text = if equipped then "Equipped" else "Equip"
+				button.BackgroundColor3 = if equipped then palette.index else palette.shop
+			else
+				button.Text = "Buy " .. Theme.money(shoe.price)
+				button.BackgroundColor3 = if snapshot.cash < shoe.price then palette.muted else palette.shop
+			end
 		end
 	end
 

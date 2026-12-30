@@ -5,6 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local Theme = require(script.UITheme)
 local HUDController = require(script.HUDController)
@@ -155,8 +156,8 @@ local function normalize(payload: unknown): Theme.Snapshot
 
 	local rawGear = tableField(data, "ownedGear", "gear")
 	local ownedGear: { [string]: boolean } = {}
-	for _, gear in Theme.Gear do
-		ownedGear[gear.id] = rawGear == nil or rawget(rawGear, gear.id) == true
+	for id, gear in GearCatalog.Gear do
+		ownedGear[id] = if rawGear then rawget(rawGear, id) == true else gear.ownedByDefault
 	end
 	if rawGear then
 		for key, value in next, rawGear do
@@ -165,6 +166,8 @@ local function normalize(payload: unknown): Theme.Snapshot
 			end
 		end
 	end
+	local shoeId = rawget(data, "equippedShoe")
+	local shoe = if type(shoeId) == "string" then GearCatalog.getGear(shoeId) else nil
 	local rawRequired = tableField(data, "rebirthRequiredBobas")
 	local requiredBobas: { string }? = nil
 	if rawRequired then
@@ -208,6 +211,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 		pedestals = normalizePedestals(pedestals),
 		pedestalBobas = normalizePedestalBobas(pedestals),
 		ownedGear = ownedGear,
+		equippedShoe = if shoe and shoe.kind == "speed" then shoe.id else nil,
 		rebirthRequiredBobas = requiredBobas,
 	}
 end
@@ -284,6 +288,11 @@ end)
 local hud = HUDController.start({
 	playerGui = player:WaitForChild("PlayerGui") :: PlayerGui,
 	initial = normalize(nil),
+	isInSafeZone = function()
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		return root ~= nil and root:IsA("BasePart") and root.Position.Z <= HeistUrgency.getSafeZoneZ()
+	end,
 	initialShakeEnabled = isShakeEnabled(),
 	setShakeEnabled = function(enabled)
 		urgency.setShakeEnabled(enabled)
@@ -297,6 +306,16 @@ local hud = HUDController.start({
 	requestRebirth = function()
 		if events.Rebirth then
 			events.Rebirth:FireServer()
+		end
+	end,
+	requestBuyGear = function(payload)
+		if events.BuyGear then
+			events.BuyGear:FireServer(payload)
+		end
+	end,
+	requestEquipGear = function(payload)
+		if events.EquipGear then
+			events.EquipGear:FireServer(payload)
 		end
 	end,
 	requestSell = function(payload)
@@ -357,7 +376,12 @@ local function bindRemote(remote: Instance)
 				message = rawget(details, "message") or rawget(details, "text")
 				kind = kind or rawget(details, "kind")
 			end
-			if type(message) == "string" and message ~= "" and message ~= "Rush Hour has started!" then
+			if
+				type(message) == "string"
+				and message ~= ""
+				and message ~= "Rush Hour has started!"
+				and message ~= "Place your Boba on an empty pedestal at your cafe."
+			then
 				local displayMessage = string.gsub(message, "%f[%a]Barista%f[%A]", "Bobarista")
 				displayMessage = string.gsub(displayMessage, "%f[%a]BARISTA%f[%A]", "BOBARISTA")
 				hud.showToast(displayMessage)

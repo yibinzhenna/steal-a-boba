@@ -23,7 +23,7 @@ local DARK_RED = Color3.fromRGB(112, 8, 31)
 local CRIMSON = Color3.fromRGB(217, 18, 53)
 local CHASE_RED = Color3.fromRGB(235, 40, 40)
 
-local function getSafeZoneZ(): number
+function HeistUrgency.getSafeZoneZ(): number
 	local map = Workspace:FindFirstChild("Map")
 	local safeZone = map and map:FindFirstChild("SafeZone")
 	local line = safeZone and safeZone:FindFirstChild("SafeZoneLine")
@@ -75,17 +75,18 @@ local function makeEdge(gui: ScreenGui, side: string, x: number, y: number, size
 	return edge
 end
 
-local function styleChaseText(label: TextLabel, maxSize: number, thickness: number): UIStroke
+local function styleChaseText(label: TextLabel, maxSize: number, thickness: number): (UIStroke, UITextSizeConstraint)
 	label.TextColor3 = CHASE_RED
 	label.TextStrokeTransparency = 1
-	Theme.fitText(label, maxSize)
+	label.BorderSizePixel = 0
+	local limit = Theme.fitText(label, maxSize)
 
 	local stroke = Instance.new("UIStroke")
 	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
 	stroke.Color = Theme.Palette.outline
 	stroke.Thickness = thickness
 	stroke.Parent = label
-	return stroke
+	return stroke, limit
 end
 
 function HeistUrgency.start(setChaseClearance: (number) -> ())
@@ -106,24 +107,22 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 		makeEdge(gui, "Right", 0.86, 0, UDim2.fromScale(0.14, 1), 180),
 	}
 
-	local banner = Theme.label(gui, "RUN!!", 40)
+	local banner = Theme.label(gui, "RUN!!", 64)
 	banner.Name = "RunBanner"
 	banner.AnchorPoint = Vector2.new(0.5, 0)
 	banner.TextXAlignment = Enum.TextXAlignment.Center
-	banner.Size = UDim2.fromOffset(144, 42)
 	banner.Visible = false
 	banner.Active = false
-	local bannerStroke = styleChaseText(banner, 40, 2.5)
+	local bannerStroke, bannerLimit = styleChaseText(banner, 64, 4)
 
-	local badge = Theme.label(banner, "", 14)
+	local badge = Theme.label(banner, "", 24)
 	badge.Name = "BaristaWarning"
 	badge.AnchorPoint = Vector2.new(0.5, 0)
 	badge.TextXAlignment = Enum.TextXAlignment.Center
 	badge.Position = UDim2.new(0.5, 0, 1, 6)
-	badge.Size = UDim2.fromOffset(204, 24)
 	badge.Visible = false
 	badge.Active = false
-	styleChaseText(badge, 16, 2)
+	local badgeStroke, badgeLimit = styleChaseText(badge, 24, 3)
 
 	local controls = Instance.new("ScreenGui")
 	controls.Name = "HeistControls"
@@ -136,12 +135,26 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 	drop.Name = "DropBoba"
 	drop.Font = Enum.Font.GothamBlack
 	drop.AnchorPoint = Vector2.new(0.5, 1)
-	local function layoutDrop()
+	local strokeScale = 1
+	local function layoutControls()
 		local size = controls.AbsoluteSize
 		local topLeft, bottomRight = GuiService:GetGuiInset()
 		-- Reconstruct the core UI width to select the same layout as the HUD.
 		local width = math.min(size.X, gui.AbsoluteSize.X - topLeft.X - bottomRight.X)
 		local portrait = width < Theme.PhoneWidth
+		local phone = Theme.isPhone(Vector2.new(width, size.Y - topLeft.Y))
+		local runWidth = if portrait then 180 elseif phone then 160 else 224
+		local badgeWidth = if portrait then 290 elseif phone then 272 else 336
+		local centeredWidth = math.max(1, gui.AbsoluteSize.X - 2 * math.max(topLeft.X, bottomRight.X) - 12)
+		banner.Size =
+			UDim2.fromOffset(math.min(runWidth, centeredWidth), if portrait then 57 elseif phone then 51 else 68)
+		badge.Size =
+			UDim2.fromOffset(math.min(badgeWidth, centeredWidth), if portrait then 34 elseif phone then 32 else 38)
+		bannerLimit.MaxTextSize = if portrait then 52 elseif phone then 48 else 64
+		badgeLimit.MaxTextSize = if portrait then 22 elseif phone then 21 else 24
+		strokeScale = bannerLimit.MaxTextSize / 64
+		bannerStroke.Thickness = 4 * strokeScale
+		badgeStroke.Thickness = if phone then 2.75 else 3
 		local rise = Theme.BackpackZone.height
 		if UserInputService.TouchEnabled then
 			rise = if portrait then Theme.ThumbstickZone.portraitHeight + 8 else rise + 3
@@ -151,10 +164,10 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			then UDim2.fromOffset(104, Theme.MinTouchTarget)
 			else UDim2.fromOffset(124, 46)
 	end
-	controls:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutDrop)
-	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutDrop)
-	local insetChanged = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layoutDrop)
-	layoutDrop()
+	controls:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutControls)
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutControls)
+	local insetChanged = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layoutControls)
+	layoutControls()
 	drop.Active = true
 	drop.Visible = false
 
@@ -219,7 +232,7 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 		local character = player.Character
 		local root = if carrying and character then character:FindFirstChild("HumanoidRootPart") else nil
 		local position = if root and root:IsA("BasePart") then root.Position else nil
-		local active = position ~= nil and position.Z > getSafeZoneZ()
+		local active = position ~= nil and position.Z > HeistUrgency.getSafeZoneZ()
 		if position and not active then
 			bonkedAt = -math.huge
 		end
@@ -242,13 +255,13 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			local inset = GuiService:GetGuiInset()
 			local top = 12
 			banner.Position = UDim2.new(0.5, 0, 0, inset.Y + top)
-			bannerStroke.Thickness = 2.5 + 0.5 * pulse
+			bannerStroke.Thickness = (4 + 0.8 * pulse) * strokeScale
 			nextClearance = top + banner.Size.Y.Offset
 			if badge.Visible then
 				badge.Text = string.format("BOBARISTA CHASING! %dm", math.max(1, math.floor(distance + 0.5)))
 				nextClearance += badge.Position.Y.Offset + badge.Size.Y.Offset
 			end
-			nextClearance += 4
+			nextClearance += 6
 		end
 		if clearance ~= nextClearance then
 			clearance = nextClearance

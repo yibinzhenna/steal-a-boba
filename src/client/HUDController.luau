@@ -1,6 +1,7 @@
 --!strict
 
 local GuiService = game:GetService("GuiService")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
@@ -16,8 +17,11 @@ local palette = Theme.Palette
 type Deps = {
 	playerGui: PlayerGui,
 	initial: Theme.Snapshot,
+	isInSafeZone: () -> boolean,
 	requestUpgrade: () -> (),
 	requestRebirth: () -> (),
+	requestBuyGear: (GearModal.Payload) -> (),
+	requestEquipGear: (GearModal.Payload) -> (),
 	requestSell: (SellModal.Payload) -> (),
 	requestShake: (ShakerModal.Payload) -> (),
 	initialShakeEnabled: boolean,
@@ -204,7 +208,7 @@ function HUDController.start(deps: Deps)
 		end)
 	end
 
-	local gearShop = GearModal.create(modalLayer)
+	local gearShop = GearModal.create(modalLayer, deps.requestBuyGear, deps.requestEquipGear)
 	local speedShop = ShopModal.create(modalLayer, deps.requestUpgrade)
 	local sell = SellModal.create(modalLayer, deps.requestSell)
 	local shaker = ShakerModal.create(modalLayer, deps.requestShake)
@@ -343,7 +347,10 @@ function HUDController.start(deps: Deps)
 				and active
 			then UDim2.new(0.5, 0, 1, -toastHeight - 8)
 			else UDim2.new(0.5, 0, 0, messageTop + toastTop)
-		local modalTop = if portrait then messageTop + toastTop + toastHeight + 2 elseif phone then 56 else 0
+		local modalTop = if portrait or (not phone and chaseClearance > 0)
+			then messageTop + toastTop + toastHeight + 2
+			elseif phone then 56
+			else 0
 		modalLayer.Position = UDim2.fromOffset(0, modalTop)
 		modalLayer.Size = UDim2.new(1, 0, 1, -modalTop)
 	end
@@ -429,8 +436,20 @@ function HUDController.start(deps: Deps)
 			closeModal()
 		end
 	end)
+	local function updateTutorial(): boolean
+		local visible = not snapshot.tutorialDone and (not snapshot.carrying or deps.isInSafeZone())
+		local changed = banner.Visible ~= visible
+		banner.Visible = visible
+		return changed
+	end
+	local tutorialPosition = RunService.Heartbeat:Connect(function()
+		if snapshot.carrying and not snapshot.tutorialDone and updateTutorial() then
+			layout()
+		end
+	end)
 	gui.Destroying:Connect(function()
 		escape:Disconnect()
+		tutorialPosition:Disconnect()
 		insetChanged:Disconnect()
 		menu:Destroy()
 		toastGeneration += 1
@@ -443,13 +462,13 @@ function HUDController.start(deps: Deps)
 	end)
 
 	local function render(state: Theme.Snapshot)
-		speed.Text = string.format("Speed %g", state.walkSpeed)
+		speed.Text = "Speed " .. Theme.formatSpeed(state.walkSpeed)
 		cash.Text = Theme.money(state.cash)
 		income.Text = "+" .. Theme.money(state.cashPerSecond) .. "/s"
-		banner.Visible = not state.tutorialDone
-		banner.Text = if state.tutorialStep == "return"
+		banner.Text = if state.carrying
 			then "Place on an empty pedestal in YOUR CAFE!"
 			else "Cross the line and grab a Boba!"
+		updateTutorial()
 		layout()
 	end
 	render(snapshot)
