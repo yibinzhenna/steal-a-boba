@@ -444,6 +444,14 @@ for _, zone in catalog.Zones do
 	part("WP_2", waypoints, -10, 0, centerZ)
 	part("WP_1", waypoints, 0, 0, centerZ)
 
+	if zone.index ~= 2 then
+		local speedSign = make("Model", "SpeedSign", area)
+		local board = if zone.index == 4 then make("Folder", "Board", speedSign) else part("Board", speedSign, 0, 0, 0)
+		local surface = make("SurfaceGui", "SurfaceGui", board)
+		local label = make(if zone.index == 3 then "TextButton" else "TextLabel", "SpeedLabel", surface)
+		label.Text = "Studio default"
+	end
+
 	local template = make("Model", zone.id, baristaAssets)
 	template.PrimaryPart = part("HumanoidRootPart", template, 0, 0, 0)
 	if zone.index == 1 then
@@ -452,7 +460,8 @@ for _, zone in catalog.Zones do
 	else
 		template:SetAttribute("Fallback", true)
 	end
-	make("Humanoid", "Humanoid", template)
+	template:SetAttribute("WalkSpeed", 99)
+	make("Humanoid", "Humanoid", template).WalkSpeed = 99
 end
 
 local updates: { [any]: any } = {}
@@ -995,6 +1004,80 @@ expect(
 	#activeBobas:GetChildren() == 10 and #activeBaristas:GetChildren() == 5,
 	"All five zones spawn Bobas and a Barista"
 )
+do
+	local Vector2 = roblox.Vector2
+	local dt, wakeDelay, bonkDistance = 0.005, 0.4, 5
+	local lengths = { 96, 112, 128, 144, 160 }
+	local chaseSpeeds = { 10.62, 20.61, 24.80, 30.41, 36.90 }
+	local recommendedSpeeds = { 16, 24, 32, 42, 54 }
+
+	-- Vector2 stores runway coordinates as (X, Z).
+	local function simulateEscape(nest: Vector2, carrySpeed: number, chaseSpeed: number): (number, boolean)
+		local pad = nest - Vector2.new(0, 18.33)
+		local barista = nest
+		local elapsed, timeToSafety = 0, pad.Y / carrySpeed
+		local closestGap = (pad - barista).Magnitude
+		while elapsed < timeToSafety and closestGap > bonkDistance do
+			local nextTime = math.min(elapsed + dt, timeToSafety)
+			local player = Vector2.new(pad.X, math.max(0, pad.Y - carrySpeed * nextTime))
+			-- Clip movement to the portion of this step after waking and before safety.
+			local chaseTime = math.max(0, nextTime - math.max(elapsed, wakeDelay))
+			local offset = player - barista
+			if chaseTime > 0 and offset.Magnitude > 0 then
+				barista += offset.Unit * math.min(offset.Magnitude, chaseSpeed * chaseTime)
+			end
+			closestGap = math.min(closestGap, (player - barista).Magnitude)
+			elapsed = nextTime
+		end
+		-- A gap below 5 at Z 0 crossed the contact threshold before reaching safety.
+		local caught = closestGap < bonkDistance or (closestGap == bonkDistance and elapsed < timeToSafety)
+		return closestGap, caught
+	end
+
+	local zoneStartZ = 0
+	for index, zone in catalog.Zones do
+		expect(
+			zone.chaseSpeed == chaseSpeeds[index] and zone.recommendedSpeed == recommendedSpeeds[index],
+			zone.id .. " uses the tuned chase and recommended speeds"
+		)
+		local nest = Vector2.new(0, zoneStartZ + lengths[index] / 2)
+		zoneStartZ += lengths[index]
+		local cup = catalog.getBobasByZone(zone.id)[1]
+		local carryMultiplier = catalog.getCarryMultiplier(cup.id, "Normal")
+		if index == 1 then
+			local starterSpeed = catalog.SpeedLevels[1].walkSpeed
+			expect(starterSpeed == 16 and cup.rarity == "Common", "Zone 1 uses a starter carrying a Normal Common")
+			local gap = simulateEscape(nest, starterSpeed * carryMultiplier, zone.chaseSpeed)
+			expect(gap > bonkDistance, "A starter carrying a Normal Common escapes Zone 1")
+		else
+			local gap = simulateEscape(nest, zone.recommendedSpeed * carryMultiplier, zone.chaseSpeed)
+			expect(
+				gap > bonkDistance,
+				string.format("%s escapes at recommended speed with a closest gap above 5 (got %.4f)", zone.id, gap)
+			)
+			local slowerGap, caught =
+				simulateEscape(nest, (zone.recommendedSpeed - 0.1) * carryMultiplier, zone.chaseSpeed)
+			expect(
+				caught,
+				string.format("%s catches a slightly slower carrier before Z 0 (closest gap %.4f)", zone.id, slowerGap)
+			)
+		end
+
+		if index == 5 then
+			local maxPlayer = State.createState()
+			maxPlayer.speedLevel = #catalog.SpeedLevels
+			maxPlayer.equippedShoe = "BobaBlitz"
+			State.recalcStats(maxPlayer)
+			expect(
+				maxPlayer.speedLevel == 15 and math.abs(maxPlayer.walkSpeed - 60.024) < 0.001,
+				"Level 15 with Boba Blitz has an uncarried speed of 60.024"
+			)
+			local gap = simulateEscape(nest, maxPlayer.walkSpeed * carryMultiplier, zone.chaseSpeed)
+			expect(gap > bonkDistance, "A max-speed player carrying a Normal Secret escapes Zone 5")
+		end
+	end
+	expect(zoneStartZ == 640, "Escape simulation covers the 640-stud runway")
+end
 for _, entry in catalog.Zones do
 	local model = activeBaristas[entry.id]
 	local home = runwayMap[entry.id].PatrolWaypoints.WP_1.CFrame.Position
@@ -1002,10 +1085,20 @@ for _, entry in catalog.Zones do
 	if entry.index == 1 then
 		home += Vector3.new(0, model.Humanoid.HipHeight + model.PrimaryPart.Size.Y / 2, 0)
 		adornee = model.Head
+	end
+	expect(
+		math.abs(model.Humanoid.WalkSpeed - entry.chaseSpeed / 1.18) < 0.001,
+		entry.id .. " derives its return speed from the catalog despite the template speed settings"
+	)
+	local sign = runwayMap[entry.id]:FindFirstChild("SpeedSign")
+	if entry.index == 2 then
+		expect(sign == nil, "Missing speed sign is left alone")
+	elseif entry.index == 3 or entry.index == 4 then
+		expect(sign.Board.SurfaceGui.SpeedLabel.Text == "Studio default", "Malformed speed sign is left alone")
 	else
 		expect(
-			model.Humanoid.WalkSpeed == 12 + entry.index * 1.5 and Barista.chaseSpeed(model.Humanoid.WalkSpeed) >= 14,
-			entry.id .. " retains its original chase speed"
+			sign.Board.SurfaceGui.SpeedLabel.Text == "Recommended Speed " .. entry.recommendedSpeed,
+			entry.id .. " speed sign displays the catalog recommendation"
 		)
 	end
 	local sleep = assert(model:FindFirstChild("SleepAlert", true))
@@ -1598,8 +1691,7 @@ expect(
 	"Rigged Barista has an alert above its head"
 )
 expect(
-	math.abs(Barista.chaseSpeed(walkSpeed) - 10.62) < 0.001
-		and Barista.chaseSpeed(walkSpeed) < catalog.SpeedLevels[1].walkSpeed,
+	catalog.Zones[1].chaseSpeed == 10.62 and catalog.Zones[1].chaseSpeed < catalog.SpeedLevels[1].walkSpeed,
 	"Zone 1 chase speed is 10.62, below starter WalkSpeed"
 )
 heartbeat:Fire(0.2)
@@ -1611,7 +1703,9 @@ movePlayer(player, baristaPosition + Vector3.new(12, 0, 0))
 local previousMove = barista.Humanoid:GetAttribute("MoveTarget")
 heartbeat:Fire(0.2)
 expect(
-	alert.Enabled and not sleepAlert.Enabled and math.abs(barista.Humanoid.WalkSpeed - walkSpeed * 1.18) < 0.001,
+	alert.Enabled
+		and not sleepAlert.Enabled
+		and math.abs(barista.Humanoid.WalkSpeed - catalog.Zones[1].chaseSpeed) < 0.001,
 	"Rigged Barista shows the alert and speeds up during a chase"
 )
 expect(
@@ -1635,6 +1729,7 @@ do
 	local sleep = assert(fallback:FindFirstChild("SleepAlert", true))
 	local home = fallback:GetPivot()
 	local speed = fallback.Humanoid.WalkSpeed
+	local chaseSpeed = catalog.getZone(zone2Id).chaseSpeed
 	local chaseTarget = home.Position + Vector3.new(18, 0, 0)
 	movePlayer(player, chaseTarget)
 	heartbeat:Fire(0.2)
@@ -1676,7 +1771,7 @@ do
 	tick(0.2)
 	heartbeat:Fire(0.2)
 	expect(
-		math.abs((fallback:GetPivot().Position - afterWake).Magnitude - speed * 1.18 * 0.2) < 0.001,
+		math.abs((fallback:GetPivot().Position - afterWake).Magnitude - chaseSpeed * 0.2) < 0.001,
 		"Zone 2 moves at chase speed after waking"
 	)
 	for _, entry in catalog.Zones do
@@ -1711,7 +1806,7 @@ do
 	expect(
 		aggro.Enabled
 			and not sleep.Enabled
-			and math.abs((fallback:GetPivot().Position - beforeReaggro).Magnitude - speed * 1.18 * 0.2) < 0.001,
+			and math.abs((fallback:GetPivot().Position - beforeReaggro).Magnitude - chaseSpeed * 0.2) < 0.001,
 		"Re-aggro from returning resumes movement immediately"
 	)
 
@@ -3140,7 +3235,7 @@ do
 		local home = model:GetPivot().Position
 		targetRoot.Position = home + Vector3.new(100, 0, 0)
 		carried = { bobaId = catalog.getBobasByZone(id)[1].id, pickupId = id }
-		local speed = Barista.chaseSpeed(if index == 1 then 9 else 12 + index * 1.5)
+		local speed = catalog.Zones[index].chaseSpeed
 		step(0.2)
 		step(0.41)
 
@@ -3357,7 +3452,7 @@ function persistence.verify()
 				"Bad currency and level values use defaults"
 			)
 		end
-		for _, bad in { 1.5, 6 } do
+		for _, bad in { 1.5, 16 } do
 			local profile = persistence.module.sanitize({ speedLevel = bad, rebirthLevel = bad })
 			expect(
 				profile.speedLevel == 1 and profile.rebirthLevel == 0,
@@ -3478,6 +3573,32 @@ function persistence.verify()
 	end
 
 	do
+		local state = State.createState()
+		local data = newPersistence(persistence.fakeStore({
+			player_100 = {
+				version = 1,
+				speedLevel = 5,
+				ownedGear = { Sneakers = true, RunningShoes = true, RocketBoots = true, GalaxyKicks = true },
+				equippedShoe = "GalaxyKicks",
+			},
+		}))
+		expect(data.loadPlayer({ UserId = 100 }, state), "An old level 5 save loads")
+		expect(
+			state.speedLevel == 5
+				and state.ownedGear.Sneakers
+				and state.ownedGear.RunningShoes
+				and state.ownedGear.RocketBoots
+				and state.ownedGear.GalaxyKicks
+				and state.equippedShoe == "GalaxyKicks"
+				and not state.ownedGear.CometKicks
+				and not state.ownedGear.BobaBlitz,
+			"An old save restores the old ladder and gear and defaults both new shoes to unowned"
+		)
+		State.recalcStats(state)
+		expect(state.walkSpeed == 26 * 1.6, "Old equipped gear still applies its speed boost")
+	end
+
+	do
 		local playerA, playerB = { UserId = 101 }, { UserId = 101 }
 		local state = State.createState()
 		local store = persistence.fakeStore({ player_101 = { cash = 14 } })
@@ -3497,6 +3618,8 @@ function persistence.verify()
 				and state.ownedGear.RunningShoes == false
 				and state.ownedGear.RocketBoots == false
 				and state.ownedGear.GalaxyKicks == false
+				and state.ownedGear.CometKicks == false
+				and state.ownedGear.BobaBlitz == false
 				and state.equippedShoe == nil
 				and state.settings.cameraShake
 				and state.settings.gearVisible == true,
@@ -4448,7 +4571,7 @@ end
 function persistence.verifyGear()
 	local gearAssets = make("Folder", "Gear", assets)
 	local shoes = make("Folder", "Shoes", gearAssets)
-	for _, name in { "Sneakers", "RunningShoes", "RocketBoots", "GalaxyKicks" } do
+	for _, name in { "Sneakers", "RunningShoes", "RocketBoots", "GalaxyKicks", "CometKicks", "BobaBlitz" } do
 		persistence.makeShoePair(shoes, name)
 	end
 	local trapTemplate = make("Model", "TapiocaTrap", gearAssets)
@@ -4504,9 +4627,9 @@ function persistence.verifyGear()
 		)
 	end
 	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
-	state.cash = 499
+	state.cash = 1499
 	request(buy, { gearId = "Sneakers" })
-	reject(state.ownedGear.Sneakers or state.cash ~= 499, "Cannot buy shoes without enough cash")
+	reject(state.ownedGear.Sneakers or state.cash ~= 1499, "Cannot buy shoes without enough cash")
 	request(equip, { gearId = "Sneakers" })
 	reject(state.equippedShoe, "Cannot equip unowned shoes")
 	state.cash = 5000
@@ -4520,17 +4643,22 @@ function persistence.verifyGear()
 	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
 	request(buy, { gearId = "Sneakers" })
 	expect(
-		state.cash == 4500
+		state.cash == 3500
 			and state.ownedGear.Sneakers
 			and updates[shopper].ownedGear.Sneakers
 			and toasts[shopper] == "Shoes purchased!",
 		"Cash purchase grants ownership, shows feedback and updates the snapshot"
 	)
 	reject(state.equippedShoe or character:FindFirstChild("WornShoes"), "Buying a shoe does not equip it")
+	local cashBeforeRunningShoes = state.cash + 24000
+	state.cash = cashBeforeRunningShoes
 	buy:Fire(shopper, { gearId = "RunningShoes" })
-	reject(state.ownedGear.RunningShoes, "BuyGear rate-limits consecutive requests")
+	reject(
+		state.ownedGear.RunningShoes or state.cash ~= cashBeforeRunningShoes,
+		"BuyGear rate-limits consecutive requests when the second purchase is affordable"
+	)
 	request(buy, { gearId = "Sneakers" })
-	expect(state.cash == 4500, "Buying an owned shoe leaves cash intact")
+	expect(state.cash == cashBeforeRunningShoes, "Buying an owned shoe leaves cash intact")
 	request(equip, { gearId = "Sneakers", walkSpeed = 1000 })
 	expect(updates[shopper].equippedShoe == "Sneakers", "EquipGear synchronizes the equipped shoe")
 	do
@@ -4879,7 +5007,7 @@ function persistence.verifyGear()
 		"At 0.75 seconds the trap can trigger, and the overlapping stun still freezes the rig"
 	)
 
-	local fullSpeed = Barista.chaseSpeed(9)
+	local fullSpeed = catalog.Zones[1].chaseSpeed
 	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(3, 0, 0))
 	steps(placedAt + 1.21 - clock)
 	expect(
@@ -4956,12 +5084,65 @@ function persistence.verifyGear()
 
 	playerService.PlayerRemoving:Fire(helper)
 	table.remove(players, assert(table.find(players, helper)))
+	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
+	for _, shoe in
+		{
+			{ id = "CometKicks", price = 180000, multiplier = 1.75 },
+			{ id = "BobaBlitz", price = 400000, multiplier = 1.83 },
+		}
+	do
+		state.cash = shoe.price
+		request(buy, { gearId = shoe.id })
+		expect(state.cash == 0 and state.ownedGear[shoe.id], shoe.id .. " can be purchased for its catalog price")
+		request(equip, { gearId = shoe.id })
+		expect(updates[shopper].equippedShoe == shoe.id, shoe.id .. " can be equipped")
+		persistence.checkWornShoes(character, shoes[shoe.id])
+		checkSpeed(leveledSpeed * shoe.multiplier, shoe.id .. " applies its multiplier")
+	end
+	state.speedLevel, state.cash = 14, 260000
+	tick(0.2)
+	remotes.UpgradeSpeed.OnServerEvent:Fire(shopper)
+	expect(
+		state.speedLevel == 15 and state.cash == 0 and updates[shopper].speedLevel == 15,
+		"UpgradeSpeed purchases level 15 for its catalog price"
+	)
+	checkSpeed(60.024, "Level 15 with Boba Blitz reaches the top uncarried speed")
+	state.cash = 1000000
+	tick(0.2)
+	remotes.UpgradeSpeed.OnServerEvent:Fire(shopper)
+	expect(
+		state.speedLevel == 15 and state.cash == 1000000 and toasts[shopper] == "Your speed is already maxed out.",
+		"UpgradeSpeed stops at level 15"
+	)
+
 	playerService.PlayerRemoving:Fire(shopper)
 	playerService.PlayerRemoving:Fire(carrierPlayer)
 	table.remove(players, assert(table.find(players, shopper)))
 	table.remove(players, assert(table.find(players, carrierPlayer)))
 	expect(#testTraps:GetChildren() == 0, "Owner leave removes the active trap")
 	reject(trapTool.Parent, "Owner leave removes the equipped trap Tool")
+	local saved = persistence.store.records.player_210
+	expect(
+		saved.version == 1
+			and saved.speedLevel == 15
+			and saved.ownedGear.CometKicks
+			and saved.ownedGear.BobaBlitz
+			and saved.equippedShoe == "BobaBlitz",
+		"Both new shoes and the top level are stored in the existing save format"
+	)
+	local rejoined = makePlayer(210)
+	playerService.PlayerAdded:Fire(rejoined)
+	local restored = updates[rejoined]
+	expect(
+		restored.speedLevel == 15
+			and restored.ownedGear.CometKicks
+			and restored.ownedGear.BobaBlitz
+			and restored.equippedShoe == "BobaBlitz"
+			and math.abs(restored.walkSpeed - 60.024) < 0.001,
+		"Rejoining restores both new shoes, the equipped pair, and level 15 speed"
+	)
+	playerService.PlayerRemoving:Fire(rejoined)
+	table.remove(players, assert(table.find(players, rejoined)))
 	gearAssets:Destroy()
 	trapTemplate:Destroy()
 end

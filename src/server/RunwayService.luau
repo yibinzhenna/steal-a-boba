@@ -191,6 +191,19 @@ function RunwayService.formatRushHourCountdown(remainingSeconds: number, isRushH
 	)
 end
 
+local function writeRecommendedSpeedSign(zone: Folder, speed: number)
+	local sign = zone:FindFirstChild("SpeedSign")
+	if not sign or not (sign:IsA("Model") or sign:IsA("Folder")) then
+		return
+	end
+	local board = sign:FindFirstChild("Board")
+	local surface = if board and board:IsA("BasePart") then board:FindFirstChild("SurfaceGui") else nil
+	local label = if surface and surface:IsA("SurfaceGui") then surface:FindFirstChild("SpeedLabel") else nil
+	if label and label:IsA("TextLabel") then
+		label.Text = string.format("Recommended Speed %d", speed)
+	end
+end
+
 local function signIsParented(sign: Instance): boolean
 	return sign.Parent ~= nil
 end
@@ -1532,6 +1545,9 @@ function RunwayService.init(
 		local zone = runway and runway:FindFirstChild(entry.id)
 		if not zone then
 			continue
+		end
+		if (map:IsA("Folder") or map:IsA("Model")) and runway and runway:IsA("Folder") and zone:IsA("Folder") then
+			writeRecommendedSpeedSign(zone, entry.recommendedSpeed)
 		end
 		local pads: { BasePart } = {}
 		local spawnPads = zone:FindFirstChild("SpawnPads")

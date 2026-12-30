@@ -8,6 +8,8 @@ export type Zone = {
 	name: string,
 	rarities: { Rarity },
 	baristaScale: number,
+	chaseSpeed: number,
+	recommendedSpeed: number,
 	color: Color3,
 }
 
@@ -35,6 +37,8 @@ local Zones: { Zone } = {
 		name = "Milk Tea",
 		rarities = { "Common", "Rare" },
 		baristaScale = 1.2,
+		chaseSpeed = 10.62,
+		recommendedSpeed = 16,
 		color = rgb(232, 192, 146),
 	},
 	{
@@ -43,6 +47,8 @@ local Zones: { Zone } = {
 		name = "Matcha",
 		rarities = { "Epic" },
 		baristaScale = 1.3,
+		chaseSpeed = 20.61,
+		recommendedSpeed = 24,
 		color = rgb(146, 209, 96),
 	},
 	{
@@ -51,6 +57,8 @@ local Zones: { Zone } = {
 		name = "Taro",
 		rarities = { "Legendary" },
 		baristaScale = 1.4,
+		chaseSpeed = 24.80,
+		recommendedSpeed = 32,
 		color = rgb(194, 160, 224),
 	},
 	{
@@ -59,6 +67,8 @@ local Zones: { Zone } = {
 		name = "Brown Sugar",
 		rarities = { "Mythic" },
 		baristaScale = 1.5,
+		chaseSpeed = 30.41,
+		recommendedSpeed = 42,
 		color = rgb(218, 146, 60),
 	},
 	{
@@ -67,6 +77,8 @@ local Zones: { Zone } = {
 		name = "Midnight Galaxy",
 		rarities = { "Secret" },
 		baristaScale = 1.6,
+		chaseSpeed = 36.90,
+		recommendedSpeed = 54,
 		color = rgb(62, 62, 128),
 	},
 }
@@ -122,10 +134,20 @@ local Effects: { Effect } = {
 
 local SpeedLevels: { SpeedLevel } = {
 	{ level = 1, cost = 0, walkSpeed = 16 },
-	{ level = 2, cost = 100, walkSpeed = 18 },
-	{ level = 3, cost = 300, walkSpeed = 20 },
-	{ level = 4, cost = 750, walkSpeed = 23 },
-	{ level = 5, cost = 1600, walkSpeed = 26 },
+	{ level = 2, cost = 1000, walkSpeed = 18 },
+	{ level = 3, cost = 1450, walkSpeed = 20 },
+	{ level = 4, cost = 2100, walkSpeed = 23 },
+	{ level = 5, cost = 3050, walkSpeed = 26 },
+	{ level = 6, cost = 4400, walkSpeed = 27 },
+	{ level = 7, cost = 6400, walkSpeed = 28 },
+	{ level = 8, cost = 9300, walkSpeed = 29 },
+	{ level = 9, cost = 13500, walkSpeed = 30 },
+	{ level = 10, cost = 19550, walkSpeed = 30.5 },
+	{ level = 11, cost = 28350, walkSpeed = 31 },
+	{ level = 12, cost = 70000, walkSpeed = 31.5 },
+	{ level = 13, cost = 110000, walkSpeed = 32 },
+	{ level = 14, cost = 170000, walkSpeed = 32.4 },
+	{ level = 15, cost = 260000, walkSpeed = 32.8 },
 }
 
 local RebirthTiers: { RebirthTier } = {
