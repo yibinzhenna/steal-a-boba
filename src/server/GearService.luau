@@ -10,6 +10,7 @@ local TRAP_ID = "TapiocaTrap"
 local TRAP_COOLDOWN = 12
 local TRAP_LIFETIME = 20
 local TRAP_RADIUS = 5
+local TRAP_WARNING_INTERVAL = 2
 
 local playerState: StateService
 local map: Instance
@@ -18,6 +19,7 @@ local activeTraps: Folder
 local getTrapFloor: (Vector3) -> CFrame?
 local traps: { [Player]: Trap } = {}
 local lastPlaced: { [Player]: number } = {}
+local lastTrapWarning: { [Player]: number } = {}
 local tools: { [Player]: EquippedTool } = {}
 
 local GearService = {}
@@ -147,6 +149,15 @@ local function removeTrap(player: Player, trap: Trap)
 	trap.visual:Destroy()
 end
 
+local function warnTrapPlacement(player: Player, now: number, message: string)
+	local last = lastTrapWarning[player]
+	if last and now - last < TRAP_WARNING_INTERVAL then
+		return
+	end
+	lastTrapWarning[player] = now
+	playerState.sendToast(player, message, "warning")
+end
+
 local function placeTrap(player: Player, tool: Tool)
 	local state = playerState.getState(player)
 	local root = playerState.getLivingRoot(player)
@@ -160,7 +171,12 @@ local function placeTrap(player: Player, tool: Tool)
 	local now = os.clock()
 	local last = lastPlaced[player]
 	local active = traps[player]
-	if (active and now < active.expiresAt) or (last and now - last < TRAP_COOLDOWN) then
+	if active and now < active.expiresAt then
+		warnTrapPlacement(player, now, "Your Tapioca Trap is still active.")
+		return
+	end
+	if last and now - last < TRAP_COOLDOWN then
+		warnTrapPlacement(player, now, "Your Tapioca Trap is recharging.")
 		return
 	end
 	if active then
@@ -168,10 +184,12 @@ local function placeTrap(player: Player, tool: Tool)
 	end
 	local position = root.Position
 	if not playerState.isOnRunway(position.Z, playerState.getSafeZoneZ(map)) then
+		warnTrapPlacement(player, now, "Tapioca Traps can only be placed on the runway.")
 		return
 	end
 	local frame = getTrapFloor(position)
 	if not frame then
+		warnTrapPlacement(player, now, "Can't place a Tapioca Trap here.")
 		return
 	end
 
@@ -261,6 +279,7 @@ function GearService.removePlayer(player: Player)
 		removeTrap(player, trap)
 	end
 	lastPlaced[player] = nil
+	lastTrapWarning[player] = nil
 end
 
 return GearService
