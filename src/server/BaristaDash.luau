@@ -12,10 +12,11 @@ local DASH = table.freeze({
 	windupSeconds = 0.8,
 	windupSpeed = 0.2,
 	burstSeconds = 0.95,
-	burstSpeed = 1.95,
+	burstSpeed = 1.92,
 	dodgeLateral = 5,
 	recoverySeconds = 0.14,
-	stumbleSeconds = 0.42,
+	stumbleSeconds = 0.65,
+	stumbleSpeed = 0.4,
 	maxDashesPerChase = 2,
 	windupLean = 0.48,
 	burstLean = 0.32,
@@ -161,10 +162,19 @@ function BaristaDash.advance(
 		end
 	end
 	local direction = dash.direction
+	if phase == "stumble" then
+		local offset = flatOffset(position, target)
+		if offset.Magnitude > 0 then
+			direction = offset.Unit
+		end
+	end
 	local endpoint, reachedEdge = position, false
 	if phase == "windup" or phase == "burst" then
 		local rate = if phase == "windup" then DASH.windupSpeed else DASH.burstSpeed
 		endpoint, reachedEdge = advanceAlong(position, direction, seconds * chaseSpeed * rate, bounds, safeZoneZ)
+	elseif phase == "stumble" then
+		local distance = math.min(seconds * chaseSpeed * DASH.stumbleSpeed, flatOffset(position, target).Magnitude)
+		endpoint = advanceAlong(position, direction, distance, bounds, safeZoneZ)
 	end
 
 	dash.updatedAt = now

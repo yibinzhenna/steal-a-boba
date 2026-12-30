@@ -45,6 +45,7 @@ type Barista = {
 	stumbleAlert: BillboardGui?,
 	dash: BaristaDash.Dash?,
 	dashAutoRotate: boolean?,
+	dashResumeFallback: boolean?,
 	root: BasePart?,
 	frozenRoot: BasePart?,
 	stunActive: boolean,
@@ -652,25 +653,49 @@ local function tryBonk(
 	return true
 end
 
-local function advanceDash(barista: Barista, now: number, bounds: BaristaDash.Bounds, safeZoneZ: number, runway: Runway)
+local function liveChaseRoot(barista: Barista, safeZoneZ: number): BasePart?
+	local target = barista.target
+	if barista.state ~= "chasing" or barista.stunActive or not target or not target.carrying then
+		return nil
+	end
+	local state = playerState.getState(target.player)
+	local carrying = state and state.carrying
+	if not carrying or carrying.pickupId ~= target.pickupId then
+		return nil
+	end
+	local root = playerState.getLivingRoot(target.player)
+	return if root and playerState.isOnRunway(root.Position.Z, safeZoneZ) then root else nil
+end
+
+local function resumeDashChase(barista: Barista, safeZoneZ: number, seconds: number)
+	local root = liveChaseRoot(barista, safeZoneZ)
+	barista.dashResumeFallback = if root and not barista.humanoid then true else nil
+	if root then
+		barista.zone.position = barista.model:GetPivot().Position
+		moveBarista(barista, root.Position, seconds, movementSpeed(barista))
+	end
+end
+
+local function advanceDash(
+	barista: Barista,
+	now: number,
+	delta: number,
+	bounds: BaristaDash.Bounds,
+	safeZoneZ: number,
+	runway: Runway
+)
 	local dash, target = barista.dash, barista.target
 	if not dash or not dash.phase then
 		return
 	end
-	local state = target and playerState.getState(target.player)
-	local carrying = state and state.carrying
-	local root = if target
-			and target.carrying
-			and carrying
-			and carrying.pickupId == target.pickupId
-		then playerState.getLivingRoot(target.player)
-		else nil
+	local root = liveChaseRoot(barista, safeZoneZ)
 	if not root or not target then
 		BaristaDash.cancel(dash)
 		syncDash(barista)
 		return
 	end
 	target.position = root.Position
+	local deadline = dash.deadline
 	local position = barista.model:GetPivot().Position
 	local endpoint, direction, phase =
 		BaristaDash.advance(dash, now, position, target.position, barista.chaseSpeed, bounds, safeZoneZ)
@@ -681,7 +706,7 @@ local function advanceDash(barista: Barista, now: number, bounds: BaristaDash.Bo
 			BaristaDash.watchCarry(dash, nil)
 		end
 	end
-	if phase == "windup" or phase == "burst" then
+	if phase == "windup" or phase == "burst" or phase == "stumble" then
 		barista.model:PivotTo(CFrame.lookAt(endpoint, endpoint + direction))
 		local baristaRoot = barista.root
 		if baristaRoot then
@@ -690,6 +715,11 @@ local function advanceDash(barista: Barista, now: number, bounds: BaristaDash.Bo
 		end
 	end
 	syncDash(barista)
+	if not dash.phase then
+		-- Recovery already used the part of this frame up to its deadline.
+		local seconds = if phase then math.clamp(now - deadline, 0, delta) else delta
+		resumeDashChase(barista, safeZoneZ, seconds)
+	end
 end
 
 local function setState(barista: Barista, state: BaristaState, now: number)
@@ -783,8 +813,10 @@ function BaristaAIService.init(
 					end
 					updateEffects(barista, now)
 					if not barista.stunActive then
-						if dashing then
-							advanceDash(barista, now, dashBounds, playerState.getSafeZoneZ(map), runway)
+						if barista.dash and barista.dash.phase then
+							advanceDash(barista, now, delta, dashBounds, playerState.getSafeZoneZ(map), runway)
+						elseif dashing or barista.dashResumeFallback then
+							resumeDashChase(barista, playerState.getSafeZoneZ(map), delta)
 						end
 						animateStride(barista, delta, now)
 					end
@@ -820,6 +852,9 @@ function BaristaAIService.init(
 			if not isSpawned(barista.model) then
 				continue
 			end
+			-- Fallback pursuit after dash exit has already moved on individual frames.
+			local movementStep = if barista.dashResumeFallback then delta else step
+			barista.dashResumeFallback = nil
 			clearEndedCarries(barista)
 			if not fogChaseSeconds then
 				barista.fogChaseTime = nil
@@ -901,14 +936,14 @@ function BaristaAIService.init(
 						syncDash(barista)
 					end
 					if dash and dash.phase then
-						advanceDash(barista, now, dashBounds, safeZoneZ, runway)
+						advanceDash(barista, now, delta, dashBounds, safeZoneZ, runway)
 					else
-						moveBarista(barista, target.position, credit, movementSpeed(barista))
+						moveBarista(barista, target.position, math.min(credit, movementStep), movementSpeed(barista))
 					end
 				end
 			elseif horizontalOffset(barista.zone.position, barista.homePosition).Magnitude > HOME_DISTANCE then
 				setState(barista, "returning", now)
-				moveBarista(barista, barista.homePosition, step, movementSpeed(barista))
+				moveBarista(barista, barista.homePosition, movementStep, movementSpeed(barista))
 			else
 				setState(barista, "sleeping", now)
 			end

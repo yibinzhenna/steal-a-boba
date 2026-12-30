@@ -1505,8 +1505,8 @@ do
 		local dodgeAt, side = math.huge, 0
 		local fired, stumbles, closest, bonked = 0, 0, math.huge, false
 		local firstDirection
-		local startGap = 0
-		local cycles = {}
+		local sampleDelay = math.ceil(0.5 / dt)
+		local cycles: { { frame: number, gap: number? } } = {}
 		local gap = (playerPosition - barista).Magnitude
 		local gapAtFrame: { number } = {}
 		while playerPosition.Z > 0 and not bonked do
@@ -1546,7 +1546,7 @@ do
 					and (mode ~= "one" or fired == 0)
 					and Dash.tryStart(dash, nextTime, barista, playerPosition, bounds, 0)
 				then
-					startGap = (playerPosition - barista).Magnitude
+					chaseTarget = barista
 				elseif (not dash or not dash.phase) and nextTime >= wakeAt - 1e-8 then
 					chaseTarget = playerPosition
 				end
@@ -1557,7 +1557,9 @@ do
 				local endpoint, _, segment =
 					Dash.advance(dash, nextTime, barista, playerPosition, zone.chaseSpeed, bounds, 0)
 				barista, phase = endpoint, segment
-				chaseTarget = barista
+				if not dash.phase then
+					chaseTarget = playerPosition
+				end
 				if phase == "burst" and dash.phase == "stumble" then
 					stumbles += 1
 				elseif phase == "windup" and dash.phase == "burst" then
@@ -1580,11 +1582,15 @@ do
 				bonked = Barista.canContactBonk((playerPosition - contact).Magnitude, nextTime)
 			end
 			closest = math.min(closest, instantaneous)
-			if mode == "baseline" then
+			if mode == "baseline" and playerPosition.Z > 0 then
 				gapAtFrame[frame] = gap
 			end
-			if (phase == "recovery" or phase == "stumble") and dash and not dash.phase and not bonked then
-				table.insert(cycles, { frame = frame, gap = gap, startGap = startGap })
+			if phase and dash and not dash.phase and not bonked then
+				table.insert(cycles, { frame = frame + sampleDelay, gap = nil })
+			end
+			local cycle = cycles[#cycles]
+			if cycle and frame == cycle.frame and playerPosition.Z > 0 and not bonked then
+				cycle.gap = gap
 			end
 			now = nextTime
 		end
@@ -1603,27 +1609,31 @@ do
 	end
 
 	local function cycleChange(cycle, baseline): number
-		return cycle.gap - assert(baseline.gapAtFrame[cycle.frame], "Cycle has a matching baseline sample")
+		return assert(cycle.gap, "Pursuit continued for half a second after the cycle")
+			- assert(baseline.gapAtFrame[cycle.frame], "Cycle has a matching baseline sample")
+	end
+
+	local function arrivalChange(run, baseline): number
+		return assert(run.arrivalGap, "Carrier escapes") - assert(baseline.arrivalGap, "Baseline escapes")
 	end
 
 	local function metrics(run, baseline): string
 		local changes = {}
 		for _, cycle in run.cycles do
-			table.insert(changes, string.format("%+.2f", cycleChange(cycle, baseline)))
+			if cycle.gap then
+				table.insert(changes, string.format("%+.2f", cycleChange(cycle, baseline)))
+			end
 		end
-		local arrival = if run.bonked then "bonked" else string.format("escaped %.2f", run.arrivalGap)
-		return string.format(
-			"%d / %s / %s",
-			run.fired,
-			if #changes > 0 then table.concat(changes, ", ") else "—",
-			arrival
-		)
+		local arrival = if run.bonked then "bonked" else string.format("%+.2f", arrivalChange(run, baseline))
+		return string.format("%d / %s / %s", run.fired, table.concat(changes, ", "), arrival)
 	end
 
-	print("Zone / route | Dodge | One ignored | All ignored")
-	print("Each cell: bursts / cycle-end gap change vs no dash (studs) / arrival outcome (gap in studs)")
+	print("Zone / route | No-dash arrival gap | Dodge | One ignored | All ignored")
+	print("Dash cells show bursts / gap change 0.5s after each cycle / arrival gap change (studs vs no dash)")
 	local minGain, maxGain = math.huge, -math.huge
 	local minCost, maxCost = math.huge, -math.huge
+	local minArrival, maxArrival = math.huge, -math.huge
+	local twoDashRuns = 0
 	for index = 3, 5 do
 		for _, route in routes do
 			local label = string.format("%d / %s", index, route.name)
@@ -1633,8 +1643,9 @@ do
 			local all = simulate(index, route.offset, "all", 0, nil, 0)
 			print(
 				string.format(
-					"%s | %s | %s | %s",
+					"%s | %.2f | %s | %s | %s",
 					label,
+					baseline.arrivalGap,
 					metrics(dodge, baseline),
 					metrics(one, baseline),
 					metrics(all, baseline)
@@ -1669,21 +1680,21 @@ do
 						and ignoredAll.stumbles == 0,
 					timing .. " straight chase respects the cap and stays in normal recovery"
 				)
-				local priorChange = 0
-				for _, cycle in ignoredAll.cycles do
-					local change = cycleChange(cycle, control)
+				local oneArrival = arrivalChange(ignored, control)
+				expect(oneArrival <= -cost + 0.75, timing .. " retains the first dash cost at arrival")
+				if route.name ~= "side" then
+					expect(ignoredAll.fired == 2 and not ignoredAll.bonked, timing .. " escapes both near-pad dashes")
+				end
+				if ignoredAll.fired == 2 and not ignoredAll.bonked then
+					twoDashRuns += 1
+					local second =
+						cycleChange(assert(ignoredAll.cycles[2], timing .. " completes both cycles"), control)
+					expect(second <= -cost - 1.5, timing .. " loses at least 1.5 more studs after the second cycle")
+					local allArrival = arrivalChange(ignoredAll, control)
 					expect(
-						change < priorChange and cycle.gap < cycle.startGap,
-						string.format(
-							"%s loses ground each cycle (change %+.2f, previous %+.2f, start %.2f, end %.2f)",
-							timing,
-							change,
-							priorChange,
-							cycle.startGap,
-							cycle.gap
-						)
+						allArrival <= second + 0.75 and allArrival <= oneArrival - 1.5,
+						timing .. " retains the additional cost at arrival"
 					)
-					priorChange = change
 				end
 
 				for _, reaction in { 0.20, 0.25, 0.30, 0.35, 0.40 } do
@@ -1698,15 +1709,23 @@ do
 						local gain =
 							cycleChange(assert(dodger.cycles[1], sidestep .. " completes its first cycle"), control)
 						expect(
-							gain >= -0.25 and gain <= 6.25,
+							gain >= -0.75 and gain <= 6.5,
 							string.format("%s dodge gain %+.2f studs", sidestep, gain)
 						)
 						minGain, maxGain = math.min(minGain, gain), math.max(maxGain, gain)
+						local arrival = arrivalChange(dodger, control)
+						expect(
+							arrival >= -0.75 and arrival <= 6.5,
+							string.format("%s dodge arrival change %+.2f studs", sidestep, arrival)
+						)
+						minArrival, maxArrival = math.min(minArrival, arrival), math.max(maxArrival, arrival)
 					end
 				end
 			end
 		end
 	end
+	expect(twoDashRuns > 0, "The route sweep exercises two ignored dashes")
+	print(string.format("Dodge arrival sweep (studs): %+.2f to %+.2f", minArrival, maxArrival))
 	print(
 		string.format(
 			"First-cycle sweep (studs): dodge gain %+.2f to %+.2f, one ignored cost %.2f to %.2f",
@@ -8876,16 +8895,32 @@ function persistence.verifyDashRuntime()
 			f.checkStumble()
 			before = f.model:GetPivot().Position
 			f.step(tune.stumbleSeconds - 0.01)
+			local stumbleDistance = (f.model:GetPivot().Position - before).Magnitude
 			expect(
-				f.model:GetAttribute("DashState") == "stumble" and f.model:GetPivot().Position == before,
-				"Stumble holds position for its full duration"
+				f.model:GetAttribute("DashState") == "stumble"
+					and math.abs(stumbleDistance - (tune.stumbleSeconds - 0.01) * tune.stumbleSpeed * baseSpeed)
+						< 0.001,
+				"Stumble advances at reduced speed while its cue remains visible"
 			)
-			f.step(0.011)
+			local freshTarget = f.home.Position + Vector3.new(35, 0, -80)
+			movePlayer(carrier, freshTarget)
+			f.step(0.015)
 			f.clear("Stumble expires and clears its cue")
 			if index == 3 then
 				expect(
 					f.model.Humanoid.AutoRotate and math.abs(f.model.Humanoid.WalkSpeed - baseSpeed) < 0.001,
 					"Stumble expiry restores the rig's movement controls"
+				)
+				expect(
+					f.model.Humanoid:GetAttribute("MoveTarget") == freshTarget,
+					"Stumble expiry between AI decisions immediately sends the rig toward the live carrier"
+				)
+			else
+				local after = f.model:GetPivot().Position
+				f.step(0.025)
+				expect(
+					(f.model:GetPivot().Position - freshTarget).Magnitude < (after - freshTarget).Magnitude,
+					"Fallback keeps pursuing between AI decisions after stumble"
 				)
 			end
 			while f.now() + 0.2 < first + tune.cooldown do
@@ -8909,8 +8944,22 @@ function persistence.verifyDashRuntime()
 				f.model:GetAttribute("DashState") == "recovery" and f.model:GetPivot().Position == before,
 				"Short recovery holds position"
 			)
-			f.step(0.011)
+			freshTarget = f.home.Position + Vector3.new(10, 0, -85)
+			movePlayer(carrier, freshTarget)
+			f.step(0.015)
 			f.clear("Short recovery expires")
+			if index == 3 then
+				expect(
+					f.model.Humanoid:GetAttribute("MoveTarget") == freshTarget,
+					"Recovery expiry between AI decisions immediately sends the rig toward the live carrier"
+				)
+			else
+				local expected = before + (freshTarget - before).Unit * (0.005 * baseSpeed)
+				expect(
+					(f.model:GetPivot().Position - expected).Magnitude < 0.001,
+					"Fallback resumes toward the live carrier on the recovery-expiry heartbeat"
+				)
+			end
 			expect(
 				f.model:FindFirstChild("DashAlert", true) == f.alert
 					and f.model:FindFirstChild("StumbleAlert", true) == f.stumble,
@@ -9000,10 +9049,23 @@ function persistence.verifyDashRuntime()
 		if reason == "stun" then
 			expect(f.swing(f.model:GetPivot().Position, 1, f.now()) == "stunned", "Bat cancels a stumble")
 			f.clear("Stun clears the dash visuals immediately")
+			local stoppedAt = f.model:GetPivot().Position
+			f.step(0.05)
+			expect(
+				f.model.PrimaryPart.Anchored
+					and f.model.Humanoid:GetAttribute("MoveTarget") == stoppedAt
+					and f.model:GetPivot().Position == stoppedAt,
+				"A stunned rig stays stopped between AI decisions"
+			)
 		else
 			f.arm()
 			f.step(0.05)
 			f.clear("Trap clears the dash visuals on the next heartbeat")
+			expect(
+				f.model.Humanoid:GetAttribute("MoveTarget") == carrier.Character:GetPivot().Position
+					and f.model.Humanoid.WalkSpeed < catalog.Zones[3].chaseSpeed,
+				"A trap cancellation immediately resumes pursuit at trap speed"
+			)
 		end
 
 		local chaseOffset = Vector3.new(0, 0, -16)
@@ -9081,6 +9143,18 @@ function persistence.verifyDashRuntime()
 
 		f.step(0.05)
 		f.clear(reason .. " clears DashState and all dash cues")
+		if
+			reason == "chase end"
+			or reason == "drop"
+			or reason == "deposit"
+			or reason == "death"
+			or reason == "leave"
+		then
+			expect(
+				f.model.Humanoid:GetAttribute("MoveTarget") == f.model:GetPivot().Position,
+				reason .. " leaves the rig stopped between AI decisions"
+			)
+		end
 		if reason == "drop" or reason == "deposit" or reason == "death" then
 			expect(State.getState(carrier).carrying == nil, reason .. " really ends the carry")
 		end
