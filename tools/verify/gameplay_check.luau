@@ -110,6 +110,8 @@ roblox.implementProperty("BasePart", "Touched", instanceSignal)
 roblox.implementProperty("Instance", "ChildAdded", newInstanceSignal())
 roblox.implementProperty("Instance", "ChildRemoved", newInstanceSignal())
 roblox.implementProperty("ProximityPrompt", "Triggered", instanceSignal)
+roblox.implementProperty("ProximityPrompt", "PromptButtonHoldBegan", newInstanceSignal())
+roblox.implementProperty("ProximityPrompt", "PromptButtonHoldEnded", newInstanceSignal())
 roblox.implementProperty("Tool", "Activated", instanceSignal)
 roblox.implementProperty("Humanoid", "Died", instanceSignal)
 roblox.implementProperty("Player", "CharacterAdded", instanceSignal)
@@ -746,7 +748,7 @@ function persistence.noCarryVisual(player: any): boolean
 		and not player.Backpack:FindFirstChild("HeldBoba")
 end
 
-local function checkGrabPrompt(pickup: any): any
+local function checkGrabPrompt(pickup: any, holdTime: number?): any
 	local prompt
 	local count = 0
 	for _, instance in pickup:GetDescendants() do
@@ -765,7 +767,7 @@ local function checkGrabPrompt(pickup: any): any
 		prompt.ActionText == "Grab"
 			and prompt.ObjectText == catalog.getBoba(pickup:GetAttribute("BobaId")).name
 			and prompt.Enabled
-			and prompt.HoldDuration == 0
+			and (holdTime == nil or prompt.HoldDuration == holdTime)
 			and prompt.MaxActivationDistance == 12
 			and not prompt.RequiresLineOfSight
 			and prompt.GamepadKeyCode == roblox.Enum.KeyCode.ButtonX
@@ -776,7 +778,19 @@ local function checkGrabPrompt(pickup: any): any
 end
 
 for _, pickup in activeBobas:GetChildren() do
-	checkGrabPrompt(pickup)
+	local boba = catalog.getBoba(pickup:GetAttribute("BobaId"))
+	checkGrabPrompt(pickup, catalog.getGrabHoldTime(boba.rarity))
+end
+
+function persistence.grabPickup(who: any, pickup: any, instantPayload: any?)
+	local prompt = assert(pickup:FindFirstChild("GrabPrompt", true))
+	if prompt.HoldDuration > 0 then
+		prompt.PromptButtonHoldBegan:Fire(who)
+		clock += prompt.HoldDuration
+		prompt.Triggered:Fire(who)
+	else
+		Runway.grab(who, instantPayload or pickup)
+	end
 end
 
 local function makePlayer(index: number): any
@@ -1895,8 +1909,8 @@ reject(Runway.canBonk(emptyTarget), "bat target has no Boba")
 local function grabFromRunway(who: any, originZoneId: string?)
 	local available = pickupInZone(nil, originZoneId)
 	movePlayer(who, available:GetPivot().Position + Vector3.new(0, 2, 0))
-	Runway.grab(who, available:GetAttribute("PickupId"))
-	expect(State.getState(who).carrying, "Player grabs runway pickup by ID")
+	persistence.grabPickup(who, available, available:GetAttribute("PickupId"))
+	expect(State.getState(who).carrying, "Player grabs a runway pickup")
 end
 
 local starterBat = bat:Clone()
@@ -2383,7 +2397,7 @@ do
 	for _, candidate in activeBobas:GetChildren() do
 		if cframesMatch(candidate:GetPivot(), legendaryFrame) then
 			movePlayer(victim, legendaryFrame.Position + Vector3.new(0, 2, 0))
-			Runway.grab(victim, candidate)
+			persistence.grabPickup(victim, candidate)
 			break
 		end
 	end
@@ -2451,7 +2465,7 @@ for _, class in { "Attachment", "ParticleEmitter" } do
 end
 
 local classic = dropRarity("classic_milk_tea")
-local prompt = checkGrabPrompt(classic)
+local prompt = checkGrabPrompt(classic, 0)
 local classicPosition = classic:GetPivot().Position
 movePlayer(victim, classicPosition + Vector3.new(13, 0, 0))
 prompt.Triggered:Fire(victim, 0)
@@ -2542,7 +2556,7 @@ expect(
 	respawnedPickup and respawnedPickup:GetAttribute("BobaId") == "classic_milk_tea",
 	"Bonk drops the Boba on the runway"
 )
-local freshPrompt = checkGrabPrompt(respawnedPickup)
+local freshPrompt = checkGrabPrompt(respawnedPickup, 0)
 expect(freshPrompt ~= prompt, "Dropped Boba has a fresh enabled prompt")
 movePlayer(victim, respawnedPickup:GetPivot().Position + Vector3.new(0, 2, 0))
 freshPrompt.Triggered:Fire(victim, 0)
@@ -2567,7 +2581,7 @@ do
 	local function grabCup(who: any, cup: any)
 		local id = cup:GetAttribute("PickupId")
 		movePlayer(who, cup:GetPivot().Position + Vector3.new(0, 2, 0))
-		Runway.grab(who, cup)
+		persistence.grabPickup(who, cup)
 		assert(State.getState(who).carrying.pickupId == id)
 	end
 	local function pickupsAt(frame: CFrame): { any }
@@ -2599,7 +2613,7 @@ do
 		end
 		return assert(spawned)
 	end
-	local function checkReturn(returned: any, carrying: any, frame: CFrame): any
+	local function checkReturn(returned: any, carrying: any, frame: CFrame, floorDrop: boolean?): any
 		expect(
 			returned:GetAttribute("BobaId") == carrying.bobaId
 				and returned:GetAttribute("Mutation") == carrying.mutation,
@@ -2612,7 +2626,7 @@ do
 				and originPadCount() <= 2,
 			"Secret return has a rarity beam and stays within the origin zone cap"
 		)
-		return checkGrabPrompt(returned)
+		return checkGrabPrompt(returned, if floorDrop then 0 else 1.5)
 	end
 
 	-- Empty the deep zone so its next refill starts with two known pad pickups.
@@ -2772,7 +2786,7 @@ do
 	carrying = carrierState.carrying
 	padB:Destroy()
 	returned = dropNew(carrier, "barista", hit)
-	checkReturn(returned, carrying, frameB)
+	checkReturn(returned, carrying, frameB, true)
 	expect(cupAt(frameB) == returned, "With no usable pads, the saved pickup pivot is used")
 	local beforeEmptyBonk = #activeBobas:GetChildren()
 	reject(Runway.dropCarriedBoba(carrier, "barista", hit, 1.5), "Barista bonk without a carried Boba")
@@ -4803,7 +4817,7 @@ function persistence.verify()
 		secondState.cash = 125
 		local pickup = pickupInZone()
 		movePlayer(closing, pickup:GetPivot().Position)
-		Runway.grab(closing, pickup)
+		persistence.grabPickup(closing, pickup)
 		local carry = assert(closingState.carrying)
 		Runway.awardCarriedEffect(closing, "Frosty")
 		persistence.elapseReturnTime(closing)
@@ -5890,7 +5904,7 @@ function persistence.verifyWeather()
 		assert(State.isReady(guest), "Expected ready weather guest")
 		assert(cup.Parent == activeBobas, "Expected live weather pickup")
 		assert(State.getLivingRoot(guest), "Expected living weather guest")
-		Runway.grab(guest, cup)
+		persistence.grabPickup(guest, cup)
 		return assert(state.carrying, "Expected weather test Boba")
 	end
 	local function sell()
@@ -6268,7 +6282,7 @@ function persistence.verifyModifiers(previousId: string)
 
 	local function grab(cup: any)
 		movePlayer(guest, cup:GetPivot().Position + Vector3.new(0, 2, 0))
-		Runway.grab(guest, cup)
+		persistence.grabPickup(guest, cup)
 		assert(state.carrying, "Expected modifier test carry")
 	end
 	local function clearCarry()
@@ -6377,11 +6391,18 @@ function persistence.verifyModifiers(previousId: string)
 	local originalPosition = normal:GetPivot().Position
 	persistence.spawnRoll = 0.8
 	selectEvent("MeteorShower")
+	local holdPrompt = checkGrabPrompt(effected, 0.75)
+	local sleep = activeBaristas[catalog.Zones[3].id]:FindFirstChild("SleepAlert", true)
+	local sleepLabel = sleep:FindFirstChildOfClass("TextLabel")
+	movePlayer(guest, effectedPosition + Vector3.new(0, 2, 0))
+	holdPrompt.PromptButtonHoldBegan:Fire(guest)
+	expect(sleepLabel.Text == "?", "Holding an effected pad cup sets the zone cue")
 	movePlayer(guest, originalPosition + Vector3.new(0, 2, 0))
 	-- Let a grab request reach the window before the scheduled weather poll.
 	clock = 100 + cycle * 300 + 90
 	Runway.grab(guest, normal)
 	reject(state.carrying or normal.Parent, "Grab cannot claim a replaced pickup at Meteor start")
+	expect(sleepLabel.Text == "ZZZ", "Meteor replacement clears the old pickup's hold cue")
 	expect(updates[guest].activeEvent == "MeteorShower" and updates[guest].eventRemaining == 60, "Meteor start sync")
 	tick(0)
 	checkIncome(2)
@@ -6412,6 +6433,12 @@ function persistence.verifyModifiers(previousId: string)
 			end
 		end
 		reject(replacement:FindFirstChild("Effect_Spicy", true), "Reroll has no effect visuals")
+		if sample.effect then
+			local replacementPrompt = checkGrabPrompt(replacement, 0.75)
+			movePlayer(guest, sample.position + Vector3.new(0, 2, 0))
+			replacementPrompt.Triggered:Fire(guest)
+			reject(state.carrying, "A mutated replacement needs a fresh hold")
+		end
 		grab(replacement)
 		expect(
 			state.carrying.effect == sample.effect and not state.carrying.revealed,
@@ -6697,7 +6724,7 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 		checkPrivate(cup)
 		carriedFrom = cup:GetPivot().Position + Vector3.new(0, 2, offsetZ or 0)
 		movePlayer(guest, carriedFrom)
-		Runway.grab(guest, cup)
+		persistence.grabPickup(guest, cup)
 		expect(state.carrying and state.carrying.pickupId == id, "Grabbed the selected runway cup")
 		checkPrivate(persistence.checkHeldBoba(guest))
 	end
@@ -6893,7 +6920,7 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 	movePlayer(guest, Vector3.new(0, 2, boundary))
 	random.value = 0
 	calls = random.calls
-	Runway.grab(guest, cup)
+	persistence.grabPickup(guest, cup)
 	expect(
 		state.carrying and state.carrying.effect == "Frosty" and random.calls == calls + 1,
 		"A safe-zone grab immediately verifies and rolls Frosty"
@@ -6957,7 +6984,7 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 		local beforeCalls, beforeReveals, beforeToasts = random.calls, revealCount(), toastCounts[guest]
 		local returned = persistence.dropResult(function()
 			if fromInside then
-				Runway.grab(guest, cup)
+				persistence.grabPickup(guest, cup)
 			else
 				reject(Runway.revealCarriedEffect(guest), path .. " regrab rejects early arrival")
 			end
@@ -6967,7 +6994,7 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 			-- The returned cup can start a fresh trip from a pad close to home.
 			returned:PivotTo(CFrame.new(outside))
 			movePlayer(guest, outside)
-			Runway.grab(guest, returned)
+			persistence.grabPickup(guest, returned)
 			movePlayer(guest, inside)
 			expect(Runway.revealCarriedEffect(guest), "A too-fast pad return clears the trip clock")
 			Base.sellBoba(guest, { mode = "carried" })
@@ -7051,7 +7078,21 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 		expect(not state.carrying, "The fresh clock rejects an immediate return")
 	end
 
+	local windZone = catalog.Zones[2].id
+	local windCup = pickupInZone(nil, windZone)
+	local windPrompt = checkGrabPrompt(windCup, 0.5)
+	local windSleep = activeBaristas[windZone]:FindFirstChild("SleepAlert", true)
+	local windLabel = windSleep:FindFirstChildOfClass("TextLabel")
+	local windOnlyStart = windCup:GetPivot().Position + Vector3.new(12 + state.walkSpeed * 0.44, 0, 0)
+	movePlayer(guest, windOnlyStart)
+	windPrompt.PromptButtonHoldBegan:Fire(guest)
+	expect(windLabel.Text == "ZZZ", "The wind-only starting distance is rejected in clear weather")
 	startEvent("WindyDay")
+	movePlayer(guest, windOnlyStart)
+	windPrompt.PromptButtonHoldBegan:Fire(guest)
+	expect(windLabel.Text == "?", "Windy Day extends the hold-start range with the speed boost")
+	windPrompt.PromptButtonHoldEnded:Fire(guest)
+
 	state.speedLevel = 2
 	state.ownedGear.Sneakers = true
 	state.equippedShoe = "Sneakers"
@@ -7118,7 +7159,7 @@ function persistence.verifyFloorDrops()
 	local function grab(cup: any)
 		local id = cup:GetAttribute("PickupId")
 		movePlayer(guest, cup:GetPivot().Position + Vector3.new(0, 2, 0))
-		Runway.grab(guest, id)
+		persistence.grabPickup(guest, cup, id)
 		expect(state.carrying and state.carrying.pickupId == id and not cup.Parent, "Grabbing consumes the pickup")
 	end
 	local drops = {}
@@ -7210,6 +7251,208 @@ function persistence.verifyFloorDrops()
 end
 
 persistence.verifyFloorDrops()
+
+do
+	local zone = catalog.Zones[2].id
+	local wall = make("Folder", "CoinWall", runwayMap[zone])
+	part("Barrier", wall, 0, 0, 1000)
+	local holder, rival = makePlayer(604), makePlayer(605)
+	playerService.PlayerAdded:Fire(holder)
+	playerService.PlayerAdded:Fire(rival)
+	local state, rivalState = State.getState(holder), State.getState(rival)
+	rivalState.unlockedZone = 2
+	local cup = pickupInZone(nil, zone)
+	local prompt = checkGrabPrompt(cup, 0.5)
+	local id = cup:GetAttribute("PickupId")
+	local near = cup:GetPivot().Position + Vector3.new(0, 2, 0)
+	local far = near + Vector3.new(13, 0, 0)
+	local tooFar = near + Vector3.new(30, 0, 0)
+	local rig = activeBaristas[zone]
+	local sleep = rig:FindFirstChild("SleepAlert", true)
+	local label = sleep:FindFirstChildOfClass("TextLabel")
+	local otherZone = catalog.Zones[3].id
+	local otherSleep = activeBaristas[otherZone]:FindFirstChild("SleepAlert", true)
+	local otherLabel = otherSleep:FindFirstChildOfClass("TextLabel")
+	local grabRemote = remotes.GrabBoba.OnServerEvent
+	movePlayer(holder, near)
+	movePlayer(rival, near)
+
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	expect(label.Text == "ZZZ", "Coin-wall lock prevents starting a hold")
+	state.unlockedZone = 2
+	clock += 0.5
+	grabRemote:Fire(holder, id)
+	reject(state.carrying, "Unlocking a zone cannot validate a previously blocked hold or bypass the prompt")
+	grabRemote:Fire(rival, cup)
+	reject(rivalState.carrying, "Remote instance payload also requires a hold")
+
+	movePlayer(holder, tooFar)
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	expect(label.Text == "ZZZ", "A distant player cannot start a hold")
+	movePlayer(holder, near)
+	clock += 0.5
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "Moving into range cannot validate a rejected hold start")
+	state.carrying = { bobaId = boba.id, mutation = "Normal", pickupId = "hold-test" }
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	expect(label.Text == "ZZZ", "A player already carrying cannot start a hold")
+	assert(Runway.dropCarriedBoba(holder, "bonk", nil, 1.5))
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	expect(label.Text == "?", "A hold can start during pickup lockout")
+	clock += 0.5
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "Pickup lockout still blocks a mature hold at completion")
+	expect(label.Text == "ZZZ", "A locked-out finish consumes the hold")
+	clock += 1
+
+	local loading = makePlayer(607)
+	local loadingState = State.addPlayer(loading, true)
+	loadingState.unlockedZone = 2
+	movePlayer(loading, near)
+	prompt.PromptButtonHoldBegan:Fire(loading)
+	expect(label.Text == "ZZZ", "A player whose save is loading cannot start a hold")
+	State.finishLoading(loading)
+	clock += 0.5
+	prompt.Triggered:Fire(loading)
+	reject(loadingState.carrying, "Loading a save cannot validate a previously blocked hold")
+	State.removePlayer(loading)
+	table.remove(players, assert(table.find(players, loading)))
+
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	expect(sleep.Enabled and label.Text == "?" and otherLabel.Text == "ZZZ", "Only the sleeping zone shows the cue")
+	clock += 0.24
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "A trigger before the latency allowance is rejected")
+	expect(label.Text == "ZZZ", "An early attempt consumes its hold and clears the cue")
+	clock += 0.5
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "A consumed hold cannot be used a second time")
+
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	clock += 0.24
+	prompt.PromptButtonHoldEnded:Fire(holder)
+	expect(label.Text == "ZZZ", "Early release clears the cue immediately")
+	clock += 0.5
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "An early release never matures into a valid hold")
+
+	movePlayer(holder, far)
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	expect(label.Text == "?", "A hold can start slightly beyond the grab distance")
+	clock += 0.5
+	grabRemote:Fire(holder, id)
+	reject(state.carrying, "A mature hold still requires the player to be in range")
+	movePlayer(holder, near)
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "An out-of-range attempt consumes its hold")
+
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	clock += 0.5
+	prompt.PromptButtonHoldEnded:Fire(holder)
+	expect(label.Text == "ZZZ", "A completed release clears the cue during trigger grace")
+	clock += 0.51
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "A completed release expires after its trigger grace")
+
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	clock += 0.5
+	holder.Character.Humanoid.Health = 0
+	holder.Character.Humanoid.Died:Fire()
+	expect(label.Text == "ZZZ", "Death clears a hold and its cue")
+	holder.Character.Humanoid.Health = 100
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "A hold cannot survive death")
+
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	local newCharacter = holder.Character:Clone()
+	holder.Character = newCharacter
+	holder.CharacterAdded:Fire(newCharacter)
+	movePlayer(holder, near)
+	expect(label.Text == "ZZZ", "Respawn clears the old character's hold")
+	clock += 0.5
+	prompt.Triggered:Fire(holder)
+	reject(state.carrying, "A hold cannot carry over to a new character")
+
+	prompt.PromptButtonHoldBegan:Fire(holder)
+	playerService.PlayerRemoving:Fire(holder)
+	table.remove(players, assert(table.find(players, holder)))
+	expect(label.Text == "ZZZ", "Leaving clears the player's hold and cue")
+
+	prompt.PromptButtonHoldBegan:Fire(rival)
+	expect(label.Text == "?", "Another player can start a hold after the original holder leaves")
+	tick(3.51)
+	expect(label.Text == "ZZZ", "The runway poll clears a stale hold and its cue")
+	prompt.Triggered:Fire(rival)
+	reject(rivalState.carrying, "A stale active hold cannot claim the pickup")
+
+	local contender = makePlayer(606)
+	playerService.PlayerAdded:Fire(contender)
+	local contenderState = State.getState(contender)
+	contenderState.unlockedZone = 2
+	local otherCup = pickupInZone(nil, otherZone)
+	local otherPrompt = checkGrabPrompt(otherCup, 0.75)
+	local otherNear = otherCup:GetPivot().Position + Vector3.new(0, 2, 0)
+	movePlayer(contender, otherNear)
+	otherPrompt.PromptButtonHoldBegan:Fire(contender)
+	expect(otherLabel.Text == "?", "First hold sets its zone cue")
+	clock += 0.75
+	movePlayer(rival, far)
+	prompt.PromptButtonHoldBegan:Fire(rival)
+	movePlayer(contender, near)
+	prompt.PromptButtonHoldBegan:Fire(contender)
+	expect(otherLabel.Text == "ZZZ" and label.Text == "?", "Switching holds updates both zone cues")
+	movePlayer(contender, otherNear)
+	otherPrompt.Triggered:Fire(contender)
+	reject(contenderState.carrying, "Switching holds invalidates the first mature hold")
+	movePlayer(contender, near)
+	clock += 0.26
+	prompt.PromptButtonHoldEnded:Fire(contender)
+	movePlayer(contender, otherNear)
+	otherPrompt.PromptButtonHoldBegan:Fire(contender)
+	movePlayer(contender, near)
+	expect(label.Text == "?" and otherLabel.Text == "?", "Switching a released hold preserves the other player's cue")
+	prompt.Triggered:Fire(contender)
+	reject(contenderState.carrying, "Switching holds invalidates the first hold during release grace")
+	prompt.PromptButtonHoldBegan:Fire(contender)
+	movePlayer(rival, near)
+	prompt.PromptButtonHoldBegan:Fire(rival)
+	prompt.PromptButtonHoldEnded:Fire(rival)
+	expect(label.Text == "?", "One player's release leaves the other player's cue active")
+	clock += 0.1
+	local triggered = prompt.Triggered
+	triggered:Fire(rival)
+	triggered:Fire(contender)
+	expect(
+		rivalState.carrying and not contenderState.carrying,
+		"A hold started outside grab range can finish in range after a duplicate start and release"
+	)
+	expect(not cup.Parent and label.Text == "ZZZ", "Removing the claimed cup clears the losing hold and cue")
+
+	local dropped = persistence.dropResult(function()
+		assert(Runway.dropCarriedBoba(rival, "bonk", nil, 1.5))
+	end)
+	checkGrabPrompt(dropped, 0)
+	movePlayer(contender, dropped:GetPivot().Position + Vector3.new(0, 2, 0))
+	grabRemote:Fire(contender, dropped:GetAttribute("PickupId"))
+	expect(contenderState.carrying and not dropped.Parent, "An Epic floor drop can be grabbed remotely without a hold")
+
+	local nextCup = pickupInZone(nil, zone)
+	local nextPrompt = checkGrabPrompt(nextCup, 0.5)
+	movePlayer(rival, nextCup:GetPivot().Position + Vector3.new(0, 2, 0))
+	clock += 1.25
+	nextPrompt.PromptButtonHoldBegan:Fire(rival)
+	expect(label.Text == "?", "A hold can start just before pickup lockout expires")
+	clock += 0.5
+	grabRemote:Fire(rival, nextCup)
+	expect(rivalState.carrying and not nextCup.Parent, "A hold started during lockout can finish after it expires")
+
+	wall:Destroy()
+	for _, who in { rival, contender } do
+		playerService.PlayerRemoving:Fire(who)
+		table.remove(players, assert(table.find(players, who)))
+	end
+end
+
 persistence.verify()
 
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")

@@ -83,9 +83,14 @@ local function validateCatalog(catalog: any)
 		zoneIndices[id] = index
 		zoneCounts[id] = 0
 	end
+	local holdTimes = { 0, 0, 0.5, 0.75, 1, 1.5 }
 	for index, id in rarityIds do
 		local rarity = rarities[index]
 		assert(rarity.id == id and rarity.vfxName == "RarityAura_" .. id, "Wrong rarity order or aura")
+		assert(
+			rarity.grabHoldTime == holdTimes[index] and catalog.getGrabHoldTime(id) == holdTimes[index],
+			"Wrong pad grab hold time for " .. id
+		)
 		incomeBands[id] = { minimum = math.huge, maximum = 0 }
 	end
 

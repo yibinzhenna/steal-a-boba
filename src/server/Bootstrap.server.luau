@@ -56,7 +56,10 @@ CoinWalls.init(Catalog, PlayerState, map)
 Base.init(Catalog, PlayerState, Runway, map, placedBobas)
 Runway.init(Catalog, PlayerState, map, assets, activeBobas, getRemote("EffectRevealed"))
 Gear.init(PlayerState, map, assets, activeTraps, Runway.getTrapFloor)
-Runway.setBaristaSwing(Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas, Gear.consumeTrapAt))
+local swingAtBarista, setBaristaWakingCue =
+	Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas, Gear.consumeTrapAt)
+Runway.setBaristaSwing(swingAtBarista)
+Runway.setBaristaWakingCue(setBaristaWakingCue)
 local data = DataService.new({ freezePlayer = PlayerState.freezePlayer })
 if game.BindToClose then
 	game:BindToClose(data.onBindToClose)

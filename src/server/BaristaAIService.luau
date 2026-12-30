@@ -36,6 +36,7 @@ type Barista = {
 	humanoid: Humanoid?,
 	aggroAlert: BillboardGui?,
 	sleepAlert: BillboardGui?,
+	sleepLabel: TextLabel?,
 	stunAlert: BillboardGui?,
 	trapAlert: BillboardGui?,
 	root: BasePart?,
@@ -207,7 +208,7 @@ local function createAlert(
 	color: Color3,
 	size: UDim2,
 	enabled: boolean
-): BillboardGui
+): (BillboardGui, TextLabel)
 	local alert = Instance.new("BillboardGui")
 	alert.Name = name
 	alert.Adornee = adornee
@@ -230,7 +231,7 @@ local function createAlert(
 	stroke.Parent = label
 	label.Parent = alert
 	alert.Parent = adornee
-	return alert
+	return alert, label
 end
 
 local function resolveHome(zone: Instance): BasePart?
@@ -475,11 +476,11 @@ local function spawnBarista(
 	local adornee = if head and head:IsA("BasePart")
 		then head
 		else model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
-	local aggroAlert, sleepAlert, stunAlert, trapAlert
+	local aggroAlert, sleepAlert, sleepLabel, stunAlert, trapAlert
 	if adornee then
 		aggroAlert =
 			createAlert(adornee, "AggroAlert", "!", Color3.fromRGB(255, 84, 68), UDim2.fromOffset(48, 48), false)
-		sleepAlert =
+		sleepAlert, sleepLabel =
 			createAlert(adornee, "SleepAlert", "ZZZ", Color3.fromRGB(110, 210, 255), UDim2.fromOffset(72, 40), true)
 		stunAlert =
 			createAlert(adornee, "StunAlert", "@_@", Color3.fromRGB(255, 218, 108), UDim2.fromOffset(72, 34), false)
@@ -492,6 +493,7 @@ local function spawnBarista(
 		humanoid = if rigged then humanoid else nil,
 		aggroAlert = aggroAlert,
 		sleepAlert = sleepAlert,
+		sleepLabel = sleepLabel,
 		stunAlert = stunAlert,
 		trapAlert = trapAlert,
 		root = if rigged and root and root:IsA("BasePart") then root else nil,
@@ -558,7 +560,7 @@ function BaristaAIService.init(
 	assets: Instance,
 	folder: Folder,
 	consumeTrapAt: ((Vector3, number) -> boolean)?
-): (Vector3, number, number) -> SwingResult?
+): ((Vector3, number, number) -> SwingResult?, (string, boolean) -> ())
 	playerState = stateService
 	local players = game:GetService("Players")
 	local runService = game:GetService("RunService")
@@ -709,7 +711,7 @@ function BaristaAIService.init(
 		end
 	end)
 
-	return function(position: Vector3, radius: number, now: number): SwingResult?
+	local function swing(position: Vector3, radius: number, now: number): SwingResult?
 		local nearest: Barista?
 		local minDistance = radius
 		local ineligible: SwingResult?
@@ -734,6 +736,21 @@ function BaristaAIService.init(
 		updateEffects(nearest, now)
 		return "stunned"
 	end
+
+	local function setWakingCue(zoneId: string, active: boolean)
+		for _, barista in baristas do
+			local label = barista.sleepLabel
+			if barista.zone.id == zoneId and label and isSpawned(barista.model) then
+				local text = if active then "?" else "ZZZ"
+				if label.Text ~= text then
+					label.Text = text
+				end
+				return
+			end
+		end
+	end
+
+	return swing, setWakingCue
 end
 
 return BaristaAIService
