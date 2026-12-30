@@ -2785,10 +2785,10 @@ local function checkUrgency(
 	local function near(actual: number, expected: number): boolean
 		return math.abs(actual - expected) < 0.001
 	end
-	local baristaBonk = "An Angry Barista knocked your Boba loose!"
+	local bobaristaBonk = "An Angry Bobarista knocked your Boba loose!"
 	local batBonk = "A straw bat knocked your Boba loose!"
 	drop.Activated:Fire()
-	urgency.onToast(baristaBonk, "warning")
+	urgency.onToast(bobaristaBonk, "warning")
 	step(1)
 	assert(requests == 0, "Drop must only fire while carrying")
 	assert(not edge.Visible and camera.FieldOfView == 70 and camera.CFrame == pose, "urgency requires a carry")
@@ -3063,7 +3063,7 @@ local function checkUrgency(
 		camera.CFrame == pose and banner.Visible and drop.Visible and edge.Visible and near(camera.FieldOfView, 86),
 		"method OFF must disable proximity shake while keeping all other urgency effects"
 	)
-	urgency.onToast(baristaBonk, "warning")
+	urgency.onToast(bobaristaBonk, "warning")
 	carry(false)
 	assert(
 		camera.CFrame == pose and edge.Visible and near(edge.BackgroundTransparency, 0.20),
@@ -3090,7 +3090,7 @@ local function checkUrgency(
 		"attribute OFF must disable proximity shake while keeping all other urgency effects"
 	)
 	carry(false)
-	urgency.onToast(baristaBonk, "warning")
+	urgency.onToast(bobaristaBonk, "warning")
 	assert(
 		camera.CFrame == pose and edge.Visible and near(edge.BackgroundTransparency, 0.20),
 		"attribute OFF must preserve the flash without bonk shake"
@@ -3112,9 +3112,12 @@ local function checkUrgency(
 	assert(camera.CFrame ~= pose, "attribute ON must restore shake")
 	carry(false)
 	urgency.onToast("You dropped your Boba.", nil)
+	assert(camera.CFrame == pose and not edge.Visible, "manual drop must not flash or shake")
 	urgency.onToast("You dropped your Boba when you fell.", "warning")
-	assert(camera.CFrame == pose and not edge.Visible, "drop or death must not shake")
-	urgency.onToast(baristaBonk, "warning")
+	assert(camera.CFrame == pose and not edge.Visible, "death drop must not flash or shake")
+	urgency.onToast("An Angry Barista knocked your Boba loose!", "warning")
+	assert(camera.CFrame == pose and not edge.Visible, "legacy toast must not flash or shake")
+	urgency.onToast(bobaristaBonk, "warning")
 	assert(edge.Visible and near(edge.BackgroundTransparency, 0.20), "clear-before-toast bonk must still flash")
 	assert(near((camera.CFrame.Position - pose.Position).Magnitude, 0.45), "bonk must start with a 0.45-stud punch")
 	now += 0.2
@@ -3350,6 +3353,21 @@ local function checkRemoteBinding(clientSources: Sources)
 		return playerGui
 	end
 	player:SetAttribute("CameraShakeEnabled", false)
+	local workspace = newInstance("Workspace")
+	local map = namedInstance(newInstance, workspace, "Folder", "Map")
+	local safeZone = namedInstance(newInstance, map, "Folder", "SafeZone")
+	local line = namedInstance(newInstance, safeZone, "Part", "SafeZoneLine")
+	line:SetAttribute("SafeZoneZ", 10)
+	local pose = roblox.CFrame.new(1, 2, 3)
+	local camera = { FieldOfView = 70, CFrame = pose }
+	workspace.CurrentCamera = camera
+	hudServices.Workspace = workspace
+	hudServices.Players = { LocalPlayer = player }
+	hudServices.RunService.BindToRenderStep = function() end
+	hudServices.RunService.UnbindFromRenderStep = function() end
+	replicated.Shared.Remotes = "Remotes"
+	modules.Remotes = { Definitions = definitions }
+	local urgencyModule = luau.load(clientSources["HeistUrgency.luau"], { environment = environment })()
 	local initialShake: boolean? = nil
 	local lastHudShake: boolean? = nil
 	local lastUrgencyShake: boolean? = nil
@@ -3431,22 +3449,25 @@ local function checkRemoteBinding(clientSources: Sources)
 				end,
 			},
 			HeistUrgency = {
-				getSafeZoneZ = function()
-					return 10
-				end,
-				start = function()
+				getSafeZoneZ = urgencyModule.getSafeZoneZ,
+				start = function(setChaseClearance)
+					local urgency = urgencyModule.start(setChaseClearance)
 					return {
 						setShakeEnabled = function(value)
 							lastUrgencyShake = value
+							urgency.setShakeEnabled(value)
 						end,
-						update = function()
+						update = function(snapshot)
+							urgency.update(snapshot)
 							urgencyUpdates += 1
 						end,
 						onToast = function(message, kind)
 							lastUrgencyToast, lastUrgencyKind = message, kind
+							urgency.onToast(message, kind)
 						end,
 						destroy = function()
 							urgencyStops += 1
+							urgency.destroy()
 						end,
 					}
 				end,
@@ -3609,10 +3630,11 @@ local function checkRemoteBinding(clientSources: Sources)
 	toast.OnClientEvent:Fire("Bonk", "warning")
 	expectUrgencyToast("Bonk", "warning")
 	assert(stateUpdates == 3 and toasts == 2, "replacement folder must remove old listeners and receive events")
-	local bonk = "An Angry Barista knocked your Boba loose!"
+	local bonk = "An Angry Bobarista knocked your Boba loose!"
 	toast.OnClientEvent:Fire(bonk, "warning")
 	expectUrgencyToast(bonk, "warning")
-	assert(toastLabel.Text == "An Angry Bobarista knocked your Boba loose!", "bonk toast must display Bobarista")
+	takeCue("Bonk")
+	assert(toastLabel.Text == bonk, "bonk toast must display Bobarista")
 	checkDisplayText(toastLabel.Text)
 	toastLabel.Visible = false
 	toast.OnClientEvent:Fire({ text = "Rush Hour has started!" })
@@ -3620,6 +3642,12 @@ local function checkRemoteBinding(clientSources: Sources)
 	expectUrgencyToast(bonk, "warning")
 	toast.OnClientEvent:Fire("Rush Hour has ended.")
 	assert(toastLabel.Visible and toastLabel.Text == "Rush Hour has ended.", "HUD must display the Rush end toast")
+	hudServices.advance(0.13)
+	local legacyToast = "An Angry Barista knocked your Boba loose!"
+	toast.OnClientEvent:Fire(legacyToast, "warning")
+	expectUrgencyToast(legacyToast, "warning")
+	assert(toastLabel.Text == bonk, "legacy toast must display Bobarista")
+	expectSilence("legacy toast must not play Bonk")
 
 	local settingsSync = newInstance("RemoteEvent")
 	settingsSync.Name = "StateSync"
@@ -3701,6 +3729,19 @@ local function checkRemoteBinding(clientSources: Sources)
 		clone.Ended:Fire()
 	end
 
+	local urgencyEdge = query(query(playerGui, "Name", "HeistUrgency"), "Name", "UrgencyEdgeTop")
+	root.Position = roblox.Vector3.new(0, 0, 11)
+	settingsSync.OnClientEvent:Fire({ carrying = true, settings = { cameraShake = false } })
+	assert(urgencyEdge.Visible, "StateSync must start runway carry urgency")
+	settingsSync.OnClientEvent:Fire({ carrying = false, settings = { cameraShake = false } })
+	toast.OnClientEvent:Fire(bonk, "warning")
+	expectUrgencyToast(bonk, "warning")
+	takeCue("Bonk")
+	assert(
+		urgencyEdge.Visible and urgencyEdge.BackgroundTransparency == 0.20 and camera.CFrame == pose,
+		"forwarded Bobarista toast must flash without shake when Camera Shake is off"
+	)
+
 	for _, success in
 		{
 			{ "Grab", { message = pedestalToast } },
@@ -3731,8 +3772,6 @@ local function checkRemoteBinding(clientSources: Sources)
 			"You need 750 cash to upgrade speed.",
 			"You dropped your Boba.",
 			"You dropped your Boba when you fell.",
-			"An Angry Bobarista knocked your Boba loose!",
-			"An Angry Barista knocked your Boba loose!",
 			"Rebirth complete! Your cafe is ready.",
 			"Shoes purchased!",
 			"Rush Hour has ended.",
@@ -3968,6 +4007,13 @@ local function reject(file: string, before: string, after: string, reason: strin
 end
 
 reject("SoundController.luau", 'return "Grab"', "return nil", "expected only Grab to play", checkRemoteBinding)
+reject(
+	"SoundController.luau",
+	'"An Angry Bobarista knocked your Boba loose!"',
+	'"An Angry Barista knocked your Boba loose!"',
+	"expected only Bonk to play",
+	checkRemoteBinding
+)
 reject("SoundController.luau", 'return "Collect"', 'return "Sell"', "expected only Collect to play", checkRemoteBinding)
 reject(
 	"SoundController.luau",
@@ -4503,8 +4549,8 @@ for _, mutation in
 			"attribute OFF must disable proximity shake",
 		},
 		{
+			'message == "An Angry Bobarista knocked your Boba loose!"',
 			'message == "An Angry Barista knocked your Boba loose!"',
-			'message == "You dropped your Boba."',
 			"method OFF must preserve the flash without bonk shake",
 		},
 	}
@@ -4877,7 +4923,7 @@ reject(
 	"init.client.luau",
 	"hud.showToast(displayMessage)",
 	"hud.showToast(message)",
-	"bonk toast must display Bobarista",
+	"legacy toast must display Bobarista",
 	checkRemoteBinding
 )
 

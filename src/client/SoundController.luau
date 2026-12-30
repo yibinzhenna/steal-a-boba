@@ -20,13 +20,16 @@ local MAX_PLAYING = 6
 local MAX_LIFETIME = 15
 local SoundController = {}
 
--- Bonk is reserved for straw bat hits.
 function SoundController.cueForToast(message: string): Cue?
 	if message == "Place your Boba on an empty pedestal at your cafe." then
 		return "Grab"
 	elseif message == "Rush Hour has started!" then
 		return "RushHourStart"
-	elseif message == "You knocked a Boba loose!" or message == "A straw bat knocked your Boba loose!" then
+	elseif
+		message == "You knocked a Boba loose!"
+		or message == "A straw bat knocked your Boba loose!"
+		or message == "An Angry Bobarista knocked your Boba loose!"
+	then
 		return "Bonk"
 	elseif string.match(message, "^Deposited ") then
 		return "Place"

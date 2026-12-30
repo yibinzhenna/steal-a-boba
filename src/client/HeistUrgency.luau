@@ -328,7 +328,7 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			if
 				(carrying or now - carryClearedAt <= RECENT_CARRY_WINDOW)
 				and (
-					message == "An Angry Barista knocked your Boba loose!"
+					message == "An Angry Bobarista knocked your Boba loose!"
 					or message == "A straw bat knocked your Boba loose!"
 				)
 			then
