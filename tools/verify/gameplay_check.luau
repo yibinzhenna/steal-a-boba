@@ -709,8 +709,17 @@ local state = State.createState()
 state.baseId = "Base_1"
 reject(Base.canDeposit(state, boundary - 1, boundary, 3), "deposit without a Boba")
 state.carrying = sample
-reject(Base.canDeposit(state, boundary + 1, boundary, 3), "deposit on runway")
-reject(Base.canDeposit(state, boundary - 1, boundary, 20.01), "deposit far from own Collect Zone")
+do
+	local runwaySlot, runwayMessage = Base.canDeposit(state, boundary + 1, boundary, 3)
+	local distantSlot, distantMessage = Base.canDeposit(state, boundary - 1, boundary, 20.01)
+	local expectedMessage = "Bring your Boba back to your own cafe and place it on a pedestal."
+	reject(runwaySlot, "deposit on runway")
+	reject(distantSlot, "deposit far from own Collect Zone")
+	expect(
+		runwayMessage == expectedMessage and distantMessage == expectedMessage,
+		"deposit rejection directs to a pedestal"
+	)
+end
 state.baseId = nil
 reject(Base.canDeposit(state, boundary - 1, boundary, 3), "deposit with no base")
 state.baseId = "Base_1"

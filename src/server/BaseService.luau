@@ -112,7 +112,7 @@ function BaseService.canDeposit(
 		return nil, "You need a cafe base to deposit a Boba."
 	end
 	if playerState.isOnRunway(playerZ, safeZoneZ) or not (distance <= DEPOSIT_DISTANCE) then
-		return nil, "Bring your Boba to your own Collect Zone."
+		return nil, "Bring your Boba back to your own cafe and place it on a pedestal."
 	end
 	if slotIndex then
 		return slotIndex, nil
