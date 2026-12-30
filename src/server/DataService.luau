@@ -1,0 +1,459 @@
+--!strict
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+
+type PlayerState = typeof(require(script.Parent.PlayerStateService).createState())
+type SavedPedestal = { slot: number, bobaId: string, mutation: string }
+type RawTable = { [any]: unknown }
+
+export type SaveData = {
+	version: number,
+	cash: number,
+	pendingCash: number,
+	speedLevel: number,
+	rebirthLevel: number,
+	pedestals: { SavedPedestal },
+	discovered: { [string]: boolean },
+	tutorialDone: boolean,
+	ownedGear: { [string]: boolean },
+	settings: { cameraShake: boolean },
+	lockedBy: string?,
+	lockedAt: number?,
+}
+
+type Transform = (unknown) -> unknown
+type Store = {
+	GetAsync: (Store, string) -> unknown,
+	UpdateAsync: (Store, string, Transform) -> unknown,
+}
+
+type Dependencies = {
+	store: Store?,
+	clock: (() -> number)?,
+	sleep: ((number) -> ())?,
+	jobId: string?,
+	autoStart: boolean?,
+}
+
+type Session = {
+	key: string,
+	state: PlayerState,
+	loaded: boolean,
+	saveDisabled: boolean,
+	saving: boolean,
+	lastSaved: SaveData?,
+	lastLockAt: number?,
+	finalProfile: SaveData?,
+}
+
+local STORE_NAME = "StealABoba_v1"
+local LOCK_SECONDS = 1800
+local LOCK_REFRESH_SECONDS = 300
+local KEY_WAIT_SECONDS = 20
+local AUTOSAVE_SECONDS = 60
+local SHUTDOWN_SECONDS = 25
+local RETRY_DELAYS = { 1, 2, 4 }
+local GEAR_IDS = { "BobaStrawBat", "TapiocaTrap" }
+
+local DataService = {}
+local loggedMemoryStore = false
+
+local function asTable(value: unknown): RawTable
+	return if type(value) == "table" then value :: RawTable else {}
+end
+
+local function nonnegative(value: unknown): number?
+	return if type(value) == "number" and value >= 0 and value < math.huge then value else nil
+end
+
+local function integerInRange(value: unknown, min: number, max: number): number?
+	return if type(value) == "number" and value >= min and value <= max and value % 1 == 0 then value else nil
+end
+
+local function validBoba(bobaId: unknown, mutation: unknown): boolean
+	return type(bobaId) == "string"
+		and Catalog.getBoba(bobaId) ~= nil
+		and type(mutation) == "string"
+		and Catalog.getMutation(mutation) ~= nil
+end
+
+function DataService.migrate(raw: unknown): RawTable
+	if type(raw) ~= "table" then
+		return {}
+	end
+	local record = table.clone(asTable(raw))
+	if record.version == nil then
+		record.version = 1
+	end
+	return record
+end
+
+function DataService.sanitize(raw: unknown): SaveData
+	local record = DataService.migrate(raw)
+	local pedestals: { SavedPedestal } = {}
+	local occupied: { [number]: boolean } = {}
+	for _, value in asTable(record.pedestals) do
+		local entry = asTable(value)
+		local slot = integerInRange(entry.slot, 1, 10)
+		local bobaId, mutation = entry.bobaId, entry.mutation
+		if slot and not occupied[slot] and validBoba(bobaId, mutation) then
+			occupied[slot] = true
+			table.insert(pedestals, { slot = slot, bobaId = bobaId :: string, mutation = mutation :: string })
+		end
+	end
+	table.sort(pedestals, function(a, b)
+		return a.slot < b.slot
+	end)
+
+	local discovered: { [string]: boolean } = {}
+	for key, value in asTable(record.discovered) do
+		if type(key) == "string" and value == true then
+			local bobaId, mutation = string.match(key, "^([^:]+):([^:]+)$")
+			if validBoba(bobaId, mutation) then
+				discovered[key] = true
+			end
+		end
+	end
+	local ownedGear: { [string]: boolean } = {}
+	local gear = asTable(record.ownedGear)
+	for _, id in GEAR_IDS do
+		local owned = gear[id]
+		ownedGear[id] = if type(owned) == "boolean" then owned else true
+	end
+	local cameraShake = asTable(record.settings).cameraShake
+	local lockedBy, lockedAt = record.lockedBy, nonnegative(record.lockedAt)
+	local validLock = type(lockedBy) == "string" and lockedBy ~= "" and lockedAt ~= nil
+
+	return {
+		version = 1,
+		cash = nonnegative(record.cash) or 0,
+		pendingCash = nonnegative(record.pendingCash) or 0,
+		speedLevel = integerInRange(record.speedLevel, 1, #Catalog.SpeedLevels) or 1,
+		rebirthLevel = integerInRange(record.rebirthLevel, 0, #Catalog.RebirthTiers - 1) or 0,
+		pedestals = pedestals,
+		discovered = discovered,
+		tutorialDone = record.tutorialDone == true,
+		ownedGear = ownedGear,
+		settings = { cameraShake = if type(cameraShake) == "boolean" then cameraShake else true },
+		lockedBy = if validLock then lockedBy :: string else nil,
+		lockedAt = if validLock then lockedAt else nil,
+	}
+end
+
+function DataService.serialize(state: PlayerState): SaveData
+	return DataService.sanitize(state)
+end
+
+local function applyProfile(state: PlayerState, profile: SaveData)
+	state.cash = profile.cash
+	state.pendingCash = profile.pendingCash
+	state.speedLevel = profile.speedLevel
+	state.rebirthLevel = profile.rebirthLevel
+	state.tutorialDone = profile.tutorialDone
+	state.discovered = table.clone(profile.discovered)
+	state.ownedGear = table.clone(profile.ownedGear)
+	state.settings = table.clone(profile.settings)
+	state.pedestals = {}
+	for _, entry in profile.pedestals do
+		table.insert(
+			state.pedestals,
+			{ slot = entry.slot, bobaId = entry.bobaId, mutation = entry.mutation, incomePerSec = 0 }
+		)
+	end
+end
+
+local function equal(a: unknown, b: unknown): boolean
+	if a == b then
+		return true
+	end
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return false
+	end
+	local left, right = asTable(a), asTable(b)
+	for key, value in left do
+		if not equal(value, right[key]) then
+			return false
+		end
+	end
+	for key in right do
+		if left[key] == nil then
+			return false
+		end
+	end
+	return true
+end
+
+local function memoryStore(): Store
+	if not loggedMemoryStore then
+		loggedMemoryStore = true
+		print("[Steal a Boba] DataStore unavailable; using in-memory save for this session")
+	end
+	local records: { [string]: unknown } = {}
+	return {
+		GetAsync = function(_, key)
+			return records[key]
+		end,
+		UpdateAsync = function(_, key, transform)
+			local result = transform(records[key])
+			if result ~= nil then
+				records[key] = result
+			end
+			return result
+		end,
+	}
+end
+
+local function robloxStore(): Store?
+	local ok, store = pcall(function()
+		if game.GameId == 0 then
+			return nil
+		end
+		return game:GetService("DataStoreService"):GetDataStore(STORE_NAME)
+	end)
+	if not ok or not store then
+		return nil
+	end
+	return {
+		GetAsync = function(_, key)
+			local value = store:GetAsync(key)
+			return value
+		end,
+		UpdateAsync = function(_, key, transform)
+			local value = store:UpdateAsync(key, transform)
+			return value
+		end,
+	}
+end
+
+local function serverJobId(): string
+	local ok, id = pcall(function()
+		if game.JobId and game.JobId ~= "" then
+			return game.JobId
+		end
+		return game:GetService("HttpService"):GenerateGUID(false)
+	end)
+	return if ok and id then id else "local"
+end
+
+local function apiUnavailable(message: unknown): boolean
+	local lower = string.lower(tostring(message))
+	return string.find(lower, "studio access to api", 1, true) ~= nil
+		or string.find(lower, "api access is not enabled", 1, true) ~= nil
+		or string.find(lower, "must publish this place", 1, true) ~= nil
+		or string.find(lower, "datastore can't be accessed from client", 1, true) ~= nil
+		or string.find(lower, "datastore can't be accessed from the client", 1, true) ~= nil
+end
+
+function DataService.new(dependencies: Dependencies?)
+	local deps: Dependencies = dependencies or {}
+	local engineStore = if deps.store then nil else robloxStore()
+	local store = deps.store or engineStore or memoryStore()
+	local firstEngineRequest = engineStore ~= nil
+	local confirmed = false
+	local clock = deps.clock or function()
+		return if os.time then os.time() else os.clock()
+	end
+	local sleep = deps.sleep or function(seconds: number)
+		task.wait(seconds)
+	end
+	local jobId = deps.jobId or serverJobId()
+	local sessions: { [Player]: Session } = {}
+	-- Keep a key reserved while a departed session finishes writing or releases its load lock.
+	local activeKeys: { [string]: Session } = {}
+	local shutdownDeadline: number?
+	local service = {}
+
+	local function update(key: string, transform: Transform): (boolean, unknown)
+		local canFallback = firstEngineRequest
+		firstEngineRequest = false
+		local ok, result = pcall(store.UpdateAsync, store, key, transform)
+		if ok then
+			confirmed = true
+		elseif canFallback and not confirmed and apiUnavailable(result) then
+			store = memoryStore()
+			return pcall(store.UpdateAsync, store, key, transform)
+		end
+		return ok, result
+	end
+
+	local function writeProfile(key: string, profile: SaveData?, final: boolean): (boolean, unknown)
+		return update(key, function(raw)
+			local current = asTable(raw)
+			-- Once ownership is lost, this session must never overwrite the newer profile.
+			if current.lockedBy ~= jobId then
+				return nil
+			end
+			local record = table.clone(if profile then asTable(profile) else current)
+			if not final then
+				record.lockedBy = jobId
+				record.lockedAt = clock()
+			end
+			return record
+		end)
+	end
+
+	local function retryWrite(write: () -> boolean)
+		for attempt = 1, #RETRY_DELAYS + 1 do
+			if shutdownDeadline and clock() >= shutdownDeadline then
+				break
+			end
+			local ok = write()
+			local delay = RETRY_DELAYS[attempt]
+			if ok or not delay then
+				break
+			end
+			sleep(delay)
+		end
+	end
+
+	local function finish(session: Session)
+		local profile = session.finalProfile
+		if not profile or session.saving then
+			return
+		end
+		session.finalProfile = nil
+		task.spawn(function()
+			retryWrite(function()
+				local ok = writeProfile(session.key, profile, true)
+				return ok
+			end)
+			activeKeys[session.key] = nil
+		end)
+	end
+
+	function service.getSession(player: Player): { loaded: boolean, saveDisabled: boolean }?
+		return sessions[player]
+	end
+
+	function service.loadPlayer(player: Player, state: PlayerState): boolean
+		if shutdownDeadline or sessions[player] then
+			return false
+		end
+		local key = "player_" .. player.UserId
+		local session: Session = { key = key, state = state, loaded = false, saveDisabled = false, saving = false }
+		sessions[player] = session
+		local reservationDeadline: number?
+		for attempt = 1, #RETRY_DELAYS + 1 do
+			while activeKeys[key] and sessions[player] == session and not shutdownDeadline do
+				local now = clock()
+				local deadline = reservationDeadline or now + KEY_WAIT_SECONDS
+				reservationDeadline = deadline
+				if now >= deadline then
+					break
+				end
+				sleep(math.min(0.5, deadline - now))
+			end
+			if sessions[player] ~= session or shutdownDeadline or activeKeys[key] then
+				break
+			end
+			activeKeys[key] = session
+			local ok, result = update(key, function(raw)
+				local now = clock()
+				local record = table.clone(asTable(raw))
+				local owner, lockedAt = record.lockedBy, nonnegative(record.lockedAt)
+				if
+					type(owner) == "string"
+					and owner ~= ""
+					and owner ~= jobId
+					and lockedAt
+					and now - lockedAt <= LOCK_SECONDS
+				then
+					return nil
+				end
+				record.lockedBy, record.lockedAt = jobId, now
+				return record
+			end)
+			if ok and result ~= nil then
+				if sessions[player] ~= session or shutdownDeadline then
+					retryWrite(function()
+						local released = update(key, function(raw)
+							local record = table.clone(asTable(raw))
+							if record.lockedBy ~= jobId then
+								return nil
+							end
+							record.lockedBy, record.lockedAt = nil, nil
+							return record
+						end)
+						return released
+					end)
+					activeKeys[key] = nil
+					return false
+				end
+				local profile = DataService.sanitize(result)
+				session.lastLockAt = profile.lockedAt
+				profile.lockedBy, profile.lockedAt = nil, nil
+				applyProfile(state, profile)
+				session.lastSaved = profile
+				session.loaded = true
+				return true
+			end
+			activeKeys[key] = nil
+			local delay = RETRY_DELAYS[attempt]
+			if delay and sessions[player] == session and not shutdownDeadline then
+				sleep(delay)
+			end
+		end
+		session.saveDisabled = true
+		return false
+	end
+
+	function service.onPlayerRemoving(player: Player)
+		local session = sessions[player]
+		sessions[player] = nil
+		if session and session.loaded and not session.saveDisabled then
+			session.finalProfile = DataService.serialize(session.state)
+			finish(session)
+		end
+	end
+
+	function service.autosave()
+		for player, session in table.clone(sessions) do
+			if shutdownDeadline then
+				break
+			end
+			if sessions[player] ~= session or not session.loaded or session.saveDisabled or session.saving then
+				continue
+			end
+			local profile = DataService.serialize(session.state)
+			local dirty = not equal(profile, session.lastSaved)
+			local refreshLock = clock() - (session.lastLockAt or 0) >= LOCK_REFRESH_SECONDS
+			if dirty or refreshLock then
+				session.saving = true
+				local ok, result = writeProfile(session.key, if dirty then profile else nil, false)
+				if ok and result ~= nil then
+					session.lastSaved = profile
+					session.lastLockAt = nonnegative(asTable(result).lockedAt)
+				end
+				session.saving = false
+				finish(session)
+			end
+		end
+	end
+
+	function service.onBindToClose()
+		if shutdownDeadline then
+			return
+		end
+		local deadline = clock() + SHUTDOWN_SECONDS
+		shutdownDeadline = deadline
+		for player in table.clone(sessions) do
+			service.onPlayerRemoving(player)
+		end
+		while next(activeKeys) and clock() < deadline do
+			sleep(0.1)
+		end
+	end
+
+	if deps.autoStart ~= false then
+		task.spawn(function()
+			while not shutdownDeadline do
+				sleep(AUTOSAVE_SECONDS)
+				service.autosave()
+			end
+		end)
+	end
+	return service
+end
+
+return DataService

@@ -30,6 +30,7 @@ local activeBaristas = runtime and ensureFolder(runtime, "ActiveBaristas")
 AssetFallback.ensureAssets()
 
 local PlayerState = require(script.Parent.PlayerStateService)
+local DataService = require(script.Parent.DataService)
 local Base = require(script.Parent.BaseService)
 local Runway = require(script.Parent.RunwayService)
 local Baristas = require(script.Parent.BaristaAIService)
@@ -50,15 +51,19 @@ PlayerState.init(Catalog, getRemote("StateSync"), getRemote("Toast"))
 Base.init(Catalog, PlayerState, Runway, map, placedBobas)
 Runway.init(Catalog, PlayerState, map, assets, activeBobas)
 Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas)
+local data = DataService.new()
+if game.BindToClose then
+	game:BindToClose(data.onBindToClose)
+end
 
 local connections: { [Player]: { RBXScriptConnection } } = {}
 local requests: { [Player]: { [string]: number } } = {}
 
 local function addPlayer(player: Player)
-	if PlayerState.getState(player) then
+	if PlayerState.getState(player) or not table.find(Players:GetPlayers(), player) then
 		return
 	end
-	local state = PlayerState.addPlayer(player)
+	local state = PlayerState.addPlayer(player, true)
 	Base.assignPlayer(player, state)
 
 	local function characterAdded(character: Model)
@@ -82,6 +87,27 @@ local function addPlayer(player: Player)
 		characterAdded(player.Character)
 	end
 	PlayerState.syncPlayer(player)
+	task.spawn(function()
+		if PlayerState.getState(player) ~= state then
+			return
+		end
+		local loaded = data.loadPlayer(player, state)
+		if PlayerState.getState(player) ~= state then
+			return
+		end
+		if loaded then
+			Base.restorePedestals(player)
+			PlayerState.applyWalkSpeed(player)
+			PlayerState.syncPlayer(player)
+		else
+			local session = data.getSession(player)
+			if not session or not session.saveDisabled then
+				return
+			end
+			PlayerState.sendToast(player, "Couldn't load your save. Progress won't be saved this session.", "warning")
+		end
+		PlayerState.finishLoading(player)
+	end)
 end
 
 local function removePlayer(player: Player)
@@ -89,6 +115,7 @@ local function removePlayer(player: Player)
 	if not state then
 		return
 	end
+	data.onPlayerRemoving(player)
 	local playerConnections = connections[player]
 	if playerConnections then
 		for _, connection in playerConnections do
@@ -109,7 +136,7 @@ for _, player in Players:GetPlayers() do
 end
 
 local function allowRequest(player: Player, name: string): boolean
-	if not PlayerState.getState(player) then
+	if not PlayerState.isReady(player) then
 		return false
 	end
 	local now = os.clock()

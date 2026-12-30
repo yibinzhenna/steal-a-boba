@@ -17,6 +17,8 @@ export type PlayerState = {
 	-- Each discovery is keyed by bobaId .. ":" .. mutation.
 	discovered: { [string]: boolean },
 	tutorialDone: boolean,
+	ownedGear: { [string]: boolean },
+	settings: { cameraShake: boolean },
 }
 
 export type Snapshot = PlayerState & { rushHourRemaining: number, isRushHour: boolean, cashPerSecond: number }
@@ -26,6 +28,7 @@ type RushHourProvider = () -> (number, boolean)
 
 local CARRY_SLOW = 0.75
 local states: { [Player]: PlayerState } = {}
+local loading: { [Player]: boolean } = {}
 local catalog: Catalog
 local stateSync: RemoteEvent
 local toast: RemoteEvent
@@ -57,19 +60,33 @@ function PlayerStateService.createState(): PlayerState
 		pedestals = {},
 		discovered = {},
 		tutorialDone = false,
+		ownedGear = { BobaStrawBat = true, TapiocaTrap = true },
+		settings = { cameraShake = true },
 	}
 end
 
-function PlayerStateService.addPlayer(player: Player): PlayerState
+function PlayerStateService.addPlayer(player: Player, loadPending: boolean?): PlayerState
 	local state = states[player]
 	if not state then
 		state = PlayerStateService.createState()
 		states[player] = state
+		if loadPending then
+			loading[player] = true
+		end
 	end
 	return state
 end
 
+function PlayerStateService.isReady(player: Player): boolean
+	return states[player] ~= nil and not loading[player]
+end
+
+function PlayerStateService.finishLoading(player: Player)
+	loading[player] = nil
+end
+
 function PlayerStateService.removePlayer(player: Player)
+	loading[player] = nil
 	states[player] = nil
 end
 
@@ -84,6 +101,8 @@ function PlayerStateService.recalcStats(state: PlayerState)
 		income += pedestal.incomePerSec
 	end
 	state.incomePerSec = income
+	local rebirth = catalog.getRebirthTier(state.rebirthLevel) or catalog.RebirthTiers[1]
+	state.rebirthMulti = rebirth.cashMultiplier
 	local speed = catalog.getSpeedLevel(state.speedLevel) or catalog.SpeedLevels[1]
 	state.walkSpeed = speed.walkSpeed * (if state.carrying then CARRY_SLOW else 1)
 end
@@ -102,6 +121,8 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	snapshot.cashPerSecond = state.incomePerSec
 	snapshot.carrying = if state.carrying then table.clone(state.carrying) else nil
 	snapshot.discovered = table.clone(state.discovered)
+	snapshot.ownedGear = table.clone(state.ownedGear)
+	snapshot.settings = table.clone(state.settings)
 	snapshot.pedestals = table.create(#state.pedestals)
 	for index, pedestal in state.pedestals do
 		snapshot.pedestals[index] = table.clone(pedestal)
