@@ -2052,7 +2052,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			and gearContent.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
 		"GearShop must scroll vertically to fit its cards"
 	)
-	hud.update(normalize({ cash = 400000, ownedGear = { BobaStrawBat = true, TapiocaTrap = true } }))
+	hud.update(normalize({ cash = 510000, ownedGear = { BobaStrawBat = true, TapiocaTrap = true } }))
 	local batCard = query(gearContent, "Name", "BobaStrawBat")
 	local trapCard = query(gearContent, "Name", "TapiocaTrap")
 	for _, hit in
@@ -2067,7 +2067,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	end
 	local shoes = gearCatalog.getShoes()
 	local shoeNames = { "Sneakers", "Running Shoes", "Rocket Boots", "Galaxy Kicks", "Comet Kicks", "Boba Blitz" }
-	local prices = { "Buy $1.5K", "Buy $24K", "Buy $65K", "Buy $110K", "Buy $180K", "Buy $400K" }
+	local prices = { "Buy $1.5K", "Buy $28K", "Buy $64K", "Buy $190K", "Buy $206K", "Buy $510K" }
 	local cards, buttons = {}, {}
 	local lastBottom = rect(query(gearContent, "Text", "Speed Gears"), gearWindow).y + 28
 	local buttonCount = 0
@@ -2220,10 +2220,10 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	hud.update(normalize({ speedLevel = 2 }))
 	query(speedUpgrade, "Text", "Speed Level 2")
 	query(speedUpgrade, "Text", "Speed 18 → 20")
-	assert(tostring(upgrade.Text) == "Upgrade " .. theme.money(1450), "SpeedShop must update the Cash cost")
+	assert(tostring(upgrade.Text) == "Upgrade $1.5K", "SpeedShop must update the Cash cost")
 	hud.update(normalize({ speedLevel = 14, equippedShoe = "BobaBlitz", walkSpeed = 32.4 * 1.83 }))
 	query(speedUpgrade, "Text", "Speed Level 14")
-	assert(tostring(upgrade.Text) == "Upgrade $260K" and upgrade.Interactable, "level 14 can upgrade")
+	assert(tostring(upgrade.Text) == "Upgrade $370K" and upgrade.Interactable, "level 14 can upgrade")
 	hud.update(normalize({ speedLevel = 15, equippedShoe = "BobaBlitz", walkSpeed = 60.024 }))
 	query(speedUpgrade, "Text", "Speed Level 15")
 	query(speedUpgrade, "Text", "Speed 60.02")

@@ -156,7 +156,7 @@ local function validateCatalog(catalog: any)
 		lastMutation = multiplier
 	end
 
-	local costs = { 0, 1000, 1450, 2100, 3050, 4400, 6400, 9300, 13500, 19550, 28350, 70000, 110000, 170000, 260000 }
+	local costs = { 0, 1000, 1500, 2100, 5000, 6000, 7000, 9500, 16000, 34000, 39000, 50000, 75000, 290000, 370000 }
 	local speeds = { 16, 18, 20, 23, 26, 27, 28, 29, 30, 30.5, 31, 31.5, 32, 32.4, 32.8 }
 	assert(#catalog.SpeedLevels == #costs, "Expected 15 speed levels")
 	local lastCost, lastSpeed = -1, 0
@@ -338,11 +338,11 @@ local gear = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 assert(table.isfrozen(gear) and table.isfrozen(gear.Gear) and table.isfrozen(gear.getShoes()), "Freeze gear data")
 local expectedShoes = {
 	{ id = "Sneakers", name = "Sneakers", price = 1500, multiplier = 1.1 },
-	{ id = "RunningShoes", name = "Running Shoes", price = 24000, multiplier = 1.25 },
-	{ id = "RocketBoots", name = "Rocket Boots", price = 65000, multiplier = 1.4 },
-	{ id = "GalaxyKicks", name = "Galaxy Kicks", price = 110000, multiplier = 1.6 },
-	{ id = "CometKicks", name = "Comet Kicks", price = 180000, multiplier = 1.75 },
-	{ id = "BobaBlitz", name = "Boba Blitz", price = 400000, multiplier = 1.83 },
+	{ id = "RunningShoes", name = "Running Shoes", price = 28000, multiplier = 1.25 },
+	{ id = "RocketBoots", name = "Rocket Boots", price = 64000, multiplier = 1.4 },
+	{ id = "GalaxyKicks", name = "Galaxy Kicks", price = 190000, multiplier = 1.6 },
+	{ id = "CometKicks", name = "Comet Kicks", price = 206000, multiplier = 1.75 },
+	{ id = "BobaBlitz", name = "Boba Blitz", price = 510000, multiplier = 1.83 },
 }
 local shoes = gear.getShoes()
 assert(#shoes == #expectedShoes, "Expected six shoes")
@@ -355,41 +355,77 @@ for index, expected in expectedShoes do
 	assert(shoe.price > lastShoePrice and shoe.speedMultiplier > lastShoeMultiplier, "Shoe upgrades must increase")
 	lastShoePrice, lastShoeMultiplier = shoe.price, shoe.speedMultiplier
 end
-assert(
-	math.abs(catalog.SpeedLevels[#catalog.SpeedLevels].walkSpeed * lastShoeMultiplier - 60.024) < 0.001,
-	"Expected a top uncarried speed of about 60"
-)
+local topSpeed = catalog.SpeedLevels[#catalog.SpeedLevels].walkSpeed * lastShoeMultiplier
+assert(math.abs(topSpeed - 60.024) < 0.001, "Expected a top uncarried speed of about 60")
 
-local function cheapestSpeedCost(target: number): number
-	local cheapest, upgradeCost = math.huge, 0
-	for _, level in catalog.SpeedLevels do
-		upgradeCost += level.cost
-		if level.walkSpeed >= target then
-			cheapest = math.min(cheapest, upgradeCost)
-		end
-		-- Shoes can be purchased directly, and only one pair contributes to speed.
-		for _, shoe in shoes do
-			if level.walkSpeed * shoe.speedMultiplier >= target then
-				cheapest = math.min(cheapest, upgradeCost + shoe.price)
-			end
-		end
-	end
-	return cheapest
+local levelSpend: { number } = { 0 }
+for level = 2, #catalog.SpeedLevels do
+	levelSpend[level] = levelSpend[level - 1] + catalog.SpeedLevels[level].cost
 end
 
-local expectedIncome = { 51, 186, 429, 930 }
-for index = 2, #catalog.Zones do
-	local previousCups = catalog.getBobasByZone(catalog.Zones[index - 1].id)
+local shoeOptions = table.clone(shoes)
+shoeOptions[0] = { price = 0, speedMultiplier = 1 }
+-- Only the best owned shoe affects future steps: better shoes can be bought directly,
+-- and buying a weaker shoe adds cost without increasing speed.
+type SpeedState = { level: number, bestShoe: number }
+
+local function cheapestSpeedStep(target: number, startingStates: { SpeedState }): (number, { SpeedState })
+	local cheapest = math.huge
+	local nextStates: { SpeedState } = {}
+	for level, entry in catalog.SpeedLevels do
+		for shoeIndex = 0, #shoes do
+			local shoe = shoeOptions[shoeIndex]
+			if entry.walkSpeed * shoe.speedMultiplier < target then
+				continue
+			end
+			local cost = math.huge
+			for _, start in startingStates do
+				if level >= start.level and shoeIndex >= start.bestShoe then
+					local shoeCost = if shoeIndex == start.bestShoe then 0 else shoe.price
+					cost = math.min(cost, levelSpend[level] - levelSpend[start.level] + shoeCost)
+				end
+			end
+			if cost == math.huge or cost > cheapest then
+				continue
+			end
+			if cost < cheapest then
+				cheapest = cost
+				table.clear(nextStates)
+			end
+			table.insert(nextStates, { level = level, bestShoe = shoeIndex })
+		end
+	end
+	assert(#nextStates > 0, "No path to speed " .. target)
+	return cheapest, nextStates
+end
+
+local expectedIncome = { 51, 186, 429, 930, 2085 }
+local function sixCupIncome(zoneIndex: number): number
+	local cups = catalog.getBobasByZone(catalog.Zones[zoneIndex].id)
 	local income = 0
-	for _, cup in previousCups do
+	for _, cup in cups do
 		income += catalog.computeIncome(cup.id, "Normal", 0)
 	end
-	local sixCupIncome = income / #previousCups * 6
-	assert(sixCupIncome == expectedIncome[index - 1], "Unexpected Normal cup income from the preceding zone")
-	local zone = catalog.Zones[index]
-	local minutes = cheapestSpeedCost(zone.recommendedSpeed) / sixCupIncome / 60
-	assert(math.abs(minutes - index) <= 0.75, string.format("%s pacing is %.2f minutes", zone.id, minutes))
+	local total = income / #cups * 6
+	assert(total == expectedIncome[zoneIndex], "Unexpected Normal cup income from zone " .. zoneIndex)
+	return total
 end
+
+local states: { SpeedState } = { { level = 1, bestShoe = 0 } }
+for index = 2, #catalog.Zones do
+	local cost, nextStates = cheapestSpeedStep(catalog.Zones[index].recommendedSpeed, states)
+	local minutes = cost / (sixCupIncome(index - 1) * 60)
+	local pacing = string.format("Zone %d costs %d cash and takes %.2f minutes", index, cost, minutes)
+	assert(minutes >= index - 0.25 and minutes <= index, pacing)
+	print(pacing)
+	states = nextStates
+end
+
+local endgameCost = cheapestSpeedStep(topSpeed, states)
+local endgameMinutes = endgameCost / (sixCupIncome(#catalog.Zones) * 60)
+local endgamePacing = string.format("Endgame costs %d cash and takes %.2f minutes", endgameCost, endgameMinutes)
+assert(endgameMinutes > 8, endgamePacing)
+print(endgamePacing)
 
 local bat, trap = gear.getGear("BobaStrawBat"), gear.getGear("TapiocaTrap")
 assert(bat.id == "BobaStrawBat" and bat.kind == "hit" and bat.price == 0 and bat.stunSeconds == 1, "Starter bat")

@@ -4650,7 +4650,7 @@ function persistence.verifyGear()
 		"Cash purchase grants ownership, shows feedback and updates the snapshot"
 	)
 	reject(state.equippedShoe or character:FindFirstChild("WornShoes"), "Buying a shoe does not equip it")
-	local cashBeforeRunningShoes = state.cash + 24000
+	local cashBeforeRunningShoes = state.cash + 28000
 	state.cash = cashBeforeRunningShoes
 	buy:Fire(shopper, { gearId = "RunningShoes" })
 	reject(
@@ -5087,8 +5087,8 @@ function persistence.verifyGear()
 	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
 	for _, shoe in
 		{
-			{ id = "CometKicks", price = 180000, multiplier = 1.75 },
-			{ id = "BobaBlitz", price = 400000, multiplier = 1.83 },
+			{ id = "CometKicks", price = 206000, multiplier = 1.75 },
+			{ id = "BobaBlitz", price = 510000, multiplier = 1.83 },
 		}
 	do
 		state.cash = shoe.price
@@ -5099,7 +5099,7 @@ function persistence.verifyGear()
 		persistence.checkWornShoes(character, shoes[shoe.id])
 		checkSpeed(leveledSpeed * shoe.multiplier, shoe.id .. " applies its multiplier")
 	end
-	state.speedLevel, state.cash = 14, 260000
+	state.speedLevel, state.cash = 14, 370000
 	tick(0.2)
 	remotes.UpgradeSpeed.OnServerEvent:Fire(shopper)
 	expect(
