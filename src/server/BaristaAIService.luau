@@ -3,6 +3,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
+local BaristaDash = require(script.Parent.BaristaDash)
 
 local bat = GearCatalog.getGear("BobaStrawBat")
 local trap = GearCatalog.getGear("TapiocaTrap")
@@ -39,6 +40,12 @@ type Barista = {
 	sleepLabel: TextLabel?,
 	stunAlert: BillboardGui?,
 	trapAlert: BillboardGui?,
+	dashAlert: BillboardGui?,
+	dashHighlight: Highlight?,
+	stumbleAlert: BillboardGui?,
+	dash: BaristaDash.Dash?,
+	dashAutoRotate: boolean?,
+	dashResumeFallback: boolean?,
 	root: BasePart?,
 	frozenRoot: BasePart?,
 	stunActive: boolean,
@@ -348,6 +355,14 @@ local function animateStride(barista: Barista, delta: number, now: number, resti
 		barista.stridePhase = (barista.stridePhase + delta * PHASE_SPEED[state]) % STRIDE_CYCLE
 	end
 	local hip, arm, lean, head = strideAngles(barista.stridePhase, state, waking)
+	local dashPhase = barista.dash and barista.dash.phase
+	if dashPhase == "windup" then
+		lean = BaristaDash.tuning.windupLean
+	elseif dashPhase == "burst" then
+		lean = BaristaDash.tuning.burstLean
+	elseif dashPhase == "stumble" then
+		hip, arm, lean = 0, 0, BaristaDash.tuning.stumbleLean
+	end
 	poseJoint(model, joints.leftHip, hip)
 	poseJoint(model, joints.rightHip, -hip)
 	poseJoint(model, joints.leftShoulder, -arm)
@@ -357,11 +372,51 @@ local function animateStride(barista: Barista, delta: number, now: number, resti
 end
 
 local function movementSpeed(barista: Barista): number
+	if barista.dash and barista.dash.phase then
+		return 0
+	end
 	if barista.state == "chasing" then
 		local speed = barista.chaseSpeed
 		return if barista.trapActive then speed * TRAP_SPEED_MULTIPLIER else speed
 	end
 	return barista.chaseSpeed / CHASE_TO_RETURN_SPEED_RATIO
+end
+
+local function syncDash(barista: Barista)
+	local phase = barista.dash and barista.dash.phase
+	local previous = barista.model:GetAttribute("DashState")
+	if previous == phase then
+		return
+	end
+	barista.model:SetAttribute("DashState", phase)
+	if barista.dashAlert then
+		barista.dashAlert.Enabled = phase == "windup"
+	end
+	if barista.dashHighlight then
+		barista.dashHighlight.Enabled = phase == "windup"
+	end
+	if barista.stumbleAlert then
+		barista.stumbleAlert.Enabled = phase == "stumble"
+	end
+	if barista.aggroAlert then
+		barista.aggroAlert.Enabled = phase ~= "windup"
+			and phase ~= "stumble"
+			and not barista.stunActive
+			and not barista.trapActive
+			and barista.state == "chasing"
+	end
+	local humanoid = barista.humanoid
+	if humanoid and (previous == nil or phase == nil) then
+		if phase then
+			barista.dashAutoRotate = humanoid.AutoRotate
+			humanoid.AutoRotate = false
+		elseif barista.dashAutoRotate ~= nil then
+			humanoid.AutoRotate = barista.dashAutoRotate
+			barista.dashAutoRotate = nil
+		end
+		humanoid.WalkSpeed = movementSpeed(barista)
+		humanoid:MoveTo(barista.model:GetPivot().Position)
+	end
 end
 
 local function updateEffects(barista: Barista, now: number, stateChanged: boolean?)
@@ -374,6 +429,10 @@ local function updateEffects(barista: Barista, now: number, stateChanged: boolea
 	end
 	barista.stunActive = stunned
 	barista.trapActive = trapped
+	if (stunned or trapped) and barista.dash and barista.dash.phase then
+		BaristaDash.cancel(barista.dash)
+		syncDash(barista)
+	end
 
 	if stunned and not wasStunned then
 		local root = barista.root
@@ -402,7 +461,12 @@ local function updateEffects(barista: Barista, now: number, stateChanged: boolea
 		barista.trapAlert.Enabled = trapped
 	end
 	if barista.aggroAlert then
-		barista.aggroAlert.Enabled = not stunned and not trapped and barista.state == "chasing"
+		local phase = barista.dash and barista.dash.phase
+		barista.aggroAlert.Enabled = not stunned
+			and not trapped
+			and barista.state == "chasing"
+			and phase ~= "windup"
+			and phase ~= "stumble"
 	end
 	if barista.sleepAlert then
 		barista.sleepAlert.Enabled = barista.state == "sleeping"
@@ -421,12 +485,28 @@ local function isSpawned(model: Model): boolean
 	return ok and parented
 end
 
+local function floorExtents(zone: Instance, runway: Runway): BaristaDash.Bounds?
+	local floor, size = runway.getFloorBounds(zone:FindFirstChild("Floor"))
+	if not floor or not size then
+		return nil
+	end
+	local right, up, look = floor.RightVector, floor.UpVector, floor.LookVector
+	local extentX = (math.abs(right.X) * size.X + math.abs(up.X) * size.Y + math.abs(look.X) * size.Z) / 2
+	local extentZ = (math.abs(right.Z) * size.X + math.abs(up.Z) * size.Y + math.abs(look.Z) * size.Z) / 2
+	return {
+		minX = floor.Position.X - extentX,
+		maxX = floor.Position.X + extentX,
+		minZ = floor.Position.Z - extentZ,
+		maxZ = floor.Position.Z + extentZ,
+	}
+end
+
 local function spawnBarista(
 	zone: Instance,
 	entry: CatalogZone,
 	template: Model,
 	folder: Folder,
-	runway: Runway
+	floor: BaristaDash.Bounds?
 ): Barista?
 	local home = resolveHome(zone)
 	if not home then
@@ -461,16 +541,17 @@ local function spawnBarista(
 		root:SetNetworkOwner(nil)
 	end
 
-	local minZ: number?
-	local maxZ: number?
-	local floor, size = runway.getFloorBounds(zone:FindFirstChild("Floor"))
-	if floor and size then
-		local extentZ = (
-			math.abs(floor.RightVector.Z) * size.X
-			+ math.abs(floor.UpVector.Z) * size.Y
-			+ math.abs(floor.LookVector.Z) * size.Z
-		) / 2
-		minZ, maxZ = floor.Position.Z - extentZ, floor.Position.Z + extentZ
+	local dash = BaristaDash.new(entry.index)
+	local dashAlert, dashHighlight, stumbleAlert
+	if dash then
+		model:SetAttribute("DashState", nil)
+		dashHighlight = Instance.new("Highlight")
+		dashHighlight.Name = "DashHighlight"
+		dashHighlight.FillColor = Color3.fromRGB(255, 160, 63)
+		dashHighlight.OutlineColor = Color3.fromRGB(255, 226, 148)
+		dashHighlight.DepthMode = Enum.HighlightDepthMode.Occluded
+		dashHighlight.Enabled = false
+		dashHighlight.Parent = model
 	end
 	local head = model:FindFirstChild("Head", true)
 	local adornee = if head and head:IsA("BasePart")
@@ -486,9 +567,27 @@ local function spawnBarista(
 			createAlert(adornee, "StunAlert", "@_@", Color3.fromRGB(255, 218, 108), UDim2.fromOffset(72, 34), false)
 		trapAlert =
 			createAlert(adornee, "TrapAlert", "TRAPPED", Color3.fromRGB(255, 196, 140), UDim2.fromOffset(96, 30), false)
+		if dash then
+			dashAlert = createAlert(
+				adornee,
+				"DashAlert",
+				"DASH!",
+				Color3.fromRGB(255, 192, 83),
+				UDim2.fromOffset(112, 40),
+				false
+			)
+			stumbleAlert = createAlert(
+				adornee,
+				"StumbleAlert",
+				"STUMBLE!",
+				Color3.fromRGB(255, 218, 108),
+				UDim2.fromOffset(112, 40),
+				false
+			)
+		end
 	end
 	return {
-		zone = { id = zone.Name, position = homePosition, minZ = minZ, maxZ = maxZ },
+		zone = { id = zone.Name, position = homePosition, minZ = floor and floor.minZ, maxZ = floor and floor.maxZ },
 		model = model,
 		humanoid = if rigged then humanoid else nil,
 		aggroAlert = aggroAlert,
@@ -496,6 +595,10 @@ local function spawnBarista(
 		sleepLabel = sleepLabel,
 		stunAlert = stunAlert,
 		trapAlert = trapAlert,
+		dash = dash,
+		dashAlert = dashAlert,
+		dashHighlight = dashHighlight,
+		stumbleAlert = stumbleAlert,
 		root = if rigged and root and root:IsA("BasePart") then root else nil,
 		stunActive = false,
 		trapActive = false,
@@ -526,6 +629,96 @@ local function moveBarista(barista: Barista, destination: Vector3, seconds: numb
 		local direction = offset.Unit
 		local nextPosition = position + direction * math.min(offset.Magnitude, speed * seconds)
 		barista.model:PivotTo(CFrame.lookAt(nextPosition, nextPosition + direction))
+	end
+end
+
+local function tryBonk(
+	barista: Barista,
+	target: Carrier,
+	now: number,
+	distance: number,
+	contactPosition: Vector3,
+	runway: Runway
+): boolean
+	if
+		barista.trapActive
+		or not BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt)
+		or not runway.dropCarriedBoba(target.player, "barista", CFrame.new(target.position), BONK_COOLDOWN)
+	then
+		return false
+	end
+	barista.lastBonkAt = now
+	applyBonk(target.player, contactPosition)
+	target.carrying = false
+	return true
+end
+
+local function liveChaseRoot(barista: Barista, safeZoneZ: number): BasePart?
+	local target = barista.target
+	if barista.state ~= "chasing" or barista.stunActive or not target or not target.carrying then
+		return nil
+	end
+	local state = playerState.getState(target.player)
+	local carrying = state and state.carrying
+	if not carrying or carrying.pickupId ~= target.pickupId then
+		return nil
+	end
+	local root = playerState.getLivingRoot(target.player)
+	return if root and playerState.isOnRunway(root.Position.Z, safeZoneZ) then root else nil
+end
+
+local function resumeDashChase(barista: Barista, safeZoneZ: number, seconds: number)
+	local root = liveChaseRoot(barista, safeZoneZ)
+	barista.dashResumeFallback = if root and not barista.humanoid then true else nil
+	if root then
+		barista.zone.position = barista.model:GetPivot().Position
+		moveBarista(barista, root.Position, seconds, movementSpeed(barista))
+	end
+end
+
+local function advanceDash(
+	barista: Barista,
+	now: number,
+	delta: number,
+	bounds: BaristaDash.Bounds,
+	safeZoneZ: number,
+	runway: Runway
+)
+	local dash, target = barista.dash, barista.target
+	if not dash or not dash.phase then
+		return
+	end
+	local root = liveChaseRoot(barista, safeZoneZ)
+	if not root or not target then
+		BaristaDash.cancel(dash)
+		syncDash(barista)
+		return
+	end
+	target.position = root.Position
+	local deadline = dash.deadline
+	local position = barista.model:GetPivot().Position
+	local endpoint, direction, phase =
+		BaristaDash.advance(dash, now, position, target.position, barista.chaseSpeed, bounds, safeZoneZ)
+	if phase == "burst" then
+		local contact = BaristaDash.closestPoint(position, endpoint, target.position)
+		if tryBonk(barista, target, now, (target.position - contact).Magnitude, contact, runway) then
+			endpoint = contact
+			BaristaDash.watchCarry(dash, nil)
+		end
+	end
+	if phase == "windup" or phase == "burst" or phase == "stumble" then
+		barista.model:PivotTo(CFrame.lookAt(endpoint, endpoint + direction))
+		local baristaRoot = barista.root
+		if baristaRoot then
+			baristaRoot.AssemblyLinearVelocity = Vector3.new(0, baristaRoot.AssemblyLinearVelocity.Y, 0)
+			baristaRoot.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+	syncDash(barista)
+	if not dash.phase then
+		-- Recovery already used the part of this frame up to its deadline.
+		local seconds = if phase then math.clamp(now - deadline, 0, delta) else delta
+		resumeDashChase(barista, safeZoneZ, seconds)
 	end
 end
 
@@ -567,14 +760,40 @@ function BaristaAIService.init(
 	local mapRunway = map:FindFirstChild("Runway")
 	local templates = assets:FindFirstChild("Baristas")
 	local baristas: { Barista } = {}
+	local floorBounds: BaristaDash.Bounds?
 	for _, entry in catalog.Zones do
 		local zone = mapRunway and mapRunway:FindFirstChild(entry.id)
 		local template = templates and templates:FindFirstChild(entry.id)
+		local floor = zone and floorExtents(zone, runway)
 		if zone and template and template:IsA("Model") then
-			local barista = spawnBarista(zone, entry, template, folder, runway)
+			local barista = spawnBarista(zone, entry, template, folder, floor)
 			if barista then
 				table.insert(baristas, barista)
 			end
+		end
+		if floor then
+			-- The continuous runway may span multiple zones during a chase.
+			if floorBounds then
+				floorBounds.minX = math.max(floorBounds.minX, floor.minX)
+				floorBounds.maxX = math.min(floorBounds.maxX, floor.maxX)
+				floorBounds.minZ = math.min(floorBounds.minZ, floor.minZ)
+				floorBounds.maxZ = math.max(floorBounds.maxZ, floor.maxZ)
+			else
+				floorBounds = floor
+			end
+		end
+	end
+	local boundary = playerState.getSafeZoneZ(map)
+	local dashBounds = floorBounds or { minX = -72, maxX = 72, minZ = boundary, maxZ = boundary + 880 }
+
+	local function checkTrap(barista: Barista, position: Vector3, now: number)
+		if
+			consumeTrapAt
+			and barista.state == "chasing"
+			and barista.trappedUntil == nil
+			and consumeTrapAt(position, now)
+		then
+			barista.trappedUntil = now + barista.trapSeconds
 		end
 	end
 
@@ -588,8 +807,17 @@ function BaristaAIService.init(
 		if elapsed < STEP_INTERVAL then
 			for _, barista in baristas do
 				if isSpawned(barista.model) then
+					local dashing = barista.dash and barista.dash.phase
+					if dashing then
+						checkTrap(barista, barista.model:GetPivot().Position, now)
+					end
 					updateEffects(barista, now)
 					if not barista.stunActive then
+						if barista.dash and barista.dash.phase then
+							advanceDash(barista, now, delta, dashBounds, playerState.getSafeZoneZ(map), runway)
+						elseif dashing or barista.dashResumeFallback then
+							resumeDashChase(barista, playerState.getSafeZoneZ(map), delta)
+						end
 						animateStride(barista, delta, now)
 					end
 				end
@@ -624,19 +852,15 @@ function BaristaAIService.init(
 			if not isSpawned(barista.model) then
 				continue
 			end
+			-- Fallback pursuit after dash exit has already moved on individual frames.
+			local movementStep = if barista.dashResumeFallback then delta else step
+			barista.dashResumeFallback = nil
 			clearEndedCarries(barista)
 			if not fogChaseSeconds then
 				barista.fogChaseTime = nil
 			end
 			barista.zone.position = barista.model:GetPivot().Position
-			if
-				consumeTrapAt
-				and barista.state == "chasing"
-				and barista.trappedUntil == nil
-				and consumeTrapAt(barista.zone.position, now)
-			then
-				barista.trappedUntil = now + barista.trapSeconds
-			end
+			checkTrap(barista, barista.zone.position, now)
 			updateEffects(barista, now)
 			if barista.stunActive then
 				local previous = barista.target
@@ -667,16 +891,20 @@ function BaristaAIService.init(
 					target = nil
 				end
 			end
+			local dash = barista.dash
+			if dash and not sameCarry(barista.target, target) then
+				BaristaDash.watchCarry(dash, if target then math.max(now, wakeUntil or now) else nil)
+				syncDash(barista)
+			end
 			if
 				target
-				and not barista.trapActive
-				and BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt)
+				and (not dash or dash.phase ~= "burst")
+				and tryBonk(barista, target, now, distance, barista.zone.position, runway)
 			then
-				if runway.dropCarriedBoba(target.player, "barista", CFrame.new(target.position), BONK_COOLDOWN) then
-					barista.lastBonkAt = now
-					applyBonk(target.player, barista.zone.position)
-					target.carrying = false
-					target = nil
+				target = nil
+				if dash then
+					BaristaDash.watchCarry(dash, nil)
+					syncDash(barista)
 				end
 			end
 			barista.target = target
@@ -693,11 +921,29 @@ function BaristaAIService.init(
 					-- Multiple Bobaristas share the longest overlapping sample.
 					chaseTime[target.player] = math.max(chaseTime[target.player] or 0, credit)
 					barista.wakeUntil = nil
-					moveBarista(barista, target.position, credit, movementSpeed(barista))
+					if
+						dash
+						and not barista.trapActive
+						and BaristaDash.tryStart(
+							dash,
+							now,
+							barista.zone.position,
+							target.position,
+							dashBounds,
+							safeZoneZ
+						)
+					then
+						syncDash(barista)
+					end
+					if dash and dash.phase then
+						advanceDash(barista, now, delta, dashBounds, safeZoneZ, runway)
+					else
+						moveBarista(barista, target.position, math.min(credit, movementStep), movementSpeed(barista))
+					end
 				end
 			elseif horizontalOffset(barista.zone.position, barista.homePosition).Magnitude > HOME_DISTANCE then
 				setState(barista, "returning", now)
-				moveBarista(barista, barista.homePosition, step, movementSpeed(barista))
+				moveBarista(barista, barista.homePosition, movementStep, movementSpeed(barista))
 			else
 				setState(barista, "sleeping", now)
 			end
