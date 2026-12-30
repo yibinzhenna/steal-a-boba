@@ -1,6 +1,8 @@
 --!strict
 
-local GearCatalog = require(game:GetService("ReplicatedStorage").Shared.GearCatalog)
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
+local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 
 type CarryingSnapshot = { bobaId: string, mutation: string, pickupId: string, effect: string? }
 export type Carrying = CarryingSnapshot & { revealed: boolean? }
@@ -142,6 +144,11 @@ function PlayerStateService.setEventProvider(provider: () -> (string?, number))
 	eventProvider = provider
 end
 
+function PlayerStateService.getActiveEvent(): string?
+	local activeEvent = eventProvider()
+	return activeEvent
+end
+
 function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	local state = states[player]
 	if not state then
@@ -149,19 +156,21 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	end
 	PlayerStateService.recalcStats(state)
 	local carrying = state.carrying
+	-- Pedestals show their base rates. Weather boosts only the cafe total.
 	local pedestals: { Pedestal } = table.create(#state.pedestals)
 	for index, pedestal in state.pedestals do
 		pedestals[index] = table.clone(pedestal)
 	end
 	local rushHourRemaining, isRushHour = rushHourProvider()
 	local activeEvent, eventRemaining = eventProvider()
+	local income = state.incomePerSec * EventCatalog.getIncomeMultiplier(activeEvent)
 	return {
 		cash = state.cash,
 		pendingCash = state.pendingCash,
-		incomePerSec = state.incomePerSec,
-		cashPerSecond = state.incomePerSec,
+		incomePerSec = income,
+		cashPerSecond = income,
 		speedLevel = state.speedLevel,
-		walkSpeed = state.walkSpeed,
+		walkSpeed = state.walkSpeed * EventCatalog.getWalkSpeedMultiplier(activeEvent),
 		rebirthLevel = state.rebirthLevel,
 		rebirthMulti = state.rebirthMulti,
 		carrying = if carrying
@@ -208,7 +217,13 @@ function PlayerStateService.applyWalkSpeed(player: Player)
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if state and humanoid then
-		humanoid.WalkSpeed = state.walkSpeed
+		humanoid.WalkSpeed = state.walkSpeed * EventCatalog.getWalkSpeedMultiplier(PlayerStateService.getActiveEvent())
+	end
+end
+
+function PlayerStateService.applyAllWalkSpeeds()
+	for player in states do
+		PlayerStateService.applyWalkSpeed(player)
 	end
 end
 

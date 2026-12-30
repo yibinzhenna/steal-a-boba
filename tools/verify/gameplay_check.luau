@@ -315,9 +315,27 @@ local Base = loadService("BaseService")
 local Runway: any
 do
 	local runwayEnv: any = table.clone(env)
-	runwayEnv.script = { Parent = { EventService = persistence.Events } }
+	runwayEnv.math = table.clone(math)
+	runwayEnv.math.random = function()
+		return persistence.spawnRoll or math.random()
+	end
+	-- Keep the original rotation fixture for legacy scenarios driven by the shared clock.
+	local rotationEntries =
+		{ persistence.eventCatalog.getEvent("SodaShower"), persistence.eventCatalog.getEvent("SnowDay") }
+	function persistence.enableFullRotation()
+		for index, entry in persistence.eventCatalog.Events do
+			rotationEntries[index] = entry
+		end
+	end
+	local eventModule = {
+		Tuning = persistence.Events.Tuning,
+		new = function(getCycle: any, onChanged: any, rng: any)
+			return persistence.Events.new(getCycle, onChanged, rng, rotationEntries)
+		end,
+	}
+	runwayEnv.script = { Parent = { EventService = eventModule } }
 	runwayEnv.require = function(module: any)
-		return if module == persistence.Events then persistence.Events else env.require(module)
+		return if module == eventModule then eventModule else env.require(module)
 	end
 	Runway = loadService("RunwayService", runwayEnv)
 end
@@ -2521,7 +2539,11 @@ do
 	local legacyPoint = make("Attachment", "PromptPoint", anchors[2])
 	local newPoint = make("Attachment", "PromptPoint", anchors[4])
 	local visuals = make("Folder", "PlacedBobas", nil)
-	local promptBase = loadService("BaseService")
+	local promptEnv = table.clone(env)
+	-- This fixture checks prompt wiring and shares player state with the running cafe service.
+	promptEnv.task = table.clone(env.task)
+	promptEnv.task.spawn = function() end
+	local promptBase = loadService("BaseService", promptEnv)
 	promptBase.init(catalog, State, Runway, promptMap, visuals)
 
 	expect(studioPrompt.Parent == point and point.PlacePrompt == studioPrompt, "Reuses a prompt on PromptPoint")
@@ -2695,7 +2717,8 @@ do
 	local strideHeartbeat = signal()
 	local mainRunService, mainPlayers = engine.RunService, engine.Players
 	local targetRoot = part("TargetRoot", nil, 12, 0, 30)
-	local strideState = { carrying = { bobaId = "unknown" } :: { bobaId: string }? }
+	local strideState =
+		{ carrying = { bobaId = "unknown", pickupId = "stride" } :: { bobaId: string, pickupId: string }? }
 	engine.RunService = { Heartbeat = strideHeartbeat }
 	engine.Players = {
 		GetPlayers = function()
@@ -4479,6 +4502,8 @@ function persistence.verifyEffects()
 end
 
 function persistence.verifyRotation()
+	local tuning = persistence.Events.Tuning
+	expect(tuning.spicyChaseSeconds == 15 and tuning.spicyChance == 0.15, "Spicy chase tuning")
 	local elapsed = 0
 	local roll = 0.3
 	local syncs = 0
@@ -4753,10 +4778,10 @@ function persistence.verifyWeather()
 
 	sample = spawnTestPickup(guest, boba.id, "Gold")
 	grab(sample)
-	Runway.recordChaseTime(guest, 9.9)
-	reject(state.carrying.effect, "Less than ten seconds of chase earns no effect")
+	Runway.recordChaseTime(guest, 14.9)
+	reject(state.carrying.effect, "Less than fifteen seconds of chase earns no effect")
 	Runway.recordChaseTime(guest, 0.1)
-	expect(state.carrying.effect == "Spicy", "Ten total chase seconds earns Spicy")
+	expect(state.carrying.effect == "Spicy", "Fifteen total chase seconds earns Spicy")
 	checkHiddenCarrying()
 	calls = random.calls
 	Runway.recordChaseTime(guest, 20)
@@ -4769,18 +4794,18 @@ function persistence.verifyWeather()
 	at(150)
 	sample = spawnTestPickup(guest, boba.id, "Gold")
 	grab(sample)
-	Runway.recordChaseTime(guest, 9)
+	Runway.recordChaseTime(guest, 14)
 	before = activeBobas:GetChildren()
 	Runway.dropCarriedBoba(guest, "manual")
 	grab(nextPickup(before))
 	calls = random.calls
 	Runway.recordChaseTime(guest, 1)
 	expect(random.calls == calls, "Drop resets chase time")
-	random.value = 0.5
-	Runway.recordChaseTime(guest, 9)
+	random.value = 0.15
+	Runway.recordChaseTime(guest, 14)
 	random.value = 0
 	Runway.recordChaseTime(guest, 10)
-	expect(random.calls == calls + 1 and not state.carrying.effect, "Spicy roll at 50 percent fails once per carry")
+	expect(random.calls == calls + 1 and not state.carrying.effect, "Spicy roll at 15 percent fails once per carry")
 	sell()
 
 	-- Clear the runway without advancing the spawn loop, then let Rush Hour fill it.
@@ -4838,10 +4863,353 @@ function persistence.verifyWeather()
 	tick(6)
 end
 
+function persistence.verifyModifiers(previousId: string)
+	persistence.enableFullRotation()
+	local cycle = math.floor((clock - 100) / 300) + 1
+	local function at(phase: number)
+		tick(100 + cycle * 300 + phase - clock)
+	end
+	local function selectEvent(id: string)
+		local total, midpoint = 0, nil
+		for _, event in persistence.eventCatalog.Events do
+			if event.id ~= previousId then
+				if event.id == id then
+					midpoint = total + event.weight / 2
+				end
+				total += event.weight
+			end
+		end
+		persistence.weatherRandom.value = assert(midpoint) / total
+		previousId = id
+	end
+	local guest = makePlayer(403)
+	playerService.PlayerAdded:Fire(guest)
+	local state = State.getState(guest)
+	local spot = bases[assert(state.baseId)].CollectZone.Position
+	local function startEvent(id: string)
+		selectEvent(id)
+		at(90)
+		expect(updates[guest].activeEvent == id and updates[guest].eventRemaining == 60, id .. " start sync")
+	end
+	local function endEvent()
+		at(150)
+		expect(not updates[guest].activeEvent and updates[guest].eventRemaining == 0, "Modifier end sync")
+		cycle += 1
+	end
+	local function stock(count: number)
+		state.pedestals = {}
+		for slot = 1, count do
+			table.insert(state.pedestals, { slot = slot, bobaId = boba.id, mutation = "Normal", incomePerSec = 0 })
+		end
+		Base.restorePedestals(guest)
+	end
+	local function checkIncome(multiplier: number)
+		local snapshot = updates[guest]
+		expect(
+			snapshot.cashPerSecond == boba.baseIncome * multiplier
+				and snapshot.incomePerSec == snapshot.cashPerSecond
+				and snapshot.pedestals[1].incomePerSec == boba.baseIncome
+				and state.incomePerSec == boba.baseIncome,
+			"Weather boosts only the snapshot income totals"
+		)
+		local pending = state.pendingCash
+		tick(1)
+		local earned = state.pendingCash - pending
+		expect(earned == boba.baseIncome * multiplier, "Income tick uses the current weather rate, earned " .. earned)
+	end
+	stock(1)
+	startEvent("HeatWave")
+	checkIncome(1.5)
+	endEvent()
+	checkIncome(1)
+
+	local function grab(cup: any)
+		movePlayer(guest, cup:GetPivot().Position + Vector3.new(0, 2, 0))
+		Runway.grab(guest, cup)
+		assert(state.carrying, "Expected modifier test carry")
+	end
+	local function clearCarry()
+		Runway.clearCarriedVisual(guest)
+		state.carrying = nil
+		State.recalcStats(state)
+		State.applyWalkSpeed(guest)
+	end
+	state.ownedGear.Sneakers = true
+	state.equippedShoe = "Sneakers"
+	grab(spawnTestPickup(guest, boba.id, "Normal"))
+	local carrySpeed = catalog.SpeedLevels[1].walkSpeed * 1.1 * 0.75
+	local npcSpeed = barista.Humanoid.WalkSpeed
+	local function checkSpeed(multiplier: number)
+		expect(
+			math.abs(guest.Character.Humanoid.WalkSpeed - carrySpeed * multiplier) < 0.001
+				and updates[guest].walkSpeed == carrySpeed * multiplier
+				and state.walkSpeed == carrySpeed
+				and barista.Humanoid.WalkSpeed == npcSpeed,
+			"Wind changes player speed, stacking with shoes and carrying"
+		)
+	end
+	startEvent("WindyDay")
+	checkSpeed(1.2)
+	endEvent()
+	checkSpeed(1)
+	clearCarry()
+
+	local function checkSales(multiplier: number)
+		local price = catalog.getSellPrice(boba.id, "Normal")
+		for _, mode in { "carried", "slot", "all" } do
+			if mode == "carried" then
+				grab(spawnTestPickup(guest, boba.id, "Normal"))
+			else
+				stock(if mode == "all" then 2 else 1)
+			end
+			movePlayer(guest, spot)
+			local cash = state.cash
+			Base.sellBoba(guest, { mode = mode, slotIndex = 1 })
+			local soldFor = price * multiplier * (if mode == "all" then 2 else 1)
+			expect(
+				state.cash - cash == soldFor and toasts[guest] == "Sold for $" .. soldFor .. "!",
+				mode .. " sale price"
+			)
+		end
+	end
+	startEvent("SugarRush")
+	checkSales(2)
+	endEvent()
+	checkSales(1)
+
+	local function shake(indices: { number }, roll: number, expected: string)
+		stock(#indices)
+		Base.shakeBobas(guest, { slotIndices = indices }, function()
+			return roll
+		end)
+		expect(#state.pedestals == 1 and state.pedestals[1].mutation == expected, "Shaker uses current weather odds")
+	end
+	startEvent("LuckyRainbow")
+	shake({ 1, 2, 3 }, 0.64, "Gold")
+	shake({ 1, 2, 3 }, 0.65, "Normal")
+	shake({ 1, 2, 3, 4, 5, 6 }, 0.99, "Gold")
+	shake({ 1, 2, 3, 4, 5, 6 }, 1, "Normal")
+	stock(2)
+	Base.shakeBobas(guest, { slotIndices = { 1, 2 } }, function()
+		error("Invalid shake count cannot roll even during Lucky Rainbow")
+	end)
+	expect(#state.pedestals == 2 and catalog.getShakeSuccessChance(2) == 0, "Invalid counts stay at zero odds")
+	endEvent()
+	shake({ 1, 2, 3 }, 0.64, "Normal")
+
+	-- A roll of 0.8 lands on Gold with Meteor weights and Normal with clear weather weights.
+	local function fixedRoll()
+		return 0.8
+	end
+	expect(Runway.pickMutation(false, fixedRoll, "MeteorShower").id == "Gold", "Meteor buffs mutation selection")
+	expect(Runway.pickMutation(false, fixedRoll).id == "Normal", "Clear weather mutation selection")
+	for _, cup in activeBobas:GetChildren() do
+		grab(cup)
+		clearCarry()
+	end
+	persistence.spawnRoll = 0.1
+	at(82)
+	local normal = pickupInZone(nil, catalog.Zones[1].id)
+	local effected = pickupInZone(nil, catalog.Zones[3].id)
+	expect(Runway.setEffectOnPickup(effected, "Spicy"), "Set a hidden effect before Meteor")
+	local effectedPosition = effected:GetPivot().Position
+	local effectAssets = make("Folder", "BobaEffects", assets)
+	local spicy = make("Model", "Effect_Spicy", effectAssets)
+	spicy.PrimaryPart = part("Root", spicy, 0, 0, 0)
+	local dropped = spawnTestPickup(guest, catalog.getBobasByZone(catalog.Zones[2].id)[1].id, "Normal")
+	local mutationZone = catalog.Zones[4].id
+	grab(pickupInZone(nil, mutationZone))
+	clearCarry()
+	persistence.spawnRoll = 0.9
+	at(88)
+	local mutated
+	for _, cup in activeBobas:GetChildren() do
+		if cup:GetAttribute("ZoneId") == mutationZone and cup:GetAttribute("Mutation") == "Gold" then
+			mutated = cup
+		end
+	end
+	assert(mutated, "Expected existing mutated pad pickup")
+	local before = activeBobas:GetChildren()
+	local originalPosition = normal:GetPivot().Position
+	persistence.spawnRoll = 0.8
+	selectEvent("MeteorShower")
+	movePlayer(guest, originalPosition + Vector3.new(0, 2, 0))
+	-- Let a grab request reach the window before the scheduled weather poll.
+	clock = 100 + cycle * 300 + 90
+	Runway.grab(guest, normal)
+	reject(state.carrying or normal.Parent, "Grab cannot claim a replaced pickup at Meteor start")
+	expect(updates[guest].activeEvent == "MeteorShower" and updates[guest].eventRemaining == 60, "Meteor start sync")
+	tick(0)
+	checkIncome(2)
+	expect(
+		not effected.Parent and dropped.Parent == activeBobas and mutated.Parent == activeBobas,
+		"Meteor replaces Normal pad pickups with effects and preserves floor drops and mutations"
+	)
+	local function atPad(position: Vector3): any
+		for _, cup in activeBobas:GetChildren() do
+			if cup:GetPivot().Position == position then
+				return cup
+			end
+		end
+		error("Expected a pickup on the pad")
+	end
+	for _, sample in { { position = originalPosition }, { position = effectedPosition, effect = "Spicy" } } do
+		local replacement = atPad(sample.position)
+		expect(
+			not table.find(before, replacement) and replacement:GetAttribute("Mutation") == "Gold",
+			"Meteor rerolls Normal at the same pad"
+		)
+		local visible = replacement:GetDescendants()
+		table.insert(visible, replacement)
+		for _, instance in visible do
+			for name, value in instance:GetAttributes() do
+				reject(string.find(string.lower(name), "effect", 1, true), "Reroll has no effect attribute")
+				reject(catalog.getEffect(value), "Reroll has no effect ID in attributes")
+			end
+		end
+		reject(replacement:FindFirstChild("Effect_Spicy", true), "Reroll has no effect visuals")
+		grab(replacement)
+		expect(
+			state.carrying.effect == sample.effect and not state.carrying.revealed,
+			"Reroll carries effects secretly"
+		)
+		clearCarry()
+	end
+	effectAssets:Destroy()
+	tick(6)
+	expect(atPad(originalPosition):GetAttribute("Mutation") == "Gold", "Meteor also boosts routine fresh spawns")
+	grab(atPad(originalPosition))
+	clearCarry()
+	endEvent()
+	checkIncome(1)
+	expect(atPad(originalPosition):GetAttribute("Mutation") == "Normal", "Routine spawn weights revert after Meteor")
+	persistence.spawnRoll = nil
+
+	local rivalGuest = makePlayer(404)
+	playerService.PlayerAdded:Fire(rivalGuest)
+	local rivalState = State.getState(rivalGuest)
+	local home = CFrame.new(baristaPosition)
+	barista:PivotTo(home)
+	local function setCarrier(who: any, pickupId: string, offset: Vector3)
+		State.getState(who).carrying = { bobaId = boba.id, mutation = "Normal", pickupId = pickupId }
+		movePlayer(who, home.Position + offset)
+	end
+	local function stepAI(seconds: number)
+		tick(seconds)
+		heartbeat:Fire(seconds)
+	end
+	stepAI(0.25)
+	startEvent("FoggyMorning")
+	setCarrier(guest, "fog-test", Vector3.new(0, 0, 71))
+	stepAI(0.25)
+	expect(alert.Enabled, "Fog starts a chase beyond 70 studs")
+	local moveTargetBeforeWake = barista.Humanoid:GetAttribute("MoveTarget")
+	stepAI(0.25)
+	expect(
+		barista.Humanoid:GetAttribute("MoveTarget") == moveTargetBeforeWake,
+		"Fog holds movement during the wake beat"
+	)
+	stepAI(0.25)
+	expect(
+		barista.Humanoid:GetAttribute("MoveTarget") == guest.Character:GetPivot().Position,
+		"Fog pursues a carrier across zone boundaries"
+	)
+
+	stepAI(5.75)
+	expect(alert.Enabled, "After 5.85 active seconds in fog the wake beat has not used up the chase timer")
+	movePlayer(rivalGuest, home.Position + Vector3.new(1, 0, 0))
+	local batTool = rivalGuest.Backpack.BobaStrawBat
+	batTool.Parent = rivalGuest.Character
+	batTool.Activated:Fire()
+	stepAI(0.75)
+	expect(barista:FindFirstChild("StunAlert", true).Enabled, "A stun pauses the fog chase")
+	stepAI(0.25)
+	local trapTool = rivalGuest.Backpack.TapiocaTrap
+	trapTool.Parent = rivalGuest.Character
+	trapTool.Activated:Fire()
+	stepAI(0.25)
+	expect(barista:FindFirstChild("TrapAlert", true).Enabled, "A trap pauses the fog chase")
+	stepAI(3)
+	expect(alert.Enabled, "Stun and trap time have not used up the fog chase timer")
+
+	barista:PivotTo(home + Vector3.new(6, 0, 0))
+	stepAI(0.25)
+	expect(
+		not alert.Enabled and barista.Humanoid:GetAttribute("MoveTarget") == home.Position,
+		"After six active seconds in fog the Bobarista heads home"
+	)
+	movePlayer(guest, home.Position + Vector3.new(0, 0, 16))
+	stepAI(0.25)
+	reject(alert.Enabled, "Fog won't re-aggro the same carry after giving up")
+
+	endEvent()
+	stepAI(0.25)
+	reject(alert.Enabled, "The same carry stays suppressed after fog ends")
+	setCarrier(guest, "fog-new-carry", Vector3.new(0, 0, 16))
+	stepAI(0.25)
+	expect(alert.Enabled, "A new pickup clears the previous carry's suppression")
+
+	startEvent("HeatWave")
+	endEvent()
+	at(89)
+	setCarrier(guest, "carry-into-fog", Vector3.new(0, 0, 71))
+	stepAI(0.75)
+	expect(
+		alert.Enabled and barista.Humanoid:GetAttribute("MoveTarget") == guest.Character:GetPivot().Position,
+		"The Bobarista is already pursuing the carry before fog starts"
+	)
+	startEvent("FoggyMorning")
+	heartbeat:Fire(0.25)
+	stepAI(5.75)
+	expect(alert.Enabled, "A chase underway before fog starts gets a full fog timer")
+	setCarrier(rivalGuest, "fog-rival", Vector3.new(0, 0, 12))
+	stepAI(0.25)
+	expect(
+		barista.Humanoid:GetAttribute("MoveTarget") == rivalGuest.Character:GetPivot().Position,
+		"Fog still selects the nearest eligible carry"
+	)
+	rivalState.carrying = nil
+	stepAI(0.25)
+	stepAI(5.75)
+	expect(alert.Enabled, "Switching targets resets the fog timer")
+	movePlayer(guest, spot)
+	stepAI(0.25)
+	reject(alert.Enabled, "Fog chase stops at the safe zone")
+	movePlayer(guest, home.Position + Vector3.new(0, 0, 71))
+	stepAI(0.25)
+	stepAI(0.75)
+	expect(alert.Enabled, "Stopping the chase resets the fog timer for that carry")
+	stepAI(4.75)
+	endEvent()
+	stepAI(6)
+	expect(alert.Enabled, "The ongoing chase has no time limit after fog ends")
+	startEvent("HeatWave")
+	endEvent()
+	startEvent("FoggyMorning")
+	heartbeat:Fire(0.25)
+	stepAI(5.75)
+	expect(alert.Enabled, "Another fog event starts a new timer for the ongoing chase")
+	stepAI(0.25)
+	reject(alert.Enabled, "An ongoing chase gives up six seconds after fog starts")
+	endEvent()
+	setCarrier(rivalGuest, "clear-rival", Vector3.new(0, 0, 12))
+	stepAI(0.25)
+	expect(
+		barista.Humanoid:GetAttribute("MoveTarget") == rivalGuest.Character:GetPivot().Position,
+		"Clear weather restores nearest-target selection"
+	)
+	for _, who in { guest, rivalGuest } do
+		State.getState(who).carrying = nil
+		playerService.PlayerRemoving:Fire(who)
+		table.remove(players, assert(table.find(players, who)))
+	end
+end
+
 persistence.verifyGear()
 persistence.verifyEffects()
 persistence.verifyRotation()
 persistence.verifyWeather()
+persistence.verifyModifiers("SnowDay")
 persistence.verify()
 
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
