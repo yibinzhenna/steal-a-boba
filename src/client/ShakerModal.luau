@@ -167,6 +167,16 @@ function ShakerModal.create(parent: Instance, requestShake: (Payload) -> ())
 				local badge = Theme.mutationBadge(button, mutation.id, mutation.color)
 				badge.AnchorPoint = Vector2.new(1, 0.5)
 				badge.Position = UDim2.new(1, -10, 0.5, 0)
+				local effect = Catalog.getEffect(pedestal.effect)
+				if effect then
+					badge.Position = UDim2.new(1, -10, 0, 18)
+					local effectName = Theme.label(button, effect.id, 16)
+					effectName.AnchorPoint = Vector2.new(1, 0)
+					effectName.Position = UDim2.new(1, -10, 0, 33)
+					effectName.Size = UDim2.fromOffset(88, 18)
+					effectName.TextColor3 = effect.color
+					Theme.fitText(effectName, 16)
+				end
 
 				local stroke = button:FindFirstChildWhichIsA("UIStroke") :: UIStroke
 				table.insert(chips, { pedestal = pedestal, button = button, stroke = stroke })

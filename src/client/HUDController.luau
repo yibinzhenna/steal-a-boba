@@ -1,10 +1,12 @@
 --!strict
 
 local GuiService = game:GetService("GuiService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
+local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 local Theme = require(script.Parent.UITheme)
 local GearModal = require(script.Parent.GearModal)
 local IndexModal = require(script.Parent.IndexModal)
@@ -28,11 +30,13 @@ type Deps = {
 	setShakeEnabled: (boolean) -> (),
 	isSoundEnabled: () -> boolean,
 	setSoundEnabled: (boolean) -> (),
+	playEffectReveal: () -> (),
 	hasSettingsRemote: () -> boolean,
 	requestSetting: (Theme.SettingPayload) -> (),
 }
 type Modal = { root: Frame, close: TextButton, update: (Theme.Snapshot) -> () }
 type PendingSetting = { value: boolean, sent: boolean }
+type EffectReveal = { bobaName: string, effect: Catalog.Effect, playedCue: boolean }
 
 local HUDController = {}
 local RUSH_POP_SCALE = 1.08
@@ -41,6 +45,11 @@ local RUSH_POP_TIME = 0.16
 local RUSH_SETTLE_TIME = 0.14
 local RUSH_HOLD_TIME = 3.5
 local RUSH_FADE_TIME = 0.35
+local REVEAL_POP_SCALE = 1.07
+local REVEAL_POP_TIME = 0.16
+local REVEAL_SETTLE_TIME = 0.14
+local REVEAL_HOLD_TIME = 3
+local REVEAL_FADE_TIME = 0.35
 local SETTING_SEND_INTERVAL = 0.25
 local SETTING_ECHO_TIMEOUT = 2
 
@@ -55,13 +64,19 @@ local function layer(parent: Instance, name: string, depth: number): Frame
 	return frame
 end
 
-local function rushLine(parent: Frame, copy: string, size: number, top: number, height: number): (TextLabel, UIStroke)
+local function messageLine(
+	parent: Frame,
+	copy: string,
+	size: number,
+	top: number,
+	height: number
+): (TextLabel, UIStroke)
 	local label = Theme.label(parent, copy, size)
 	label.Position = UDim2.fromOffset(0, top)
 	label.Size = UDim2.new(1, 0, 0, height)
 	label.Active = false
 	label.Interactable = false
-	label.TextColor3 = Color3.fromRGB(255, 200, 40)
+	label.BorderSizePixel = 0
 	label.TextStrokeTransparency = 1
 	label.TextWrapped = true
 	Theme.fitText(label, size)
@@ -174,7 +189,7 @@ function HUDController.start(deps: Deps)
 	local toastLimit = Instance.new("UISizeConstraint")
 	toastLimit.MaxSize = Vector2.new(440, Theme.ToastHeight)
 	toastLimit.Parent = toast
-	local toastGeneration = 0
+	local toastTimer: thread? = nil
 
 	local rush = layer(messages, "RushHourBanner", 1)
 	rush.AnchorPoint = Vector2.new(0.5, 0)
@@ -183,8 +198,10 @@ function HUDController.start(deps: Deps)
 	local rushScale = Instance.new("UIScale")
 	rushScale.Scale = 1
 	rushScale.Parent = rush
-	local rushTitle, titleStroke = rushLine(rush, "RUSH HOUR!", 34, 0, 34)
-	local rushSubtitle, subtitleStroke = rushLine(rush, "2X+ MUTATIONS • MORE RARE BOBAS", 18, 34, 28)
+	local rushTitle, titleStroke = messageLine(rush, "RUSH HOUR!", 34, 0, 34)
+	local rushSubtitle, subtitleStroke = messageLine(rush, "2X+ MUTATIONS • MORE RARE BOBAS", 18, 34, 28)
+	rushTitle.TextColor3 = Color3.fromRGB(255, 200, 40)
+	rushSubtitle.TextColor3 = rushTitle.TextColor3
 	local popIn = TweenService:Create(rushScale, TweenInfo.new(RUSH_POP_TIME), { Scale = RUSH_POP_SCALE })
 	local settle = TweenService:Create(rushScale, TweenInfo.new(RUSH_SETTLE_TIME), { Scale = 1 })
 	local fadeInfo = TweenInfo.new(RUSH_FADE_TIME)
@@ -231,6 +248,41 @@ function HUDController.start(deps: Deps)
 				end)
 			end)
 		end)
+	end
+
+	local reveal = layer(messages, "EffectReveal", 1)
+	reveal.AnchorPoint = Vector2.new(0.5, 0)
+	reveal.Interactable = false
+	reveal.Visible = false
+	local revealScale = Instance.new("UIScale")
+	revealScale.Parent = reveal
+	local revealTitle, revealTitleStroke = messageLine(reveal, "", 27, 0, 36)
+	revealTitle.Name = "Title"
+	revealTitle.RichText = true
+	local revealCash, revealCashStroke = messageLine(reveal, "", 19, 36, 20)
+	revealCash.Name = "Multiplier"
+	local revealPop = TweenService:Create(revealScale, TweenInfo.new(REVEAL_POP_TIME), { Scale = REVEAL_POP_SCALE })
+	local revealSettle = TweenService:Create(revealScale, TweenInfo.new(REVEAL_SETTLE_TIME), { Scale = 1 })
+	local revealFadeInfo = TweenInfo.new(REVEAL_FADE_TIME)
+	local revealFades = {
+		TweenService:Create(revealTitle, revealFadeInfo, { TextTransparency = 1 }),
+		TweenService:Create(revealCash, revealFadeInfo, { TextTransparency = 1 }),
+		TweenService:Create(revealTitleStroke, revealFadeInfo, { Transparency = 1 }),
+		TweenService:Create(revealCashStroke, revealFadeInfo, { Transparency = 1 }),
+	}
+	local revealQueue: { EffectReveal } = {}
+	local revealTimer: thread? = nil
+	local function stopReveal()
+		if revealTimer then
+			task.cancel(revealTimer)
+			revealTimer = nil
+		end
+		revealPop:Cancel()
+		revealSettle:Cancel()
+		for _, tween in revealFades do
+			tween:Cancel()
+		end
+		reveal.Visible = false
 	end
 
 	local gearShop = GearModal.create(modalLayer, deps.requestBuyGear, deps.requestEquipGear)
@@ -456,17 +508,73 @@ function HUDController.start(deps: Deps)
 		end
 		banner.Position = UDim2.new(0.5, 0, 0, messageTop + 3)
 		local toastTop = if banner.Visible then 3 + bannerHeight + Theme.MessageGap else Theme.MessageGap
-		toast.Position = if phone
-				and not portrait
-				and active
+		local toastAtBottom = compactLandscape and active ~= nil
+		toast.Position = if toastAtBottom
 			then UDim2.new(0.5, 0, 1, -toastHeight - 8)
 			else UDim2.new(0.5, 0, 0, messageTop + toastTop)
+		local revealTop = messageTop + toastTop
+		if toast.Visible and not toastAtBottom then
+			revealTop += toastHeight + (if compactLandscape then 3 else Theme.MessageGap)
+		end
+		-- Keep the two lines above Drop on short landscape screens.
+		local revealTitleHeight = if compactLandscape then 23 else 36
+		local revealCashHeight = if compactLandscape then 14 else 20
+		local revealHeight = revealTitleHeight + revealCashHeight
+		revealTitle.Size = UDim2.new(1, 0, 0, revealTitleHeight)
+		revealTitle.TextWrapped = not compactLandscape
+		revealCash.Position = UDim2.fromOffset(0, revealTitleHeight)
+		revealCash.Size = UDim2.new(1, 0, 0, revealCashHeight)
+		reveal.Position = UDim2.new(0.5, 0, 0, revealTop)
+		reveal.Size = UDim2.fromOffset(math.min(500, math.max(1, size.X - 24) / REVEAL_POP_SCALE), revealHeight)
 		local modalTop = if portrait or (not phone and chaseClearance > 0)
 			then messageTop + toastTop + toastHeight + 2
 			elseif phone then 56
 			else 0
+		if reveal.Visible then
+			modalTop = math.max(modalTop, revealTop + math.ceil(revealHeight * REVEAL_POP_SCALE) + 4)
+		end
 		modalLayer.Position = UDim2.fromOffset(0, modalTop)
 		modalLayer.Size = UDim2.new(1, 0, 1, -modalTop)
+	end
+
+	local function playNextReveal()
+		local nextReveal = revealQueue[1]
+		if nextReveal and chaseClearance == 0 and not reveal.Visible then
+			local effect = nextReveal.effect
+			revealTitle.Text = string.format(
+				'Nice! Your %s has the <font color="#%s">%s</font> effect!',
+				nextReveal.bobaName,
+				effect.color:ToHex(),
+				effect.id
+			)
+			revealCash.Text = string.format("%gx cash", effect.incomeMultiplier)
+			revealScale.Scale = 0.78
+			revealTitle.TextTransparency = 0
+			revealCash.TextTransparency = 0
+			revealTitleStroke.Transparency = 0
+			revealCashStroke.Transparency = 0
+			reveal.Visible = true
+			if not nextReveal.playedCue then
+				nextReveal.playedCue = true
+				deps.playEffectReveal()
+			end
+			revealPop:Play()
+			revealTimer = task.delay(REVEAL_POP_TIME, function()
+				revealSettle:Play()
+				revealTimer = task.delay(REVEAL_SETTLE_TIME + REVEAL_HOLD_TIME, function()
+					for _, tween in revealFades do
+						tween:Play()
+					end
+					revealTimer = task.delay(REVEAL_FADE_TIME, function()
+						revealTimer = nil
+						stopReveal()
+						table.remove(revealQueue, 1)
+						playNextReveal()
+					end)
+				end)
+			end)
+		end
+		layout()
 	end
 	hud:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
 	local insetChanged = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layout)
@@ -566,7 +674,16 @@ function HUDController.start(deps: Deps)
 		tutorialPosition:Disconnect()
 		insetChanged:Disconnect()
 		menu:Destroy()
-		toastGeneration += 1
+		if toastTimer then
+			task.cancel(toastTimer)
+		end
+		stopReveal()
+		table.clear(revealQueue)
+		revealPop:Destroy()
+		revealSettle:Destroy()
+		for _, tween in revealFades do
+			tween:Destroy()
+		end
 		stopRush()
 		popIn:Destroy()
 		settle:Destroy()
@@ -599,7 +716,10 @@ function HUDController.start(deps: Deps)
 		openModal = openModal,
 		setChaseClearance = function(pixels: number)
 			chaseClearance = pixels
-			layout()
+			if pixels > 0 and reveal.Visible then
+				stopReveal()
+			end
+			playNextReveal()
 		end,
 		setShakeEnabled = function(enabled: boolean)
 			displaySetting("cameraShake", enabled)
@@ -632,15 +752,25 @@ function HUDController.start(deps: Deps)
 				active.update(state)
 			end
 		end,
+		showEffectReveal = function(bobaId: string, effectId: string)
+			local boba = Catalog.getBoba(bobaId)
+			local effect = Catalog.getEffect(effectId)
+			if boba and effect then
+				table.insert(revealQueue, { bobaName = boba.name, effect = effect, playedCue = false })
+				playNextReveal()
+			end
+		end,
 		showToast = function(message: string)
-			toastGeneration += 1
-			local generation = toastGeneration
+			if toastTimer then
+				task.cancel(toastTimer)
+			end
 			toast.Text = message
 			toast.Visible = true
-			task.delay(3, function()
-				if generation == toastGeneration then
-					toast.Visible = false
-				end
+			layout()
+			toastTimer = task.delay(3, function()
+				toastTimer = nil
+				toast.Visible = false
+				layout()
 			end)
 		end,
 	}

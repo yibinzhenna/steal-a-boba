@@ -22,6 +22,12 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 	heldName.TextXAlignment = Enum.TextXAlignment.Left
 	heldName.TextWrapped = true
 	Theme.fitText(heldName, 20)
+	local heldEffect = Theme.label(held, "", 16)
+	heldEffect.Position = UDim2.fromOffset(10, 43)
+	heldEffect.Size = UDim2.new(1, -146, 0, 17)
+	heldEffect.TextXAlignment = Enum.TextXAlignment.Left
+	Theme.fitText(heldEffect, 16)
+	heldEffect.Visible = false
 
 	local function sellButton(card: Frame): TextButton
 		local button = Theme.button(card, "", palette.shop, 19)
@@ -71,7 +77,8 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 				continue
 			end
 			local slot = pedestal.slot
-			local price = Catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)
+			local effect = Catalog.getEffect(pedestal.effect)
+			local price = Catalog.getSellPrice(pedestal.bobaId, pedestal.mutation, pedestal.effect)
 			total += price
 
 			local row = Theme.panel(list, "Pedestal", palette.tile, 10, 3)
@@ -79,17 +86,25 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 			row.Size = UDim2.new(1, 0, 0, 64)
 			local pedestalName = Theme.label(row, "Pedestal #" .. slot, 16)
 			pedestalName.TextXAlignment = Enum.TextXAlignment.Left
-			pedestalName.Position = UDim2.fromOffset(10, 5)
-			pedestalName.Size = UDim2.fromOffset(94, 26)
+			pedestalName.Position = UDim2.fromOffset(10, 4)
+			pedestalName.Size = UDim2.new(1, -224, 0, 22)
 			Theme.fitText(pedestalName, 16)
 			local badge = Theme.mutationBadge(row, mutation.id, mutation.color)
-			badge.Position = UDim2.fromOffset(100, 5)
-			badge.Size = UDim2.fromOffset(68, 26)
+			badge.Position = UDim2.new(1, -208, 0, 4)
+			badge.Size = UDim2.fromOffset(68, 22)
 			local name = Theme.label(row, boba.name, 20)
 			name.TextXAlignment = Enum.TextXAlignment.Left
-			name.Position = UDim2.fromOffset(10, 33)
-			name.Size = UDim2.new(1, -146, 0, 25)
+			name.Position = UDim2.fromOffset(10, if effect then 25 else 31)
+			name.Size = UDim2.new(1, -146, 0, if effect then 20 else 25)
 			Theme.fitText(name, 20)
+			if effect then
+				local effectName = Theme.label(row, effect.id, 16)
+				effectName.Position = UDim2.fromOffset(10, 45)
+				effectName.Size = UDim2.new(1, -146, 0, 16)
+				effectName.TextXAlignment = Enum.TextXAlignment.Left
+				effectName.TextColor3 = effect.color
+				Theme.fitText(effectName, 16)
+			end
 			local button = sellButton(row)
 			button.Text = string.format("Sell $%.0f", price)
 			button.Activated:Connect(function()
@@ -126,6 +141,7 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 			then not previousCarried
 				or previousCarried.bobaId ~= carried.bobaId
 				or previousCarried.mutation ~= carried.mutation
+				or previousCarried.effect ~= carried.effect
 			else previousCarried ~= nil
 		if not pedestalsChanged and not carriedChanged then
 			return
@@ -138,10 +154,18 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 
 		previousCarried = carried
 		local carriedInfo = if carried then Catalog.getBoba(carried.bobaId) else nil
+		local effect = if carried then Catalog.getEffect(carried.effect) else nil
+		heldEffect.Visible = effect ~= nil
 		held.Visible = carriedInfo ~= nil
 		if carried and carriedInfo then
 			heldName.Text = "Held Boba: " .. carried.mutation .. " " .. carriedInfo.name
-			heldSell.Text = string.format("Sell $%.0f", Catalog.getSellPrice(carried.bobaId, carried.mutation))
+			heldName.Size = UDim2.new(1, -146, 0, if effect then 39 else 56)
+			heldSell.Text =
+				string.format("Sell $%.0f", Catalog.getSellPrice(carried.bobaId, carried.mutation, carried.effect))
+			if effect then
+				heldEffect.Text = effect.id
+				heldEffect.TextColor3 = effect.color
+			end
 		end
 		layout()
 		empty.Visible = not held.Visible and not list.Visible

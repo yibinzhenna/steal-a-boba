@@ -109,9 +109,11 @@ local function normalizeBoba(raw: unknown): Theme.CarriedBoba?
 		return nil
 	end
 	local mutation = rawget(entry, "mutation")
+	local effect = Catalog.getEffect(rawget(entry, "effect"))
 	return {
 		bobaId = bobaId,
 		mutation = if type(mutation) == "string" and Catalog.getMutation(mutation) then mutation else "Normal",
+		effect = if effect then effect.id else nil,
 	}
 end
 
@@ -129,7 +131,7 @@ local function normalizePedestalBobas(raw: { [any]: any }): { Theme.PedestalBoba
 		local boba = normalizeBoba(entry)
 		if boba then
 			seen[slot] = true
-			table.insert(bobas, { slot = slot, bobaId = boba.bobaId, mutation = boba.mutation })
+			table.insert(bobas, { slot = slot, bobaId = boba.bobaId, mutation = boba.mutation, effect = boba.effect })
 		end
 	end
 	table.sort(bobas, function(a, b)
@@ -306,6 +308,9 @@ local hud = HUDController.start({
 	initialShakeEnabled = isShakeEnabled(),
 	isSoundEnabled = sound.isEnabled,
 	setSoundEnabled = sound.setEnabled,
+	playEffectReveal = function()
+		sound.play("ShakeSuccess")
+	end,
 	setShakeEnabled = function(enabled)
 		urgency.setShakeEnabled(enabled)
 		player:SetAttribute("CameraShakeEnabled", enabled)
@@ -388,6 +393,13 @@ local function bindRemote(remote: Instance)
 			hud.update(snapshot)
 			arrows.update(snapshot)
 			urgency.update(snapshot)
+		end)
+	elseif remote.Name == "EffectRevealed" then
+		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)
+			local boba = normalizeBoba(payload)
+			if boba and boba.effect then
+				hud.showEffectReveal(boba.bobaId, boba.effect)
+			end
 		end)
 	elseif remote.Name == "Toast" then
 		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown, kind: unknown)
@@ -494,6 +506,7 @@ script.Destroying:Connect(function()
 	Theme.setButtonClickHandler(nil)
 	sound.destroy()
 	stopCollectSigns()
+	setChaseClearance = nil
 	hud.destroy()
 	folderAdded:Disconnect()
 	folderRemoved:Disconnect()
