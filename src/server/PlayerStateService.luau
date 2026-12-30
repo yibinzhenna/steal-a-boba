@@ -1,5 +1,7 @@
 --!strict
 
+local GearCatalog = require(game:GetService("ReplicatedStorage").Shared.GearCatalog)
+
 export type Carrying = { bobaId: string, mutation: string, pickupId: string }
 export type Pedestal = { slot: number, bobaId: string, mutation: string, incomePerSec: number }
 
@@ -18,6 +20,7 @@ export type PlayerState = {
 	discovered: { [string]: boolean },
 	tutorialDone: boolean,
 	ownedGear: { [string]: boolean },
+	equippedShoe: string?,
 	settings: { cameraShake: boolean },
 }
 
@@ -47,6 +50,10 @@ end
 function PlayerStateService.createState(): PlayerState
 	local speed = catalog.SpeedLevels[1]
 	local rebirth = catalog.RebirthTiers[1]
+	local ownedGear: { [string]: boolean } = {}
+	for id, gear in GearCatalog.Gear do
+		ownedGear[id] = gear.ownedByDefault
+	end
 	return {
 		cash = 0,
 		pendingCash = 0,
@@ -60,7 +67,8 @@ function PlayerStateService.createState(): PlayerState
 		pedestals = {},
 		discovered = {},
 		tutorialDone = false,
-		ownedGear = { BobaStrawBat = true, TapiocaTrap = true },
+		ownedGear = ownedGear,
+		equippedShoe = nil,
 		settings = { cameraShake = true },
 	}
 end
@@ -104,7 +112,9 @@ function PlayerStateService.recalcStats(state: PlayerState)
 	local rebirth = catalog.getRebirthTier(state.rebirthLevel) or catalog.RebirthTiers[1]
 	state.rebirthMulti = rebirth.cashMultiplier
 	local speed = catalog.getSpeedLevel(state.speedLevel) or catalog.SpeedLevels[1]
-	state.walkSpeed = speed.walkSpeed * (if state.carrying then CARRY_SLOW else 1)
+	state.walkSpeed = speed.walkSpeed
+		* GearCatalog.getSpeedMultiplier(state.equippedShoe)
+		* (if state.carrying then CARRY_SLOW else 1)
 end
 
 function PlayerStateService.setRushHourProvider(provider: RushHourProvider)

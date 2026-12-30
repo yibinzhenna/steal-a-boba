@@ -1,0 +1,265 @@
+--!strict
+
+local GearCatalog = require(game:GetService("ReplicatedStorage").Shared.GearCatalog)
+
+type StateService = typeof(require(script.Parent.PlayerStateService))
+type Trap = { visual: Instance, position: Vector3, expiresAt: number }
+type EquippedTool = { character: Model, tool: Tool }
+
+local TRAP_ID = "TapiocaTrap"
+local TRAP_COOLDOWN = 12
+local TRAP_LIFETIME = 20
+local TRAP_RADIUS = 5
+
+local playerState: StateService
+local map: Instance
+local assets: Instance
+local activeTraps: Folder
+local getTrapFloor: (Vector3) -> CFrame?
+local traps: { [Player]: Trap } = {}
+local lastPlaced: { [Player]: number } = {}
+local tools: { [Player]: EquippedTool } = {}
+
+local GearService = {}
+
+function GearService.init(
+	stateService: StateService,
+	worldMap: Instance,
+	assetRoot: Instance,
+	trapFolder: Folder,
+	floorAt: (Vector3) -> CFrame?
+)
+	playerState = stateService
+	map = worldMap
+	assets = assetRoot
+	activeTraps = trapFolder
+	getTrapFloor = floorAt
+end
+
+local function getShoe(id: unknown)
+	local gear = if type(id) == "string" then GearCatalog.getGear(id) else nil
+	return if gear and gear.kind == "speed" then gear else nil
+end
+
+function GearService.buyGear(player: Player, payload: { [string]: unknown })
+	local state = playerState.getState(player)
+	local root = playerState.getLivingRoot(player)
+	if not state or not playerState.isReady(player) or not root then
+		return
+	end
+	local shoe = getShoe(payload.gearId)
+	if not shoe then
+		playerState.sendToast(player, "Choose a pair of shoes to buy.", "warning")
+	elseif state.ownedGear[shoe.id] then
+		playerState.sendToast(player, "You already own those shoes.", "warning")
+	elseif playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
+		playerState.sendToast(player, "Return to the plaza to buy shoes.", "warning")
+	elseif state.cash < shoe.price then
+		playerState.sendToast(player, "You need " .. shoe.price .. " cash to buy those shoes.", "warning")
+	else
+		state.cash -= shoe.price
+		state.ownedGear[shoe.id] = true
+		playerState.sendToast(player, "Shoes purchased!", "success")
+		playerState.syncPlayer(player)
+	end
+end
+
+function GearService.equipGear(player: Player, payload: { [string]: unknown })
+	local state = playerState.getState(player)
+	if not state or not playerState.isReady(player) then
+		return
+	end
+	local shoe = getShoe(payload.gearId)
+	if payload.gearId ~= nil and (not shoe or not state.ownedGear[shoe.id]) then
+		playerState.sendToast(player, "Choose a pair of shoes you own.", "warning")
+		return
+	end
+	state.equippedShoe = if shoe then shoe.id else nil
+	playerState.recalcStats(state)
+	playerState.applyWalkSpeed(player)
+	playerState.syncPlayer(player)
+end
+
+local function trapToolTemplate(): Instance?
+	local toolAssets = assets:FindFirstChild("Tools")
+	return toolAssets and toolAssets:FindFirstChild(TRAP_ID)
+end
+
+local function cloneTrapPad(frame: CFrame): Model?
+	local gearAssets = assets:FindFirstChild("Gear")
+	local template = gearAssets and gearAssets:FindFirstChild(TRAP_ID)
+	if not template or not template:IsA("Model") or not template.Archivable then
+		return nil
+	end
+	local model = template:Clone()
+	for _, instance in model:GetDescendants() do
+		if instance:IsA("BasePart") then
+			instance.Anchored = true
+			instance.CanCollide = false
+			instance.CanTouch = false
+			instance.CanQuery = false
+		elseif instance:IsA("LuaSourceContainer") or instance:IsA("ProximityPrompt") then
+			instance:Destroy()
+		end
+	end
+	local base = model:FindFirstChild("Base", true)
+	if not base or not base:IsA("BasePart") then
+		model:Destroy()
+		return nil
+	end
+	model.PrimaryPart = model.PrimaryPart or base
+	local pivotFromBase = base.CFrame:ToObjectSpace(model:GetPivot())
+	model:PivotTo(frame * CFrame.new(0, base.Size.Y / 2, 0) * pivotFromBase)
+	return model
+end
+
+local function fallbackTrapPad(frame: CFrame): Part
+	local pad = Instance.new("Part")
+	pad.Size = Vector3.new(4, 0.3, 4)
+	pad.CFrame = frame * CFrame.new(0, pad.Size.Y / 2, 0)
+	pad.Color = Color3.fromRGB(190, 118, 70)
+	pad.Anchored = true
+	pad.CanCollide = false
+	pad.CanTouch = false
+	pad.CanQuery = false
+
+	local gui = Instance.new("BillboardGui")
+	gui.Size = UDim2.fromOffset(100, 24)
+	gui.StudsOffset = Vector3.new(0, 0.6, 0)
+	gui.MaxDistance = 60
+	gui.Parent = pad
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamBlack
+	label.Text = "TAPIOCA TRAP"
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.TextStrokeTransparency = 0
+	label.TextScaled = true
+	label.Parent = gui
+	return pad
+end
+
+local function removeTrap(player: Player, trap: Trap)
+	traps[player] = nil
+	trap.visual:Destroy()
+end
+
+local function placeTrap(player: Player, tool: Tool)
+	local state = playerState.getState(player)
+	local root = playerState.getLivingRoot(player)
+	local equipped = tools[player]
+	if not state or not state.ownedGear[TRAP_ID] or not root or not playerState.isReady(player) then
+		return
+	end
+	if not equipped or equipped.tool ~= tool or tool.Parent ~= player.Character then
+		return
+	end
+	local now = os.clock()
+	local last = lastPlaced[player]
+	local active = traps[player]
+	if (active and now < active.expiresAt) or (last and now - last < TRAP_COOLDOWN) then
+		return
+	end
+	if active then
+		removeTrap(player, active)
+	end
+	local position = root.Position
+	if not playerState.isOnRunway(position.Z, playerState.getSafeZoneZ(map)) then
+		return
+	end
+	local frame = getTrapFloor(position)
+	if not frame then
+		return
+	end
+
+	local visual: Instance = cloneTrapPad(frame) or fallbackTrapPad(frame)
+	visual.Name = TRAP_ID
+	visual.Parent = activeTraps
+	local trap: Trap = { visual = visual, position = frame.Position, expiresAt = now + TRAP_LIFETIME }
+	traps[player] = trap
+	lastPlaced[player] = now
+	task.delay(TRAP_LIFETIME, function()
+		if traps[player] == trap then
+			removeTrap(player, trap)
+		end
+	end)
+end
+
+function GearService.consumeTrapAt(position: Vector3, now: number): boolean
+	local nearestOwner: Player?
+	local nearestDistance = TRAP_RADIUS
+	for owner, trap in traps do
+		local offset = position - trap.position
+		local distance = Vector3.new(offset.X, 0, offset.Z).Magnitude
+		if now < trap.expiresAt and distance <= nearestDistance then
+			nearestOwner, nearestDistance = owner, distance
+		end
+	end
+	if nearestOwner then
+		removeTrap(nearestOwner, traps[nearestOwner])
+		return true
+	end
+	return false
+end
+
+function GearService.onCharacterRemoving(player: Player, character: Model)
+	local equipped = tools[player]
+	if equipped and equipped.character == character then
+		tools[player] = nil
+		equipped.tool:Destroy()
+	end
+end
+
+function GearService.giveTrap(player: Player, character: Model)
+	if not playerState.isReady(player) then
+		return
+	end
+	local backpack = player:FindFirstChildOfClass("Backpack") or player:WaitForChild("Backpack", 5)
+	local state = playerState.getState(player)
+	if not backpack or player.Character ~= character or not state or not state.ownedGear[TRAP_ID] then
+		return
+	end
+	local equipped = tools[player]
+	if equipped then
+		if equipped.character == character then
+			return
+		end
+		GearService.onCharacterRemoving(player, equipped.character)
+	end
+	local template = trapToolTemplate()
+	if not template or not template:IsA("Tool") or not template.Archivable then
+		return
+	end
+	local tool = template:Clone()
+	local handle = tool:FindFirstChild("Handle")
+	tool.RequiresHandle = handle ~= nil and handle:IsA("BasePart")
+	tool.CanBeDropped = false
+	for _, instance in tool:GetDescendants() do
+		if instance:IsA("BasePart") then
+			instance.Anchored = false
+			instance.CanCollide = false
+			instance.Massless = true
+		end
+	end
+	tool.Activated:Connect(function()
+		placeTrap(player, tool)
+	end)
+	tools[player] = { character = character, tool = tool }
+	tool.Parent = backpack
+end
+
+function GearService.removePlayer(player: Player)
+	local equipped = tools[player]
+	if equipped then
+		GearService.onCharacterRemoving(player, equipped.character)
+	end
+	local trap = traps[player]
+	if trap then
+		removeTrap(player, trap)
+	end
+	lastPlaced[player] = nil
+end
+
+return GearService

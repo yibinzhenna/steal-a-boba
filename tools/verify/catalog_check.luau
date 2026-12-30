@@ -248,9 +248,37 @@ local lowIncomeCatalog = luau.load(lowIncomeSource, catalogEnv)()
 local lowIncomeBoba = lowIncomeCatalog.Bobas[1]
 assert(lowIncomeCatalog.getSellPrice(lowIncomeBoba.id, "Normal") == 10, "Sell price must floor at $10")
 
+local gear = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
+assert(table.isfrozen(gear) and table.isfrozen(gear.Gear) and table.isfrozen(gear.getShoes()), "Freeze gear data")
+local expectedShoes = {
+	{ id = "Sneakers", price = 500, multiplier = 1.1 },
+	{ id = "RunningShoes", price = 2500, multiplier = 1.25 },
+	{ id = "RocketBoots", price = 10000, multiplier = 1.4 },
+	{ id = "GalaxyKicks", price = 50000, multiplier = 1.6 },
+}
+assert(#gear.getShoes() == #expectedShoes, "Expected four shoes")
+for index, expected in expectedShoes do
+	local shoe = gear.getShoes()[index]
+	assert(shoe.id == expected.id and shoe == gear.getGear(expected.id), "Shoes must be sorted by price")
+	assert(shoe.kind == "speed" and shoe.price == expected.price and shoe.ownedByDefault == false, shoe.id)
+	assert(table.isfrozen(shoe) and gear.getSpeedMultiplier(shoe.id) == expected.multiplier, shoe.id)
+end
+local bat, trap = gear.getGear("BobaStrawBat"), gear.getGear("TapiocaTrap")
+assert(bat.id == "BobaStrawBat" and bat.kind == "hit" and bat.price == 0 and bat.stunSeconds == 1, "Starter bat")
+assert(trap.id == "TapiocaTrap" and trap.kind == "hit" and trap.trapSeconds == 3, "Tapioca Trap")
+assert(
+	bat.ownedByDefault and trap.ownedByDefault and table.isfrozen(bat) and table.isfrozen(trap),
+	"Freeze starter gear"
+)
+assert(gear.getGear("unknown") == nil, "Unknown gear lookup")
+assert(gear.getSpeedMultiplier(nil) == 1 and gear.getSpeedMultiplier("unknown") == 1, "Default shoe multiplier")
+assert(gear.getSpeedMultiplier(bat.id) == 1 and gear.getSpeedMultiplier(trap.id) == 1, "Hit gear does not affect speed")
+
 local remotes = luau.load(fs.readFile(REMOTES_PATH))()
 assert(remotes.Definitions.SellBoba == "RemoteEvent", "Missing SellBoba RemoteEvent")
 assert(remotes.Definitions.ShakeBobas == "RemoteEvent", "Missing ShakeBobas RemoteEvent")
+assert(remotes.Definitions.BuyGear == "RemoteEvent", "Missing BuyGear RemoteEvent")
+assert(remotes.Definitions.EquipGear == "RemoteEvent", "Missing EquipGear RemoteEvent")
 
 local function copy(value: any): any
 	if type(value) ~= "table" then

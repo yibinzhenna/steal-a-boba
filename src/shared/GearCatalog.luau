@@ -1,0 +1,54 @@
+--!strict
+
+type HitGear = {
+	id: string,
+	kind: "hit",
+	price: number,
+	ownedByDefault: boolean,
+	stunSeconds: number?,
+	trapSeconds: number?,
+}
+type Shoe = { id: string, kind: "speed", price: number, ownedByDefault: boolean, speedMultiplier: number }
+type Gear = HitGear | Shoe
+
+local function shoe(id: string, price: number, multiplier: number): Shoe
+	local entry: Shoe = { id = id, kind = "speed", price = price, ownedByDefault = false, speedMultiplier = multiplier }
+	return table.freeze(entry)
+end
+
+local shoes = table.freeze({
+	shoe("Sneakers", 500, 1.1),
+	shoe("RunningShoes", 2500, 1.25),
+	shoe("RocketBoots", 10000, 1.4),
+	shoe("GalaxyKicks", 50000, 1.6),
+})
+local entries: { [string]: Gear } = {
+	BobaStrawBat = { id = "BobaStrawBat", kind = "hit", price = 0, ownedByDefault = true, stunSeconds = 1 },
+	TapiocaTrap = { id = "TapiocaTrap", kind = "hit", price = 0, ownedByDefault = true, trapSeconds = 3 },
+}
+for _, entry in entries do
+	table.freeze(entry)
+end
+for _, entry in shoes do
+	entries[entry.id] = entry
+end
+
+local function getGear(id: string): Gear?
+	return entries[id]
+end
+
+local function getShoes(): { Shoe }
+	return shoes
+end
+
+local function getSpeedMultiplier(equippedShoeId: string?): number
+	local entry = equippedShoeId and getGear(equippedShoeId)
+	return if entry and entry.kind == "speed" then entry.speedMultiplier else 1
+end
+
+return table.freeze({
+	Gear = table.freeze(entries),
+	getGear = getGear,
+	getShoes = getShoes,
+	getSpeedMultiplier = getSpeedMultiplier,
+})

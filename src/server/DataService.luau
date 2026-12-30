@@ -2,6 +2,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 
 type PlayerState = typeof(require(script.Parent.PlayerStateService).createState())
 type SavedPedestal = { slot: number, bobaId: string, mutation: string }
@@ -17,6 +18,7 @@ export type SaveData = {
 	discovered: { [string]: boolean },
 	tutorialDone: boolean,
 	ownedGear: { [string]: boolean },
+	equippedShoe: string?,
 	settings: { cameraShake: boolean },
 	lockedBy: string?,
 	lockedAt: number?,
@@ -54,7 +56,7 @@ local KEY_WAIT_SECONDS = 20
 local AUTOSAVE_SECONDS = 60
 local SHUTDOWN_SECONDS = 25
 local RETRY_DELAYS = { 1, 2, 4 }
-local GEAR_IDS = { "BobaStrawBat", "TapiocaTrap" }
+local GEAR_IDS = GearCatalog.Gear
 
 local DataService = {}
 local loggedMemoryStore = false
@@ -117,9 +119,17 @@ function DataService.sanitize(raw: unknown): SaveData
 	end
 	local ownedGear: { [string]: boolean } = {}
 	local gear = asTable(record.ownedGear)
-	for _, id in GEAR_IDS do
+	for id, entry in GEAR_IDS do
 		local owned = gear[id]
-		ownedGear[id] = if type(owned) == "boolean" then owned else true
+		ownedGear[id] = if type(owned) == "boolean" then owned else entry.ownedByDefault
+	end
+	local equippedShoe: string?
+	local equipped = record.equippedShoe
+	if type(equipped) == "string" and ownedGear[equipped] then
+		local entry = GearCatalog.getGear(equipped)
+		if entry and entry.kind == "speed" then
+			equippedShoe = equipped
+		end
 	end
 	local cameraShake = asTable(record.settings).cameraShake
 	local lockedBy, lockedAt = record.lockedBy, nonnegative(record.lockedAt)
@@ -135,6 +145,7 @@ function DataService.sanitize(raw: unknown): SaveData
 		discovered = discovered,
 		tutorialDone = record.tutorialDone == true,
 		ownedGear = ownedGear,
+		equippedShoe = equippedShoe,
 		settings = { cameraShake = if type(cameraShake) == "boolean" then cameraShake else true },
 		lockedBy = if validLock then lockedBy :: string else nil,
 		lockedAt = if validLock then lockedAt else nil,
@@ -153,6 +164,7 @@ local function applyProfile(state: PlayerState, profile: SaveData)
 	state.tutorialDone = profile.tutorialDone
 	state.discovered = table.clone(profile.discovered)
 	state.ownedGear = table.clone(profile.ownedGear)
+	state.equippedShoe = profile.equippedShoe
 	state.settings = table.clone(profile.settings)
 	state.pedestals = {}
 	for _, entry in profile.pedestals do
