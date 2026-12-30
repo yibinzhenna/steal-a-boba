@@ -14,6 +14,7 @@ local services = {
 	"RunwayService",
 	"EventService",
 	"BaristaAIService",
+	"BaristaDash",
 	"GearService",
 	"ShoeVisuals",
 }
@@ -314,7 +315,19 @@ local function tick(seconds: number)
 end
 
 local function loadService(name: string, serviceEnv: any?): any
-	return luau.load(fs.readFile("src/server/" .. name .. ".luau"), { environment = serviceEnv or env })()
+	local environment = serviceEnv or env
+	if name == "BaristaAIService" then
+		environment = table.clone(environment)
+		environment.script = { Parent = { BaristaDash = "BaristaDash" } }
+		local loadModule = environment.require
+		environment.require = function(module: any)
+			if module == "BaristaDash" then
+				return loadService("BaristaDash", serviceEnv)
+			end
+			return loadModule(module)
+		end
+	end
+	return luau.load(fs.readFile("src/server/" .. name .. ".luau"), { environment = environment })()
 end
 
 local function make(class: string, name: string, parent: any?): any
@@ -1433,6 +1446,124 @@ do
 		end
 	end
 	expect(zoneStartZ == 880, "Escape simulation covers the 880-stud runway")
+end
+do
+	local Dash = loadService("BaristaDash")
+	local dt, wakeDelay, aiInterval, bonkDistance = 1 / 120, 0.4, 0.2, 5
+	local bounds = { minX = -72, maxX = 72, minZ = 0, maxZ = 880 }
+
+	local function simulate(
+		index: number,
+		dashEnabled: boolean,
+		reaction: number?,
+		sidestep: number,
+		aiOffset: number,
+		padOffset: Vector3?
+	)
+		local zone = catalog.Zones[index]
+		local cup = catalog.getBobasByZone(zone.id)[1]
+		local speed = zone.recommendedSpeed * catalog.getCarryMultiplier(cup.id, "Normal")
+		local barista = Vector3.new(if index == 4 then -32 else 32, 0, (index - 0.5) * 176)
+		local playerPosition = barista + (padOffset or Vector3.new(18.33, 0, 0))
+		local dash = dashEnabled and assert(Dash.new(index))
+		if dash then
+			Dash.watchCarry(dash, wakeDelay)
+		end
+
+		local now, nextDecision = 0, aiOffset
+		local warningAt, side, fired = -math.huge, 0, 0
+		local gap = (playerPosition - barista).Magnitude
+		while playerPosition.Z > 0 and gap > bonkDistance do
+			local nextTime = now + dt
+			local dodge = reaction ~= nil and now >= warningAt + reaction and now < warningAt + reaction + sidestep
+			local heading = if dodge then Vector3.new(side * 0.5, 0, -math.sqrt(0.75)) else Vector3.new(0, 0, -1)
+			local playerSeconds = math.min(dt, playerPosition.Z / (-heading.Z * speed))
+			playerPosition += heading * (speed * playerSeconds)
+			assert(math.abs(playerPosition.X) < bounds.maxX, "The sidestep must fit inside the runway")
+			local before = barista
+			local phase
+			if dash and dash.phase then
+				local endpoint, _, segment =
+					Dash.advance(dash, nextTime, barista, playerPosition, zone.chaseSpeed, bounds, 0)
+				barista, phase = endpoint, segment
+				if phase == "windup" and dash.phase == "burst" then
+					fired += 1
+				end
+			else
+				local offset = playerPosition - barista
+				local chaseSeconds = math.max(0, now + playerSeconds - math.max(now, wakeDelay))
+				if offset.Magnitude > 0 then
+					barista += offset.Unit * math.min(zone.chaseSpeed * chaseSeconds, offset.Magnitude)
+				end
+			end
+			if nextTime >= nextDecision - 1e-8 then
+				nextDecision += aiInterval
+				if dash and Dash.tryStart(dash, nextTime, barista, playerPosition, bounds, 0) then
+					warningAt = nextTime
+					side = if playerPosition.X > 48 then -1 else 1
+				end
+			end
+			local contact = if phase == "burst" then Dash.closestPoint(before, barista, playerPosition) else barista
+			gap = math.min(gap, (playerPosition - contact).Magnitude)
+			now += playerSeconds
+		end
+		return gap, fired, now
+	end
+
+	for index = 3, 5 do
+		local baseline, _, baselineTime = simulate(index, false, nil, 0, 0)
+		local dodge, dodgeDashes, dodgeTime = simulate(index, true, 0.25, 0.8, 0)
+		local straight, straightDashes = simulate(index, true, nil, 0, 0)
+		expect(dodgeDashes > 0 and straightDashes > 0, "A burst fires on both routes in zone " .. index)
+		expect(dodgeTime > baselineTime, "Sidestepping costs forward progress in zone " .. index)
+		expect(dodge >= baseline and baseline > bonkDistance, "Dodging preserves the escape gap in zone " .. index)
+		expect(straight < baseline - 0.25 and straight > bonkDistance, "Running straight loses gap in zone " .. index)
+		print(
+			string.format(
+				"Zone %d dash closest gaps: baseline %.2f, dodge %.2f (%d bursts), straight %.2f (%d bursts)",
+				index,
+				baseline,
+				dodge,
+				dodgeDashes,
+				straight,
+				straightDashes
+			)
+		)
+
+		local worst, best = math.huge, 0
+		for _, reaction in { 0.2, 0.25, 0.3 } do
+			for _, duration in { 0.75, 0.8, 0.85 } do
+				for _, offset in { 0, 0.06, 0.13 } do
+					local varied, fired, variedTime = simulate(index, true, reaction, duration, offset)
+					expect(
+						fired > 0 and varied >= baseline and variedTime > baselineTime,
+						string.format(
+							"Zone %d dodge at reaction %.2f, duration %.2f, decision offset %.2f (gap %.2f)",
+							index,
+							reaction,
+							duration,
+							offset,
+							varied
+						)
+					)
+					worst, best = math.min(worst, varied), math.max(best, varied)
+				end
+			end
+		end
+		print(string.format("Zone %d dash timing sensitivity: %.2f–%.2f studs across 27 dodges", index, worst, best))
+
+		for _, x in { -12.96, 12.96 } do
+			for _, z in { -12.96, 12.96 } do
+				local pad = Vector3.new(x, 0, z)
+				local padBaseline = simulate(index, false, nil, 0, 0, pad)
+				local padGap, fired = simulate(index, true, nil, 0, 0, pad)
+				expect(
+					fired == 0 and math.abs(padGap - padBaseline) < 0.001,
+					"Straight departure from each Studio pad retains its pre-dash result in zone " .. index
+				)
+			end
+		end
+	end
 end
 for _, entry in catalog.Zones do
 	local model = activeBaristas[entry.id]
@@ -8383,6 +8514,320 @@ end
 persistence.verifySeatMigration()
 persistence.verifySeatPurchases()
 
+function persistence.verifyDashRuntime()
+	local Dash = loadService("BaristaDash")
+	local tune = Dash.tuning
+	local dashMap = make("Folder", "DashMap", nil)
+	local dashRunway = make("Folder", "Runway", dashMap)
+	local dashAssets = make("Folder", "DashAssets", nil)
+	local templates = baristaAssets:Clone()
+	templates.Parent = dashAssets
+	local rig = templates[catalog.Zones[3].id]
+	rig:SetAttribute("Fallback", nil)
+	rig.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
+	make("Motor6D", "Waist", rig.PrimaryPart).C0 = CFrame.identity
+	for index, entry in catalog.Zones do
+		local zone = make("Folder", entry.id, dashRunway)
+		local z = (index - 0.5) * 176
+		part("Floor", zone, 0, -0.5, z).Size = Vector3.new(144, 1, 176)
+		part("NestSpot", zone, 0, 0, z)
+	end
+
+	local carrier, rival = makePlayer(678), makePlayer(679)
+	playerService.PlayerAdded:Fire(carrier)
+	playerService.PlayerAdded:Fire(rival)
+	tick(0)
+	expect(State.isReady(carrier) and State.isReady(rival), "Dash test players finish loading")
+	local function carry(who: any, index: number)
+		local cup = catalog.getBobasByZone(catalog.Zones[index].id)[1]
+		State.getState(who).carrying = { bobaId = cup.id, mutation = "Normal", pickupId = "dash-" .. who.UserId }
+	end
+
+	local function fixture(index: number)
+		local signalForDash = signal()
+		local fixtureClock, armed = clock, false
+		local savedService = engine.RunService
+		local savedPlayers = engine.Players
+		engine.RunService = { Heartbeat = signalForDash }
+		engine.Players = {
+			GetPlayers = function()
+				return { carrier, rival }
+			end,
+		}
+		local testEnv = table.clone(env)
+		testEnv.os = {
+			clock = function()
+				return fixtureClock
+			end,
+		}
+		local state = setmetatable({
+			getActiveEvent = function()
+				return nil
+			end,
+		}, { __index = State })
+		local chaseRunway = setmetatable({ recordChaseTime = function() end }, { __index = Runway })
+		local spawned = make("Folder", "DashRuntime", nil)
+		local swing = loadService("BaristaAIService", testEnv).init(
+			catalog,
+			state,
+			chaseRunway,
+			dashMap,
+			dashAssets,
+			spawned,
+			function()
+				return armed
+			end
+		)
+		engine.RunService, engine.Players = savedService, savedPlayers
+		local model = spawned[catalog.Zones[index].id]
+		local home = model:GetPivot()
+		local alert = model:FindFirstChild("DashAlert", true)
+		local highlight = model:FindFirstChild("DashHighlight")
+		local f = { model = model, alert = alert, highlight = highlight, home = home, swing = swing }
+		function f.step(seconds: number)
+			fixtureClock += seconds
+			signalForDash:Fire(seconds)
+		end
+		function f.now()
+			return fixtureClock
+		end
+		function f.arm()
+			armed = true
+		end
+		function f.place(position: Vector3, offset: Vector3)
+			model:PivotTo(CFrame.new(position))
+			movePlayer(carrier, position + offset)
+		end
+		function f.clear(label: string)
+			expect(
+				model:GetAttribute("DashState") == nil
+					and not (alert and alert.Enabled)
+					and not (highlight and highlight.Enabled),
+				label
+			)
+		end
+		function f.windup()
+			f.place(home.Position, Vector3.new(0, 0, -16))
+			f.step(0.2)
+			local began = f.now()
+			for _ = 1, 16 do
+				f.place(home.Position, Vector3.new(0, 0, -16))
+				f.step(0.2)
+				f.clear("Dash cannot start during the wake beat or first three active seconds")
+			end
+			f.place(home.Position, Vector3.new(0, 0, -16))
+			f.step(0.201)
+			local waited = f.now() - began
+			expect(waited >= 3.4 - 1e-6 and waited <= 3.61, "First dash starts three active seconds after wake")
+			expect(
+				model:GetAttribute("DashState") == "windup"
+					and alert.Enabled
+					and highlight.Enabled
+					and alert.TextLabel.Text == "DASH!",
+				"Windup shows the reused dash warning and highlight"
+			)
+		end
+		function f.destroy()
+			spawned:Destroy()
+		end
+
+		carry(carrier, index)
+		return f
+	end
+
+	for index = 1, 5 do
+		local f = fixture(index)
+		if index <= 2 then
+			expect(f.alert == nil and f.highlight == nil, "Zones 1–2 have no dash instances")
+			for _ = 1, 40 do
+				f.place(f.home.Position, Vector3.new(0, 0, -16))
+				f.step(0.2)
+				f.clear("A sustained chase in zones 1–2 never dashes")
+			end
+		else
+			f.windup()
+			local first = f.now()
+			local baseSpeed = catalog.Zones[index].chaseSpeed
+			local before = f.model:GetPivot().Position
+			f.step(0.4)
+			local moved = (f.model:GetPivot().Position - before).Magnitude
+			if index == 3 then
+				expect(
+					f.model.Humanoid.WalkSpeed == 0
+						and not f.model.Humanoid.AutoRotate
+						and math.abs(f.model.PrimaryPart.Waist.C0.UpVector.Z + math.sin(tune.windupLean)) < 0.001,
+					"Windup drives the rig directly and combines its lean with the stride pose"
+				)
+			end
+			expect(math.abs(moved - 0.4 * tune.windupSpeed * baseSpeed) < 0.001, "Windup slows the Bobarista")
+			expect(f.model:GetAttribute("DashState") == "windup", "Warning persists midway through windup")
+			f.step(0.401)
+			expect(
+				f.model:GetAttribute("DashState") == "burst" and not f.alert.Enabled and not f.highlight.Enabled,
+				"Burst begins after the telegraph"
+			)
+			movePlayer(carrier, f.home.Position + Vector3.new(30, 0, -40))
+			before = f.model:GetPivot().Position
+			f.step(0.2)
+			moved = (f.model:GetPivot().Position - before).Magnitude
+			expect(
+				math.abs(moved - 0.2 * tune.burstSpeed * baseSpeed) < 0.001
+					and math.abs(f.model:GetPivot().Position.X - before.X) < 0.001,
+				"Burst advances at its tuned speed along the locked line"
+			)
+			f.step(0.201)
+			expect(f.model:GetAttribute("DashState") == "recovery", "Short burst enters recovery")
+			before = f.model:GetPivot().Position
+			f.step(0.74)
+			expect(
+				f.model:GetAttribute("DashState") == "recovery" and f.model:GetPivot().Position == before,
+				"Recovery holds position"
+			)
+			f.step(0.011)
+			f.clear("Recovery expires")
+			if index == 3 then
+				expect(
+					f.model.Humanoid.AutoRotate and math.abs(f.model.Humanoid.WalkSpeed - baseSpeed) < 0.001,
+					"Recovery restores the rig's movement controls"
+				)
+			end
+			while f.now() + 0.2 < first + tune.cooldown do
+				f.place(f.home.Position, Vector3.new(0, 0, -16))
+				f.step(0.2)
+				f.clear("A new dash is suppressed for the cooldown")
+			end
+			f.place(f.home.Position, Vector3.new(0, 0, -16))
+			f.step(0.21)
+			expect(f.model:GetAttribute("DashState") == "windup" and f.alert.Enabled, "Cooldown allows a new dash")
+			expect(f.model:FindFirstChild("DashAlert", true) == f.alert, "Both warnings reuse the spawn instance")
+		end
+		f.destroy()
+	end
+
+	do
+		local f = fixture(3)
+		for _ = 1, 20 do
+			f.place(f.home.Position, Vector3.new(0, 0, -32))
+			f.step(0.2)
+		end
+		f.clear("A target beyond the range band cannot start a dash")
+		f.place(f.home.Position, Vector3.new(0, 0, -7))
+		f.step(0.2)
+		f.clear("A target inside the minimum distance cannot start a dash")
+		f.place(Vector3.new(0, 0, 54), Vector3.new(0, 0, -16))
+		f.step(0.2)
+		f.clear("A target within the safe-zone buffer cannot start a dash")
+		f.place(Vector3.new(0, 0, 38), Vector3.new(0, 0, 16))
+		f.step(0.2)
+		f.clear("A Bobarista within the safe-zone buffer cannot start a dash")
+		f.place(Vector3.new(49, 0, 440), Vector3.new(17, 0, 0))
+		f.step(0.2)
+		expect(f.model:GetAttribute("DashState") == "windup", "Dashes use the 144-stud floor width")
+		f.step(0.801)
+		movePlayer(carrier, Vector3.new(55, 0, 452))
+		f.step(0.2)
+		expect(
+			math.abs(f.model:GetPivot().Position.X - (72 - tune.edgeInset)) < 0.001
+				and f.model:GetAttribute("DashState") == "recovery",
+			"A wall-bound burst stops at the floor edge inset"
+		)
+		f.destroy()
+	end
+
+	for _, edge in
+		{
+			{ startZ = 60, targetZ = 44, minMaxZ = tune.safeBuffer },
+			{ startZ = 860, targetZ = 876, minMaxZ = 880 - tune.edgeInset },
+		}
+	do
+		local f = fixture(3)
+		for _ = 1, 20 do
+			f.place(f.home.Position, Vector3.new(0, 0, -32))
+			f.step(0.2)
+		end
+		f.place(Vector3.new(0, 0, edge.startZ), Vector3.new(0, 0, edge.targetZ - edge.startZ))
+		f.step(0.2)
+		expect(f.model:GetAttribute("DashState") == "windup", "A legal dash can aim toward a runway boundary")
+		f.step(0.801)
+		movePlayer(carrier, Vector3.new(15, 0, edge.startZ))
+		f.step(0.2)
+		expect(
+			math.abs(f.model:GetPivot().Position.Z - edge.minMaxZ) < 0.001
+				and f.model:GetAttribute("DashState") == "recovery",
+			"A burst clips to the safe buffer or runway end and recovers"
+		)
+		f.destroy()
+	end
+
+	for _, reason in { "stun", "trap", "target change", "chase end", "bonk", "drop", "deposit", "death", "leave" } do
+		local f = fixture(3)
+		if reason == "death" then
+			tick(1.6)
+			local live = State.getState(carrier)
+			live.carrying, live.unlockedZone = nil, 3
+			local pickup = pickupInZone(nil, catalog.Zones[3].id)
+			movePlayer(carrier, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
+			persistence.grabPickup(carrier, pickup)
+			expect(live.carrying ~= nil, "The death case uses a grabbed Boba with a carried visual")
+		end
+		f.windup()
+		if reason == "stun" then
+			expect(f.swing(f.model:GetPivot().Position, 1, f.now()) == "stunned", "Bat stuns during windup")
+			f.clear("Stun cancels immediately")
+		elseif reason == "trap" then
+			f.arm()
+		elseif reason == "target change" then
+			carry(rival, 3)
+			movePlayer(rival, f.home.Position + Vector3.new(0, 0, -13))
+			f.step(0.2)
+			f.clear("Switching to a nearer carrier cancels the old dash")
+			State.getState(rival).carrying = nil
+		elseif reason == "chase end" then
+			movePlayer(carrier, Vector3.new(0, 0, 0))
+		elseif reason == "bonk" then
+			f.step(0.801)
+			local start = f.model:GetPivot().Position
+			local segmentLength = tune.burstSpeed * catalog.Zones[3].chaseSpeed * 0.19
+			local offset = Vector3.new(0, 0, -segmentLength / 2)
+			expect(offset.Magnitude > 5, "Both ends of the burst sample miss a point contact")
+			movePlayer(carrier, start + offset)
+			f.step(0.19)
+			expect(
+				State.getState(carrier).carrying == nil and carrier.Character.Humanoid.PlatformStand,
+				"Swept burst contact drops the Boba and applies the existing bonk"
+			)
+		elseif reason == "drop" then
+			remotes.DropBoba.OnServerEvent:Fire(carrier)
+		elseif reason == "deposit" then
+			local base = bases[updates[carrier].baseId]
+			movePlayer(carrier, base.CollectZone.Position)
+			remotes.DepositBoba.OnServerEvent:Fire(carrier, 1)
+			expect(#State.getState(carrier).pedestals == 1, "The test carrier successfully deposits")
+		elseif reason == "death" then
+			carrier.Character.Humanoid.Health = 0
+			carrier.Character.Humanoid.Died:Fire()
+		elseif reason == "leave" then
+			playerService.PlayerRemoving:Fire(carrier)
+		end
+
+		f.step(0.05)
+		f.clear(reason .. " clears DashState, warning and highlight")
+		if reason == "drop" or reason == "deposit" or reason == "death" then
+			expect(State.getState(carrier).carrying == nil, reason .. " really ends the carry")
+		end
+		if reason == "death" then
+			carrier.Character.Humanoid.Health = 100
+		end
+		f.destroy()
+	end
+	playerService.PlayerRemoving:Fire(rival)
+	table.remove(players, assert(table.find(players, carrier)))
+	table.remove(players, assert(table.find(players, rival)))
+	dashMap:Destroy()
+	dashAssets:Destroy()
+end
+
+persistence.verifyDashRuntime()
 persistence.verify()
 
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
