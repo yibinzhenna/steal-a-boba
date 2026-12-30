@@ -5587,19 +5587,22 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 		cycleStart += 300
 	end
 	local function checkPrivate(instance: any)
+		local privateFields =
+			{ "frostyRolled", "spicyRolled", "tripClock", "grabZ", "grabbedAt", "tripSpeed", "carrySpeed" }
 		local instances = instance:GetDescendants()
 		table.insert(instances, instance)
 		for _, item in instances do
+			for _, field in privateFields do
+				reject(item:GetAttribute(field) ~= nil, field .. " stays out of instance attributes")
+			end
+		end
+		for _, field in privateFields do
+			local snapshot = updates[guest]
 			reject(
-				item:GetAttribute("frostyRolled") ~= nil or item:GetAttribute("spicyRolled") ~= nil,
-				"Roll flags stay out of instance attributes"
+				snapshot[field] or (snapshot.carrying and snapshot.carrying[field]),
+				field .. " stays out of StateSync"
 			)
 		end
-		local snapshot = updates[guest].carrying
-		reject(
-			snapshot and (snapshot.frostyRolled ~= nil or snapshot.spicyRolled ~= nil),
-			"Roll flags stay out of StateSync"
-		)
 	end
 	local carriedFrom: Vector3
 	local function grab(cup: any, offsetZ: number?)
@@ -5814,6 +5817,155 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 	)
 	checkPrivate(checkCarriedTool(guest))
 	Base.sellBoba(guest, { mode = "carried" })
+
+	local inside = Vector3.new(0, 2, boundary)
+	local outside = Vector3.new(0, 2, boundary + 5)
+	local function manualDrop(useRemote: boolean?): any
+		local dropped = persistence.dropResult(function()
+			if useRemote then
+				remotes.DropBoba.OnServerEvent:Fire(guest)
+			else
+				assert(Runway.dropCarriedBoba(guest, "manual"))
+			end
+		end)
+		checkPrivate(dropped)
+		return dropped
+	end
+	local function startTrip()
+		local sample = spawnTestPickup(guest, bobaId, "Normal")
+		assert(Runway.setEffectOnPickup(sample, "Fizzy"))
+		grab(sample)
+	end
+
+	for _, path in { "outside", "inside", "drop inside", "chain", "bonk", "death" } do
+		startTrip()
+		local firstDrop = if path == "chain" then outside + Vector3.new(0, 0, 54) else outside
+		movePlayer(guest, if path == "drop inside" then inside else firstDrop)
+		-- Moving and dropping in the same poll interval must retain the unverified trip.
+		clock += 0.05
+		if path == "bonk" then
+			cup = persistence.dropResult(function()
+				movePlayer(batUser, outside + Vector3.new(3, 0, 0))
+				local bat = batUser.Character:FindFirstChild("BobaStrawBat") or batUser.Backpack.BobaStrawBat
+				persistence.reparentTool(bat, batUser.Character)
+				bat.Activated:Fire()
+			end)
+			clock += 1.6
+		elseif path == "death" then
+			cup = persistence.dropResult(function()
+				guest.Character.Humanoid.Died:Fire()
+			end)
+		else
+			cup = manualDrop(path == "drop inside")
+		end
+		if path == "chain" then
+			for step = 1, 3 do
+				grab(cup)
+				movePlayer(guest, firstDrop - Vector3.new(0, 0, step * 18))
+				cup = manualDrop()
+			end
+		end
+		local fromInside = path == "inside" or path == "drop inside"
+		if not fromInside then
+			grab(cup)
+		end
+		movePlayer(guest, inside)
+		guest.Character.Humanoid:SetAttribute("EquippedToolName", nil)
+		local beforeCalls, beforeReveals, beforeToasts = random.calls, revealCount(), toastCounts[guest]
+		local returned = persistence.dropResult(function()
+			if fromInside then
+				Runway.grab(guest, cup)
+			else
+				reject(Runway.revealCarriedEffect(guest), path .. " regrab rejects early arrival")
+			end
+		end)
+		checkRejected(beforeCalls, beforeReveals, beforeToasts)
+		if path == "inside" then
+			-- The returned cup can start a fresh trip from a pad close to home.
+			returned:PivotTo(CFrame.new(outside))
+			movePlayer(guest, outside)
+			Runway.grab(guest, returned)
+			movePlayer(guest, inside)
+			expect(Runway.revealCarriedEffect(guest), "A too-fast pad return clears the trip clock")
+			Base.sellBoba(guest, { mode = "carried" })
+		end
+	end
+
+	startTrip()
+	local originalZ = carriedFrom.Z
+	local speed = state.walkSpeed
+	local midpoint = (originalZ + boundary) / 2
+	clock += (originalZ - midpoint) / speed
+	movePlayer(guest, Vector3.new(0, 2, midpoint))
+	cup = manualDrop()
+	grab(cup)
+	clock += (midpoint - boundary) / speed
+	movePlayer(guest, inside)
+	expect(Runway.revealCarriedEffect(guest), "A normal-speed trip succeeds after dropping and regrabbing")
+	movePlayer(guest, Vector3.new(0, 2, originalZ))
+	cup = manualDrop()
+	grab(cup)
+	movePlayer(guest, inside)
+	reject(Runway.revealCarriedEffect(guest), "Dropping a verified cup starts a fresh clock on the runway")
+	expect(not state.carrying, "The fresh clock rejects an immediate return")
+
+	local secondState = State.getState(batUser)
+	for _, fasterSecond in { false, true } do
+		state.speedLevel = if fasterSecond then 1 else 3
+		secondState.speedLevel = if fasterSecond then 3 else 1
+		startTrip()
+		local firstSpeed = state.walkSpeed
+		originalZ = carriedFrom.Z
+		movePlayer(guest, outside)
+		cup = manualDrop()
+		local secondSpeed = catalog.getSpeedLevel(secondState.speedLevel).walkSpeed * 0.75
+		clock += Runway.minReturnSeconds(originalZ, boundary, math.max(firstSpeed, secondSpeed)) + 0.001
+		movePlayer(batUser, inside)
+		Runway.grab(batUser, cup)
+		expect(
+			secondState.carrying and secondState.carrying.revealed and not cup.Parent,
+			"A verified safe-zone regrab uses the faster carry speed for either player"
+		)
+		checkCarriedTool(batUser)
+		assert(Runway.dropCarriedBoba(batUser, "barista"))
+	end
+	state.speedLevel = 1
+
+	startTrip()
+	originalZ = carriedFrom.Z
+	movePlayer(guest, outside)
+	cup = manualDrop()
+	movePlayer(batUser, outside)
+	Runway.grab(batUser, cup)
+	expect(secondState.carrying and not cup.Parent, "The middle carrier picked up the dropped cup")
+	local fastSpeed = secondState.walkSpeed
+	expect(
+		fastSpeed > catalog.getSpeedLevel(1).walkSpeed * 0.75,
+		"The middle carrier is faster than either other carrier"
+	)
+	cup = persistence.dropResult(function()
+		assert(Runway.dropCarriedBoba(batUser, "manual"))
+	end)
+	secondState.speedLevel = 1
+	grab(cup)
+	clock += Runway.minReturnSeconds(originalZ, boundary, fastSpeed) + 0.001
+	movePlayer(guest, inside)
+	expect(Runway.revealCarriedEffect(guest), "A later drop preserves the speed of the fastest earlier carrier")
+	Base.sellBoba(guest, { mode = "carried" })
+
+	for _, reason in { "barista", "leave" } do
+		startTrip()
+		cup = manualDrop()
+		grab(cup)
+		persistence.elapseReturnTime(guest)
+		cup = persistence.dropResult(function()
+			assert(Runway.dropCarriedBoba(guest, reason))
+		end)
+		grab(cup)
+		movePlayer(guest, inside)
+		reject(Runway.revealCarriedEffect(guest), reason .. " pad return starts a fresh clock")
+		expect(not state.carrying, "The fresh clock rejects an immediate return")
+	end
 
 	startEvent("WindyDay")
 	state.speedLevel = 2

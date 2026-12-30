@@ -12,6 +12,11 @@ type Rng = () -> number
 type EventOptions = { clock: (() -> number)?, rng: Rng? }
 type SignLabel = TextLabel | TextButton
 type RollFlags = { frostyRolled: boolean, spicyRolled: boolean }
+type TripClock = {
+	grabZ: number,
+	grabbedAt: number,
+	carrySpeed: number,
+}
 type CarryOrigin = RollFlags & {
 	zone: Zone,
 	pad: BasePart?,
@@ -20,6 +25,7 @@ type CarryOrigin = RollFlags & {
 	chaseSeconds: number,
 	grabZ: number,
 	grabbedAt: number,
+	tripSpeed: number?,
 	verifiedHome: boolean,
 }
 
@@ -61,6 +67,7 @@ type Pickup = RollFlags & {
 	serial: number,
 	pad: BasePart?,
 	expiresAt: number?,
+	tripClock: TripClock?,
 }
 
 type InHand = {
@@ -507,7 +514,8 @@ local function spawnPickup(
 	pad: BasePart?,
 	replacement: Pickup?,
 	effect: string?,
-	rolls: RollFlags?
+	rolls: RollFlags?,
+	tripClock: TripClock?
 ): Pickup?
 	local model = RunwayService.cloneBoba(bobaId, mutation)
 	if not model then
@@ -541,6 +549,7 @@ local function spawnPickup(
 		serial = serial,
 		pad = pad,
 		expiresAt = expiresAt,
+		tripClock = tripClock,
 		frostyRolled = rolls ~= nil and rolls.frostyRolled,
 		spicyRolled = rolls ~= nil and rolls.spicyRolled,
 	}
@@ -774,7 +783,8 @@ function RunwayService.revealCarriedEffect(player: Player): boolean
 	local origin = carriedOrigins[player]
 	if origin and not origin.verifiedHome then
 		-- The stored carry speed includes shoes and carry slowdown. Allow for wind once.
-		local minElapsed = RunwayService.minReturnSeconds(origin.grabZ, safeZoneZ, state.walkSpeed)
+		local carrySpeed = math.max(origin.tripSpeed or 0, state.walkSpeed)
+		local minElapsed = RunwayService.minReturnSeconds(origin.grabZ, safeZoneZ, carrySpeed)
 		if clock() - origin.grabbedAt < minElapsed then
 			RunwayService.dropCarriedBoba(player, "tooFast")
 			return false
@@ -982,6 +992,9 @@ function RunwayService.clearCarriedVisual(player: Player)
 			held.container:Destroy()
 		elseif visual.tool then
 			visual.tool:Destroy()
+		else
+			visual.cup:Destroy()
+			visual.handle:Destroy()
 		end
 		if visual.character ~= player.Character then
 			clearCarryInstances(visual.character)
@@ -1140,30 +1153,38 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 		return
 	end
 	local grabZ = root.Position.Z
-	local verifiedHome = not playerState.isOnRunway(grabZ, playerState.getSafeZoneZ(map))
-	carriedOrigins[player] = {
+	local atHome = not playerState.isOnRunway(grabZ, playerState.getSafeZoneZ(map))
+	local tripClock = pickup.tripClock
+	local origin: CarryOrigin = {
 		zone = pickup.zone,
 		pad = pickup.pad,
 		cframe = pickup.model:GetPivot(),
 		snowEligible = weather.getState() == "SnowDay",
 		chaseSeconds = 0,
-		grabZ = grabZ,
-		grabbedAt = now,
-		verifiedHome = verifiedHome,
+		grabZ = if tripClock then tripClock.grabZ else grabZ,
+		grabbedAt = if tripClock then tripClock.grabbedAt else now,
+		verifiedHome = atHome and not tripClock,
 		frostyRolled = pickup.frostyRolled,
 		spicyRolled = pickup.spicyRolled,
 	}
+	carriedOrigins[player] = origin
 	removePickup(pickup)
 	local visual = createCarriedVisual(model, character, root.CFrame)
 	carriedVisuals[player] = visual
 	state.carrying = carrying
 	playerState.recalcStats(state)
+	if tripClock then
+		origin.tripSpeed = math.max(tripClock.carrySpeed, state.walkSpeed)
+	end
 	playerState.applyWalkSpeed(player)
 	local revealed = false
-	if not verifiedHome then
+	if not atHome then
 		holdInHand(visual, root)
 	else
 		revealed = RunwayService.revealCarriedEffect(player)
+		if state.carrying ~= carrying then
+			return
+		end
 		equipCarriedTool(player, visual, carrying)
 	end
 	if not revealed then
@@ -1284,7 +1305,15 @@ function RunwayService.dropCarriedBoba(
 	else
 		local zone, frame = dropSpot(position)
 		if zone and frame then
-			spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, nil, carrying.effect, origin)
+			local tripClock: TripClock?
+			if origin and not origin.verifiedHome then
+				tripClock = {
+					grabZ = origin.grabZ,
+					grabbedAt = origin.grabbedAt,
+					carrySpeed = math.max(origin.tripSpeed or 0, state.walkSpeed),
+				}
+			end
+			spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, nil, carrying.effect, origin, tripClock)
 		end
 	end
 
