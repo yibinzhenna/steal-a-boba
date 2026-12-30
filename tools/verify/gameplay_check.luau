@@ -6,7 +6,8 @@ local fs = loadLunePackage("@lune/fs")
 local luau = loadLunePackage("@lune/luau")
 local roblox = loadLunePackage("@lune/roblox")
 
-local services = { "PlayerStateService", "DataService", "BaseService", "RunwayService", "BaristaAIService" }
+local services =
+	{ "PlayerStateService", "DataService", "BaseService", "RunwayService", "BaristaAIService", "GearService" }
 local scanned = { "src/server/Bootstrap.server.luau", "tools/verify/gameplay_check.luau" }
 assert(fs.isFile("src/server/AssetFallback.luau"), "Missing AssetFallback module")
 for _, name in services do
@@ -89,7 +90,17 @@ roblox.implementProperty("ProximityPrompt", "Triggered", instanceSignal)
 roblox.implementProperty("Tool", "Activated", instanceSignal)
 roblox.implementProperty("Humanoid", "Died", instanceSignal)
 roblox.implementProperty("Player", "CharacterAdded", instanceSignal)
-roblox.implementProperty("Player", "CharacterRemoving", instanceSignal)
+do
+	local characterRemovingSignals: { [any]: any } = {}
+	roblox.implementProperty("Player", "CharacterRemoving", function(player: any)
+		local event = characterRemovingSignals[player]
+		if not event then
+			event = signal()
+			characterRemovingSignals[player] = event
+		end
+		return event
+	end)
+end
 roblox.implementProperty("RemoteEvent", "OnServerEvent", instanceSignal)
 roblox.implementMethod("Instance", "WaitForChild", function(instance: Instance, name: string)
 	return instance:FindFirstChild(name)
@@ -183,6 +194,12 @@ local engine: { [string]: any } = {
 	},
 }
 local env = {
+	require = (function()
+		local gear = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
+		return function(module: any): any
+			return if module.Name == "GearCatalog" then gear else catalog
+		end
+	end)(),
 	game = {
 		GetService = function(_self: any, name: string)
 			return engine[name]
@@ -274,6 +291,7 @@ end
 
 engine.Workspace = make("Folder", "Workspace")
 engine.ReplicatedStorage = make("Folder", "ReplicatedStorage")
+make("ModuleScript", "GearCatalog", make("Folder", "Shared", engine.ReplicatedStorage))
 local State = loadService("PlayerStateService")
 local Base = loadService("BaseService")
 local Runway = loadService("RunwayService")
@@ -324,10 +342,12 @@ end
 local tools = make("Folder", "Tools", assets)
 local bat = make("Tool", "BobaStrawBat", tools)
 part("Handle", bat, 0, 0, 0)
+part("Handle", make("Tool", "TapiocaTrap", tools), 0, 0, 0)
 
 local runwayMap = make("Folder", "Runway", map)
-local rushSign = make("Model", "RushHourSign", runwayMap)
-local countdownLabel = make("TextLabel", "Text", make("Folder", "CountdownLabel", rushSign))
+local rushSign = make("Model", "RushHourSign", map)
+local countdownLabel =
+	make("TextLabel", "CountdownLabel", make("SurfaceGui", "SurfaceGui", part("Board", rushSign, 0, 0, 0)))
 local baristaAssets = make("Folder", "Baristas", assets)
 for _, zone in catalog.Zones do
 	local area = make("Folder", zone.id, runwayMap)
@@ -345,6 +365,7 @@ for _, zone in catalog.Zones do
 	template.PrimaryPart = part("HumanoidRootPart", template, 0, 0, 0)
 	if zone.index == 1 then
 		part("Head", template, 0, 2, 0)
+		make("Motor6D", "LeftHip", template.PrimaryPart)
 	else
 		template:SetAttribute("Fallback", true)
 	end
@@ -371,9 +392,6 @@ function persistence.loadModule(dataGame: any?, log: ((string) -> ())?): any
 	local dataEnv: any = table.clone(env)
 	dataEnv.game = dataGame or env.game
 	dataEnv.print = log or print
-	dataEnv.require = function()
-		return catalog
-	end
 	return luau.load(fs.readFile("src/server/DataService.luau"), { environment = dataEnv })()
 end
 
@@ -403,7 +421,7 @@ persistence.store = persistence.fakeStore()
 do
 	local remotesModule = luau.load(fs.readFile("src/shared/Remotes.luau"), { environment = env })()
 	-- Expose modules through the storage hierarchy used by Bootstrap.
-	local shared = make("Folder", "Shared", engine.ReplicatedStorage)
+	local shared = engine.ReplicatedStorage.Shared
 	local remotesScript = make("ModuleScript", "Remotes", shared)
 	local catalogScript = make("ModuleScript", "BobaCatalog", shared)
 	persistence.module = persistence.loadModule()
@@ -430,6 +448,7 @@ do
 			BaseService = Base,
 			RunwayService = Runway,
 			BaristaAIService = Barista,
+			GearService = loadService("GearService"),
 		},
 	}
 	local modules = {
@@ -453,7 +472,7 @@ local function reject(result: any, label: string)
 	rejected += 1
 end
 
-expect(countdownLabel.Text == "04:00", "Rush Hour sign is initialized from the timer")
+expect(countdownLabel.Text == "04:00", "Rush Hour sign directly under Map is initialized from the timer")
 
 local function checkPlacePrompts(base: any, enabled: boolean)
 	for slot = 1, 10 do
@@ -922,7 +941,9 @@ reject(live.cashPerSecond, "the HUD field is kept out of the player state")
 rushSign.Parent = nil
 tick(6)
 expect(countdownLabel.Text == "04:00", "Timer runs safely with no Rush Hour sign")
-rushSign.Parent = runwayMap
+rushSign:Destroy()
+rushSign = make("Model", "RushHourSign", runwayMap)
+countdownLabel = make("TextLabel", "Text", make("Folder", "CountdownLabel", rushSign))
 expect(
 	live.pendingCash == 6 * live.incomePerSec and #activeBobas:GetChildren() == 10,
 	"Income tick accrues and runway refills"
@@ -946,7 +967,7 @@ reject(
 	updates[player] ~= quietSnapshot or toastCounts[player] ~= quietToasts or live.pendingCash ~= 0.75,
 	"fractional cash without a carried Boba is a quiet no-op"
 )
-expect(countdownLabel.Text == "03:54", "Countdown label updates during the normal phase")
+expect(countdownLabel.Text == "03:54", "Replacement sign under Map.Runway updates during the normal phase")
 live.cash = catalog.getRebirthTier(1).requiredCash
 Base.rebirth(player)
 expect(#placedBobas:GetChildren() == 0 and live.rebirthMulti == 1.5, "Rebirth removes actual placed visuals")
@@ -2613,7 +2634,7 @@ do
 			return targetRoot
 		end,
 	}, { __index = State })
-	loadService("BaristaAIService").init(catalog, state, Runway, strideMap, strideAssets, spawned)
+	local swing = loadService("BaristaAIService").init(catalog, state, Runway, strideMap, strideAssets, spawned)
 	engine.RunService, engine.Players = mainRunService, mainPlayers
 
 	local r15 = spawned[catalog.Zones[1].id]
@@ -2675,6 +2696,30 @@ do
 		fallback:FindFirstChildWhichIsA("Motor6D", true),
 		"A jointless fallback stays jointless after animation steps"
 	)
+	do
+		local position = home.Position
+		local nearStun = r15:FindFirstChild("StunAlert", true)
+		local middleStun = r6:FindFirstChild("StunAlert", true)
+		local farStun = fallback:FindFirstChild("StunAlert", true)
+		r15:PivotTo(home * CFrame.new(1, 0, 0))
+		r6:PivotTo(home * CFrame.new(2, 0, 0))
+		fallback:PivotTo(home * CFrame.new(3, 0, 0))
+		reject(swing(position, 0.5, clock), "A swing with no Bobaristas in range misses")
+		expect(
+			swing(position, 4, clock) and nearStun.Enabled and not middleStun.Enabled and not farStun.Enabled,
+			"A swing stuns the nearest eligible Bobarista"
+		)
+		tick(1.01)
+		strideHeartbeat:Fire(0.05)
+		expect(
+			swing(position, 4, clock) and not nearStun.Enabled and middleStun.Enabled and not farStun.Enabled,
+			"A swing skips the immune Bobarista and stuns the nearest eligible one"
+		)
+		expect(
+			swing(position, 2.5, clock) and not nearStun.Enabled and not farStun.Enabled,
+			"An immune and a stunned Bobarista consume the swing when neither can be stunned"
+		)
+	end
 	r6Left:Destroy()
 	r15:Destroy()
 	strideHeartbeat:Fire(0.2)
@@ -2807,6 +2852,17 @@ function persistence.verify()
 			profile.arbitrary or profile.carrying or profile.lockedBy or profile.lockedAt,
 			"Unknown top-level fields and invalid lock metadata"
 		)
+		for _, id in { 12, false, "Sneakers", "UnknownGear", "TapiocaTrap" } do
+			local gearProfile = persistence.module.sanitize({
+				ownedGear = { UnknownGear = true, RunningShoes = "yes" },
+				equippedShoe = id,
+			})
+			reject(
+				gearProfile.equippedShoe or gearProfile.ownedGear.UnknownGear,
+				"Drops invalid or unowned shoe selections"
+			)
+			expect(gearProfile.ownedGear.RunningShoes == false, "Invalid shoe ownership default is false")
+		end
 		local badTables =
 			persistence.module.sanitize({ pedestals = 1, discovered = false, ownedGear = "gear", settings = 0 })
 		expect(
@@ -2835,8 +2891,13 @@ function persistence.verify()
 				and not state.tutorialDone
 				and state.ownedGear.BobaStrawBat
 				and state.ownedGear.TapiocaTrap
+				and state.ownedGear.Sneakers == false
+				and state.ownedGear.RunningShoes == false
+				and state.ownedGear.RocketBoots == false
+				and state.ownedGear.GalaxyKicks == false
+				and state.equippedShoe == nil
 				and state.settings.cameraShake,
-			"Partial saves load all defaults"
+			"Old saves load with starter hit gear, unowned shoes, and no equipped shoe"
 		)
 		advance(60)
 		data.autosave()
@@ -2846,6 +2907,7 @@ function persistence.verify()
 		state.pedestals = { { slot = 4, bobaId = "taro_pearl", mutation = "Rainbow", incomePerSec = 123 } }
 		state.discovered["taro_pearl:Rainbow"] = true
 		state.tutorialDone, state.ownedGear.TapiocaTrap, state.settings.cameraShake = true, false, false
+		state.ownedGear.RunningShoes, state.equippedShoe = true, "RunningShoes"
 		state.carrying, state.baseId = { bobaId = "taro_pearl", mutation = "Normal", pickupId = "runway" }, "Base_1"
 		data.autosave()
 		expect(
@@ -2892,6 +2954,8 @@ function persistence.verify()
 				and rejoined.discovered["taro_pearl:Rainbow"]
 				and rejoined.ownedGear.BobaStrawBat
 				and rejoined.ownedGear.TapiocaTrap == false
+				and rejoined.ownedGear.RunningShoes
+				and rejoined.equippedShoe == "RunningShoes"
 				and rejoined.settings.cameraShake == false
 				and #rejoined.pedestals == 1
 				and rejoined.pedestals[1].slot == 4
@@ -3233,6 +3297,8 @@ function persistence.verify()
 			rebirthLevel = 2,
 			pedestals = { { slot = 2, bobaId = "classic_milk_tea", mutation = "Gold" } },
 			tutorialDone = true,
+			ownedGear = { RunningShoes = true },
+			equippedShoe = "RunningShoes",
 		}
 		local resumeLoad = false
 		persistence.store.beforeUpdate = function()
@@ -3243,6 +3309,7 @@ function persistence.verify()
 		end
 		playerService.PlayerAdded:Fire(guest)
 		local state = State.getState(guest)
+		reject(guest.Backpack:FindFirstChild("TapiocaTrap"), "The trap Tool waits for the profile to load")
 		local base = assert(bases[state.baseId], "Restored player has a cafe base")
 		do
 			local pickup = pickupInZone()
@@ -3274,6 +3341,10 @@ function persistence.verify()
 			remotes.CollectCash.OnServerEvent:Fire(guest)
 			collectZone.Touched:Fire(guest.Character.PrimaryPart)
 			remotes.UpgradeSpeed.OnServerEvent:Fire(guest)
+			movePlayer(guest, base.SpawnPoint.Position)
+			remotes.BuyGear.OnServerEvent:Fire(guest, { gearId = "Sneakers" })
+			remotes.EquipGear.OnServerEvent:Fire(guest, { gearId = "Sneakers" })
+			reject(state.ownedGear.Sneakers or state.equippedShoe, "Gear requests are blocked while the profile loads")
 			remotes.Rebirth.OnServerEvent:Fire(guest)
 			local anchor = base.Pedestals.Pedestal_1.SlotAnchor
 			movePlayer(guest, anchor.Position)
@@ -3321,7 +3392,9 @@ function persistence.verify()
 			updates[guest].incomePerSec == income
 				and updates[guest].cashPerSecond == income
 				and state.rebirthMulti == 2
-				and guest.Character.Humanoid.WalkSpeed == catalog.getSpeedLevel(4).walkSpeed
+				and guest.Character.Humanoid.WalkSpeed == catalog.getSpeedLevel(4).walkSpeed * 1.25
+				and updates[guest].equippedShoe == "RunningShoes"
+				and updates[guest].ownedGear.RunningShoes
 				and updates[guest].tutorialDone,
 			"Bootstrap recalculates income and speed and syncs the restored tutorial state"
 		)
@@ -3330,6 +3403,22 @@ function persistence.verify()
 			sign.Enabled and sign:FindFirstChildOfClass("TextLabel").Text == "COLLECT $12",
 			"Restore updates the cash sign"
 		)
+		do
+			local oldCharacter = guest.Character
+			local oldTrapTool = guest.Backpack.TapiocaTrap
+			expect(oldTrapTool and oldTrapTool:IsA("Tool"), "Data load grants the owned trap Tool")
+			oldTrapTool.Parent = oldCharacter
+			guest.CharacterRemoving:Fire(oldCharacter)
+			reject(oldTrapTool.Parent, "Character removal destroys the equipped trap Tool")
+			local respawned = oldCharacter:Clone()
+			guest.Character = respawned
+			guest.CharacterAdded:Fire(respawned)
+			expect(
+				respawned.Humanoid.WalkSpeed == catalog.getSpeedLevel(4).walkSpeed * 1.25,
+				"Respawn reapplies equipped shoe speed"
+			)
+			expect(guest.Backpack.TapiocaTrap.Activated:ListenerCount() == 1, "Respawn grants a fresh trap Tool")
+		end
 		remotes.CollectCash.OnServerEvent:Fire(guest)
 		expect(state.cash == 12 and state.pendingCash == 0.5, "The first request after restore can collect saved cash")
 		tick(1.1)
@@ -3338,6 +3427,7 @@ function persistence.verify()
 		playerService.PlayerRemoving:Fire(guest)
 		table.remove(players, assert(table.find(players, guest)))
 		reject(State.getState(guest), "Bootstrap removes the leaving player state")
+		reject(guest.Backpack:FindFirstChild("TapiocaTrap"), "Player leave removes the trap Tool from the Backpack")
 		expect(
 			persistence.store.records[key].cash == 59
 				and not persistence.store.records[key].lockedBy
@@ -3392,6 +3482,313 @@ function persistence.verify()
 	end
 end
 
+function persistence.verifyGear()
+	local gearAssets = make("Folder", "Gear", assets)
+	local shoes = make("Folder", "Shoes", gearAssets)
+	for _, name in { "Sneakers", "RunningShoes", "RocketBoots", "GalaxyKicks" } do
+		make("Model", name, shoes)
+	end
+	local trapTemplate = make("Model", "TapiocaTrap", gearAssets)
+	trapTemplate:SetAttribute("VisualTestMarker", true)
+	local base = part("Base", trapTemplate, 6, 2, -7)
+	base.Size = Vector3.new(4, 0.4, 4)
+	base.CFrame *= CFrame.Angles(0.2, 0.3, 0.1)
+	base.PivotOffset = CFrame.new(0.5, -0.1, 0)
+	base.Anchored = false
+	base.CanCollide = false
+	base.CanTouch = true
+	base.CanQuery = true
+	local detail = part("Detail", make("Model", "Decoration", trapTemplate), 7, 3, -7)
+	detail.Anchored = false
+	detail.CanCollide = false
+	detail.CanTouch = true
+	detail.CanQuery = true
+	make("Script", "VisualScript", detail)
+	make("ModuleScript", "VisualModule", detail)
+	make("ProximityPrompt", "VisualPrompt", detail)
+
+	local shopper = makePlayer(210)
+	local carrierPlayer = makePlayer(211)
+	persistence.store.records.player_211 = { version = 1, ownedGear = { TapiocaTrap = false } }
+	playerService.PlayerAdded:Fire(shopper)
+	playerService.PlayerAdded:Fire(carrierPlayer)
+	local state = State.getState(shopper)
+	local carriedByVictim = State.getState(carrierPlayer)
+	local trapTool = shopper.Backpack.TapiocaTrap
+	expect(
+		trapTool
+			and trapTool:IsA("Tool")
+			and trapTool:FindFirstChild("Handle")
+			and trapTool.Activated:ListenerCount() == 1,
+		"The owned trap Tool comes from Assets.Tools and is wired once on spawn"
+	)
+	reject(carrierPlayer.Backpack:FindFirstChild("TapiocaTrap"), "Saved unowned trap is absent on spawn")
+
+	local buy, equip = remotes.BuyGear.OnServerEvent, remotes.EquipGear.OnServerEvent
+	local function request(remote: any, payload: any)
+		tick(0.2)
+		remote:Fire(shopper, payload)
+	end
+	local function checkSpeed(speed: number, label: string)
+		expect(
+			math.abs(shopper.Character.Humanoid.WalkSpeed - speed) < 0.001
+				and math.abs(updates[shopper].walkSpeed - speed) < 0.001,
+			label
+		)
+	end
+	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
+	state.cash = 499
+	request(buy, { gearId = "Sneakers" })
+	reject(state.ownedGear.Sneakers or state.cash ~= 499, "Cannot buy shoes without enough cash")
+	request(equip, { gearId = "Sneakers" })
+	reject(state.equippedShoe, "Cannot equip unowned shoes")
+	state.cash = 5000
+	for _, payload in { 7, "Sneakers", {}, { gearId = 7 }, { gearId = "Unknown" }, { gearId = "BobaStrawBat" } } do
+		request(buy, payload)
+		reject(state.cash ~= 5000 or state.ownedGear.Sneakers, "BuyGear rejects malformed or non-shoe request")
+	end
+	movePlayer(shopper, Vector3.new(0, 2, boundary + 3))
+	request(buy, { gearId = "Sneakers" })
+	reject(state.ownedGear.Sneakers or state.cash ~= 5000, "Cannot buy shoes on the runway")
+	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
+	request(buy, { gearId = "Sneakers" })
+	expect(
+		state.cash == 4500
+			and state.ownedGear.Sneakers
+			and updates[shopper].ownedGear.Sneakers
+			and toasts[shopper] == "Shoes purchased!",
+		"Cash purchase grants ownership, shows feedback and updates the snapshot"
+	)
+	buy:Fire(shopper, { gearId = "RunningShoes" })
+	reject(state.ownedGear.RunningShoes, "BuyGear rate-limits consecutive requests")
+	request(buy, { gearId = "Sneakers" })
+	expect(state.cash == 4500, "Buying an owned shoe leaves cash intact")
+	request(equip, { gearId = "Sneakers", walkSpeed = 1000 })
+	expect(updates[shopper].equippedShoe == "Sneakers", "EquipGear synchronizes the equipped shoe")
+	equip:Fire(shopper, {})
+	expect(state.equippedShoe == "Sneakers", "EquipGear rate-limits consecutive requests")
+	for _, payload in
+		{ 7, { gearId = false }, { gearId = "Unknown" }, { gearId = "TapiocaTrap" }, { gearId = "RocketBoots" } }
+	do
+		request(equip, payload)
+		expect(state.equippedShoe == "Sneakers", "EquipGear rejects bad types and unowned or non-shoe gear")
+	end
+	checkSpeed(16 * 1.1, "Equipping uses the server shoe multiplier")
+	remotes.UpgradeSpeed.OnServerEvent:Fire(shopper)
+	expect(state.speedLevel == 2, "Speed upgrades are available with shoes equipped")
+	local leveledSpeed = catalog.getSpeedLevel(2).walkSpeed
+	checkSpeed(leveledSpeed * 1.1, "Shoe multiplier stacks with speed level")
+	grabFromRunway(shopper, zoneId)
+	checkSpeed(leveledSpeed * 1.1 * 0.75, "Carry slowdown applies after the shoe multiplier")
+	Runway.dropCarriedBoba(shopper, "manual")
+	checkSpeed(leveledSpeed * 1.1, "Dropping removes carry slowdown")
+	state.cash = catalog.getRebirthTier(1).requiredCash
+	remotes.Rebirth.OnServerEvent:Fire(shopper)
+	expect(
+		state.cash == 0
+			and state.rebirthLevel == 1
+			and state.speedLevel == 2
+			and state.ownedGear.Sneakers
+			and state.equippedShoe == "Sneakers",
+		"Rebirth preserves owned and equipped shoes and speed level"
+	)
+	checkSpeed(leveledSpeed * 1.1, "Rebirth applies the equipped shoe speed")
+	request(equip, {})
+	reject(state.equippedShoe or updates[shopper].equippedShoe, "Empty equip payload unequips shoes")
+	checkSpeed(leveledSpeed, "Unequip restores speed-level movement")
+
+	local rig = activeBaristas[zoneId]
+	local home = runwayMap[zoneId].PatrolWaypoints.WP_1.Position
+	rig:PivotTo(CFrame.new(home + Vector3.new(0, 2, 0)))
+	local aggro = rig:FindFirstChild("AggroAlert", true)
+	local sleep = rig:FindFirstChild("SleepAlert", true)
+	local dizzy = rig:FindFirstChild("StunAlert", true)
+	local held = rig:FindFirstChild("TrapAlert", true)
+	local hip = rig.PrimaryPart.LeftHip
+	local testTraps = runtime.ActiveTraps
+	local steps = function(seconds: number)
+		tick(seconds)
+		heartbeat:Fire(0.2)
+	end
+	local attackerBat = shopper.Backpack.BobaStrawBat
+	attackerBat.Parent = shopper.Character
+	local secondBat = carrierPlayer.Backpack.BobaStrawBat
+	secondBat.Parent = carrierPlayer.Character
+	local otherZoneCarry =
+		{ bobaId = catalog.getBobasByZone(catalog.Zones[2].id)[1].id, mutation = "Normal", pickupId = "gear-test" }
+	local rigPos = rig:GetPivot().Position
+	movePlayer(shopper, rigPos + Vector3.new(-1, 0, 0))
+	movePlayer(carrierPlayer, rigPos + Vector3.new(6, 0, 0))
+	carriedByVictim.carrying = sample
+	steps(0.2)
+	steps(0.41)
+	expect(aggro.Enabled, "Bobarista chases the nearby carrier before either gear effect")
+	attackerBat.Activated:Fire()
+	expect(not carriedByVictim.carrying and not dizzy.Enabled, "A non-carrier bonks the player before the Bobarista")
+
+	tick(1.5)
+	carriedByVictim.carrying = sample
+	state.carrying = otherZoneCarry
+	attackerBat.Activated:Fire()
+	expect(
+		carriedByVictim.carrying
+			and dizzy.Enabled
+			and not aggro.Enabled
+			and rig.PrimaryPart.Anchored
+			and cframesMatch(hip.C0, CFrame.identity),
+		"A carrying attacker stuns the Bobarista first, stopping the rig and resting its stride"
+	)
+	movePlayer(carrierPlayer, rigPos + Vector3.new(3, 0, 0))
+	steps(0.4)
+	secondBat.Activated:Fire()
+	steps(0.59)
+	expect(carriedByVictim.carrying and dizzy.Enabled, "A stunned Bobarista cannot contact-bonk before one second")
+	movePlayer(carrierPlayer, rigPos + Vector3.new(6, 0, 0))
+	steps(0.011)
+	expect(aggro.Enabled and not dizzy.Enabled and not rig.PrimaryPart.Anchored, "At one second the chase resumes")
+	tick(0.5)
+	attackerBat.Activated:Fire()
+	expect(
+		not dizzy.Enabled and carriedByVictim.carrying,
+		"Stun immunity absorbs another hit during the next 1.5 seconds"
+	)
+	state.carrying, carriedByVictim.carrying = nil, nil
+	steps(1.001)
+	secondBat.Activated:Fire()
+	expect(dizzy.Enabled, "A Bobarista can be stunned again after immunity, even without a player target")
+	steps(1.001)
+	expect(sleep.Enabled and not dizzy.Enabled, "A stunned sleeping Bobarista resumes sleeping")
+
+	movePlayer(shopper, Vector3.new(0, 3, boundary - 1))
+	trapTool.Parent = shopper.Character
+	trapTool.Activated:Fire()
+	reject(testTraps:FindFirstChild("TapiocaTrap"), "Trap placement requires the runway")
+	movePlayer(shopper, home + Vector3.new(30, 3, 0))
+	trapTool.Activated:Fire()
+	reject(testTraps:FindFirstChild("TapiocaTrap"), "Trap placement requires floor under the player")
+	local feet = home + Vector3.new(1, 0, -1)
+	movePlayer(shopper, feet + Vector3.new(0, 3, 0))
+	shopper.Character.Humanoid.Health = 0
+	trapTool.Activated:Fire()
+	reject(testTraps:FindFirstChild("TapiocaTrap"), "Dead players cannot place traps")
+	shopper.Character.Humanoid.Health = 100
+	trapTool.Parent = shopper.Backpack
+	trapTool.Activated:Fire()
+	reject(testTraps:FindFirstChild("TapiocaTrap"), "A trap in the Backpack cannot be activated")
+	trapTool.Parent = shopper.Character
+	trapTool.Activated:Fire()
+	local pad = testTraps:FindFirstChild("TapiocaTrap")
+	expect(
+		pad
+			and pad:IsA("Model")
+			and pad ~= trapTemplate
+			and pad:GetAttribute("VisualTestMarker")
+			and pad.PrimaryPart == pad.Base
+			and pad.Decoration:FindFirstChild("Detail"),
+		"Placement clones Assets.Gear.TapiocaTrap and uses Base when PrimaryPart is unset"
+	)
+	local floor = runwayMap[zoneId].Floor
+	expect(
+		cframesMatch(
+			pad.Base.CFrame * CFrame.new(0, -pad.Base.Size.Y / 2, 0),
+			CFrame.new(feet.X, floor.Position.Y + floor.Size.Y / 2, feet.Z)
+		),
+		"The bottom of Base sits flat on the runway floor at the player's feet"
+	)
+	for _, instance in pad:GetDescendants() do
+		if instance:IsA("BasePart") then
+			expect(
+				instance.Anchored and not instance.CanCollide and not instance.CanTouch and not instance.CanQuery,
+				instance.Name .. " is anchored and excluded from collisions, touches and queries"
+			)
+		end
+	end
+	reject(
+		pad:FindFirstChildWhichIsA("LuaSourceContainer", true) or pad:FindFirstChildWhichIsA("ProximityPrompt", true),
+		"The placed clone strips scripts and prompts"
+	)
+	steps(12.01)
+	trapTool.Activated:Fire()
+	expect(
+		sleep.Enabled and #testTraps:GetChildren() == 1 and pad.Parent == testTraps,
+		"Sleeping Bobaristas leave traps alone and owners can only place one"
+	)
+	steps(7.98)
+	expect(pad.Parent == testTraps, "Untriggered traps remain before 20 seconds")
+	steps(0.011)
+	reject(testTraps:FindFirstChild("TapiocaTrap"), "Untriggered traps despawn after 20 seconds")
+
+	trapTemplate.Parent = nil
+	local placedAt = clock
+	trapTool.Activated:Fire()
+	pad = testTraps:FindFirstChild("TapiocaTrap")
+	expect(
+		pad and pad:IsA("Part") and pad:FindFirstChildWhichIsA("TextLabel", true).Text == "TAPIOCA TRAP",
+		"Missing Assets.Gear.TapiocaTrap falls back to a labeled pad with the held Tool template present"
+	)
+	carriedByVictim.carrying = sample
+	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(6, 0, 0))
+	steps(0.2)
+	expect(aggro.Enabled and pad.Parent == testTraps, "Asleep Bobarista wakes before it can trigger a trap")
+	state.carrying =
+		{ bobaId = catalog.getBobasByZone(catalog.Zones[2].id)[1].id, mutation = "Normal", pickupId = "gear-test" }
+	attackerBat.Activated:Fire()
+	state.carrying = nil
+	expect(dizzy.Enabled, "Bat freezes the chasing Bobarista on the active pad")
+	steps(0.2)
+	expect(
+		held.Enabled and not dizzy.Enabled and #testTraps:GetChildren() == 0,
+		"A chasing Bobarista triggers and consumes the nearby trap during a stun"
+	)
+	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(3, 0, 0))
+	steps(2.51)
+	expect(
+		carriedByVictim.carrying and held.Enabled and rig.PrimaryPart.Anchored,
+		"Trap holds past the stun deadline and prevents contact-bonks"
+	)
+	secondBat.Activated:Fire()
+	steps(0.48)
+	expect(held.Enabled and carriedByVictim.carrying, "The trap still holds just before three seconds")
+	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(6, 0, 0))
+	steps(0.02)
+	expect(
+		aggro.Enabled and not held.Enabled and not dizzy.Enabled and not rig.PrimaryPart.Anchored,
+		"The rig resumes chasing when the trap expires because the bat did not stun it while trapped"
+	)
+
+	tick(placedAt + 11.99 - clock)
+	trapTool.Activated:Fire()
+	reject(testTraps:FindFirstChild("TapiocaTrap"), "A consumed trap still imposes a 12-second placement cooldown")
+	tick(0.02)
+	trapTool.Activated:Fire()
+	expect(testTraps:FindFirstChild("TapiocaTrap"), "Trap can be replaced after cooldown")
+	tick(8)
+	expect(#testTraps:GetChildren() == 1, "The old trap's despawn callback cannot remove its replacement")
+	carriedByVictim.carrying = nil
+	rig:PivotTo(CFrame.new(home + Vector3.new(8, 2, 0)))
+	steps(0.2)
+	expect(
+		not aggro.Enabled and not sleep.Enabled and not held.Enabled,
+		"A Bobarista away from its nest starts returning"
+	)
+	rig:PivotTo(CFrame.new(feet + Vector3.new(4, 2, 0)))
+	steps(0.2)
+	expect(held.Enabled and #testTraps:GetChildren() == 0, "Returning Bobaristas also trigger traps")
+	steps(4)
+	trapTool.Activated:Fire()
+	expect(#testTraps:GetChildren() == 1, "Owner has an active trap before leaving")
+
+	playerService.PlayerRemoving:Fire(shopper)
+	playerService.PlayerRemoving:Fire(carrierPlayer)
+	table.remove(players, assert(table.find(players, shopper)))
+	table.remove(players, assert(table.find(players, carrierPlayer)))
+	expect(#testTraps:GetChildren() == 0, "Owner leave removes the active trap")
+	reject(trapTool.Parent, "Owner leave removes the equipped trap Tool")
+	gearAssets:Destroy()
+	trapTemplate:Destroy()
+end
+
+persistence.verifyGear()
 persistence.verify()
 
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")

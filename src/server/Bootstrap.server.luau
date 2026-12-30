@@ -34,6 +34,7 @@ local DataService = require(script.Parent.DataService)
 local Base = require(script.Parent.BaseService)
 local Runway = require(script.Parent.RunwayService)
 local Baristas = require(script.Parent.BaristaAIService)
+local Gear = require(script.Parent.GearService)
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 
 local function getRemote(name: string): RemoteEvent
@@ -44,13 +45,15 @@ end
 
 assert(runtime and activeBobas and activeBaristas, "Expected runtime folders")
 local placedBobas = assert(ensureFolder(runtime, "PlacedBobas"))
+local activeTraps = assert(ensureFolder(runtime, "ActiveTraps"))
 local map = assert(Workspace:FindFirstChild("Map"))
 local assets = assert(ReplicatedStorage:FindFirstChild("Assets"))
 
 PlayerState.init(Catalog, getRemote("StateSync"), getRemote("Toast"))
 Base.init(Catalog, PlayerState, Runway, map, placedBobas)
 Runway.init(Catalog, PlayerState, map, assets, activeBobas)
-Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas)
+Gear.init(PlayerState, map, assets, activeTraps, Runway.getTrapFloor)
+Runway.setBaristaSwing(Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas, Gear.consumeTrapAt))
 local data = DataService.new()
 if game.BindToClose then
 	game:BindToClose(data.onBindToClose)
@@ -68,6 +71,7 @@ local function addPlayer(player: Player)
 
 	local function characterAdded(character: Model)
 		task.spawn(Runway.onCharacterAdded, player, character)
+		task.spawn(Gear.giveTrap, player, character)
 		task.spawn(function()
 			character:WaitForChild("HumanoidRootPart", 5)
 			if player.Character == character and PlayerState.getState(player) then
@@ -81,6 +85,7 @@ local function addPlayer(player: Player)
 		player.CharacterAdded:Connect(characterAdded),
 		player.CharacterRemoving:Connect(function(character)
 			Runway.onCharacterRemoving(player, character)
+			Gear.onCharacterRemoving(player, character)
 		end),
 	}
 	if player.Character then
@@ -107,6 +112,9 @@ local function addPlayer(player: Player)
 			PlayerState.sendToast(player, "Couldn't load your save. Progress won't be saved this session.", "warning")
 		end
 		PlayerState.finishLoading(player)
+		if player.Character then
+			Gear.giveTrap(player, player.Character)
+		end
 	end)
 end
 
@@ -125,6 +133,7 @@ local function removePlayer(player: Player)
 	connections[player] = nil
 	requests[player] = nil
 	Runway.removePlayer(player)
+	Gear.removePlayer(player)
 	Base.removePlayer(player, state)
 	PlayerState.removePlayer(player)
 end
@@ -198,6 +207,8 @@ end
 
 connectTableAction("SellBoba", Base.sellBoba)
 connectTableAction("ShakeBobas", Base.shakeBobas)
+connectTableAction("BuyGear", Gear.buyGear)
+connectTableAction("EquipGear", Gear.equipGear)
 connectAction("DropBoba", function(player)
 	Runway.dropCarriedBoba(player, "manual")
 end)

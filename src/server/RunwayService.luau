@@ -63,6 +63,8 @@ local playerState: StateService
 local map: Instance
 local activeBobas: Folder
 local assets: Instance
+local rushHourSign: Instance?
+local swingAtBarista: ((Vector3, number, number) -> boolean)?
 local players: Players
 
 local zones: { Zone } = {}
@@ -133,8 +135,24 @@ function RunwayService.formatRushHourCountdown(remainingSeconds: number, isRushH
 	)
 end
 
-local function updateRushHourSign(runway: Instance?, remaining: number, isRushHour: boolean)
-	local sign = runway and runway:FindFirstChild("RushHourSign")
+local function signIsParented(sign: Instance): boolean
+	return sign.Parent ~= nil
+end
+
+local function updateRushHourSign(remaining: number, isRushHour: boolean)
+	local sign = rushHourSign
+	if sign then
+		-- The verifier invalidates destroyed Instance handles.
+		local ok, parented = pcall(signIsParented, sign)
+		if not ok or not parented then
+			sign = nil
+		end
+	end
+	if not sign then
+		local runway = map:FindFirstChild("Runway")
+		sign = map:FindFirstChild("RushHourSign") or (runway and runway:FindFirstChild("RushHourSign"))
+		rushHourSign = sign
+	end
 	local label = sign and sign:FindFirstChild("CountdownLabel", true)
 	if label and not (label:IsA("TextLabel") or label:IsA("TextButton")) then
 		label = label:FindFirstChildWhichIsA("TextLabel", true)
@@ -624,7 +642,7 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	playerState.sendToast(player, "Place your Boba on an empty pedestal at your cafe.", "success")
 end
 
-local function dropSpot(position: Vector3): (Zone?, CFrame?)
+local function dropSpot(position: Vector3, requireFloor: boolean?): (Zone?, CFrame?)
 	local safeZoneZ = playerState.getSafeZoneZ(map)
 	local bestZone: Zone?
 	local bestPoint: Vector3?
@@ -634,6 +652,9 @@ local function dropSpot(position: Vector3): (Zone?, CFrame?)
 		local point: Vector3?
 		if floor and size then
 			local offset = floor:PointToObjectSpace(position)
+			if requireFloor and (math.abs(offset.X) > size.X / 2 or math.abs(offset.Z) > size.Z / 2) then
+				continue
+			end
 			point = floor:PointToWorldSpace(
 				Vector3.new(
 					math.clamp(offset.X, -size.X / 2, size.X / 2),
@@ -641,12 +662,18 @@ local function dropSpot(position: Vector3): (Zone?, CFrame?)
 					math.clamp(offset.Z, -size.Z / 2, size.Z / 2)
 				)
 			)
-		elseif zone.pads[1] then
+		elseif not requireFloor and zone.pads[1] then
 			local pad = zone.pads[1]
 			point = (pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0)).Position
 		end
 		if point then
-			point = Vector3.new(point.X, point.Y, math.max(point.Z, safeZoneZ + 1))
+			if requireFloor then
+				if not playerState.isOnRunway(point.Z, safeZoneZ) then
+					continue
+				end
+			else
+				point = Vector3.new(point.X, point.Y, math.max(point.Z, safeZoneZ + 1))
+			end
 			local distance = (Vector3.new(position.X, point.Y, position.Z) - point).Magnitude
 			if distance < bestDistance then
 				bestDistance = distance
@@ -656,6 +683,11 @@ local function dropSpot(position: Vector3): (Zone?, CFrame?)
 		end
 	end
 	return bestZone, if bestPoint then CFrame.new(bestPoint) else nil
+end
+
+function RunwayService.getTrapFloor(position: Vector3): CFrame?
+	local _, frame = dropSpot(position, true)
+	return frame
 end
 
 local DROP_MESSAGES = {
@@ -743,6 +775,10 @@ function RunwayService.dropCarriedBoba(
 	return true
 end
 
+function RunwayService.setBaristaSwing(handler: (Vector3, number, number) -> boolean)
+	swingAtBarista = handler
+end
+
 local function swingBat(player: Player, tool: Tool)
 	local root = playerState.getLivingRoot(player)
 	if not root or not playerState.isReady(player) or tool.Parent ~= player.Character or bats[player] ~= tool then
@@ -786,6 +822,12 @@ local function swingBat(player: Player, tool: Tool)
 			})
 		then
 			target, targetRoot, distance = other, otherRoot, separation
+		end
+	end
+	local attacker = playerState.getState(player)
+	if (not target or (attacker and attacker.carrying)) and swingAtBarista then
+		if swingAtBarista(root.Position, BONK_DISTANCE, now) then
+			return
 		end
 	end
 	if target and targetRoot and RunwayService.dropCarriedBoba(target, "bonk", targetRoot.CFrame, BONK_LOCKOUT) then
@@ -897,6 +939,7 @@ function RunwayService.init(
 	map = worldMap
 	assets = assetRoot
 	activeBobas = pickupFolder
+	rushHourSign = nil
 	players = game:GetService("Players")
 
 	local runway = map:FindFirstChild("Runway")
@@ -922,7 +965,7 @@ function RunwayService.init(
 	playerState.setRushHourProvider(function()
 		return RunwayService.rushHourAt(os.clock() - cycleStartedAt)
 	end)
-	updateRushHourSign(runway, NORMAL_SECONDS, false)
+	updateRushHourSign(NORMAL_SECONDS, false)
 	fillZones(false)
 	task.spawn(function()
 		local lastSpawn = cycleStartedAt
@@ -931,7 +974,7 @@ function RunwayService.init(
 			task.wait(1)
 			local now = os.clock()
 			local remaining, isRushHour = RunwayService.rushHourAt(now - cycleStartedAt)
-			updateRushHourSign(runway, remaining, isRushHour)
+			updateRushHourSign(remaining, isRushHour)
 			if isRushHour ~= wasRushHour then
 				wasRushHour = isRushHour
 				for _, player in players:GetPlayers() do

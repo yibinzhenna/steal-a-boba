@@ -1,5 +1,12 @@
 --!strict
 
+local GearCatalog = require(game:GetService("ReplicatedStorage").Shared.GearCatalog)
+
+local bat = GearCatalog.getGear("BobaStrawBat")
+local trap = GearCatalog.getGear("TapiocaTrap")
+local STUN_SECONDS = assert(bat and bat.kind == "hit" and bat.stunSeconds, "Missing bat stun duration")
+local TRAP_SECONDS = assert(trap and trap.kind == "hit" and trap.trapSeconds, "Missing trap hold duration")
+
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type StateService = typeof(require(script.Parent.PlayerStateService))
 type Runway = typeof(require(script.Parent.RunwayService))
@@ -7,6 +14,7 @@ type Runway = typeof(require(script.Parent.RunwayService))
 type Carrier = { player: Player, position: Vector3, carrying: boolean, originZoneId: string? }
 type Zone = { id: string, position: Vector3, minZ: number?, maxZ: number? }
 type BaristaState = "sleeping" | "chasing" | "returning"
+type FreezeEffect = "stunned" | "trapped"
 type StrideJoint = { motor: Motor6D, restC0: CFrame, spaced: boolean }
 type StrideJoints = {
 	leftHip: StrideJoint?,
@@ -22,6 +30,13 @@ type Barista = {
 	humanoid: Humanoid?,
 	aggroAlert: BillboardGui?,
 	sleepAlert: BillboardGui?,
+	stunAlert: BillboardGui?,
+	trapAlert: BillboardGui?,
+	root: BasePart?,
+	frozenRoot: BasePart?,
+	freezeEffect: FreezeEffect?,
+	stunnedUntil: number,
+	trappedUntil: number,
 	state: BaristaState,
 	homePosition: Vector3,
 	homeCFrame: CFrame,
@@ -34,6 +49,7 @@ type Barista = {
 
 local STEP_INTERVAL = 0.2
 local WAKE_DELAY = 0.4
+local STUN_IMMUNITY = 1.5
 local BONK_DISTANCE = 5
 local BONK_COOLDOWN = 1.5
 local TUMBLE_DURATION = 0.6
@@ -286,16 +302,18 @@ local function poseJoint(model: Model, joint: StrideJoint?, angle: number, torso
 	end
 end
 
-local function animateStride(barista: Barista, delta: number, now: number)
+local function animateStride(barista: Barista, delta: number, now: number, resting: boolean?)
 	local joints = barista.strideJoints
 	local model = barista.model
 	if not joints then
 		return
 	end
 	local wakeUntil = barista.wakeUntil
-	local waking = barista.state == "chasing" and wakeUntil ~= nil and now < wakeUntil
-	local state = barista.state
-	if not waking then
+	local state = if resting then "sleeping" else barista.state
+	local waking = state == "chasing" and wakeUntil ~= nil and now < wakeUntil
+	if resting then
+		barista.stridePhase = 0
+	elseif not waking then
 		barista.stridePhase = (barista.stridePhase + delta * PHASE_SPEED[state]) % STRIDE_CYCLE
 	end
 	local hip, arm, lean, head = strideAngles(barista.stridePhase, state, waking)
@@ -305,6 +323,51 @@ local function animateStride(barista: Barista, delta: number, now: number)
 	poseJoint(model, joints.rightShoulder, arm)
 	poseJoint(model, joints.torso, lean, true)
 	poseJoint(model, joints.neck, head)
+end
+
+local function updateFreeze(barista: Barista, now: number): boolean
+	local effect: FreezeEffect? = if now < barista.trappedUntil
+		then "trapped"
+		elseif now < barista.stunnedUntil then "stunned"
+		else nil
+	local previous = barista.freezeEffect
+	if effect == previous then
+		return effect ~= nil
+	end
+	barista.freezeEffect = effect
+
+	if effect and not previous then
+		local root = barista.root
+		if root and not root.Anchored then
+			root.Anchored = true
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			barista.frozenRoot = root
+		end
+		animateStride(barista, 0, now, true)
+	elseif not effect then
+		local root = barista.frozenRoot
+		barista.frozenRoot = nil
+		if root then
+			root.Anchored = false
+			if root:CanSetNetworkOwnership() then
+				root:SetNetworkOwner(nil)
+			end
+		end
+	end
+	if barista.stunAlert then
+		barista.stunAlert.Enabled = effect == "stunned"
+	end
+	if barista.trapAlert then
+		barista.trapAlert.Enabled = effect == "trapped"
+	end
+	if barista.aggroAlert then
+		barista.aggroAlert.Enabled = effect == nil and barista.state == "chasing"
+	end
+	if barista.sleepAlert then
+		barista.sleepAlert.Enabled = effect == nil and barista.state == "sleeping"
+	end
+	return effect ~= nil
 end
 
 local function hasParent(model: Model): boolean
@@ -365,12 +428,16 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 	local adornee = if head and head:IsA("BasePart")
 		then head
 		else model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
-	local aggroAlert, sleepAlert
+	local aggroAlert, sleepAlert, stunAlert, trapAlert
 	if adornee then
 		aggroAlert =
 			createAlert(adornee, "AggroAlert", "!", Color3.fromRGB(255, 84, 68), UDim2.fromOffset(48, 48), false)
 		sleepAlert =
 			createAlert(adornee, "SleepAlert", "ZZZ", Color3.fromRGB(110, 210, 255), UDim2.fromOffset(72, 40), true)
+		stunAlert =
+			createAlert(adornee, "StunAlert", "@_@", Color3.fromRGB(255, 218, 108), UDim2.fromOffset(72, 34), false)
+		trapAlert =
+			createAlert(adornee, "TrapAlert", "TRAPPED", Color3.fromRGB(255, 196, 140), UDim2.fromOffset(96, 30), false)
 	end
 	return {
 		zone = { id = zone.Name, position = homePosition, minZ = minZ, maxZ = maxZ },
@@ -378,6 +445,11 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 		humanoid = if rigged then humanoid else nil,
 		aggroAlert = aggroAlert,
 		sleepAlert = sleepAlert,
+		stunAlert = stunAlert,
+		trapAlert = trapAlert,
+		root = if rigged and root and root:IsA("BasePart") then root else nil,
+		stunnedUntil = -math.huge,
+		trappedUntil = -math.huge,
 		state = "sleeping",
 		homePosition = homePosition,
 		homeCFrame = homeCFrame,
@@ -444,8 +516,9 @@ function BaristaAIService.init(
 	runway: Runway,
 	map: Instance,
 	assets: Instance,
-	folder: Folder
-)
+	folder: Folder,
+	consumeTrapAt: ((Vector3, number) -> boolean)?
+): (Vector3, number, number) -> boolean
 	playerState = stateService
 	local players = game:GetService("Players")
 	local runService = game:GetService("RunService")
@@ -470,7 +543,7 @@ function BaristaAIService.init(
 		local now = os.clock()
 		if elapsed < STEP_INTERVAL then
 			for _, barista in baristas do
-				if barista.strideJoints and isSpawned(barista.model) then
+				if isSpawned(barista.model) and not updateFreeze(barista, now) and barista.strideJoints then
 					animateStride(barista, delta, now)
 				end
 			end
@@ -499,6 +572,17 @@ function BaristaAIService.init(
 				continue
 			end
 			barista.zone.position = barista.model:GetPivot().Position
+			if
+				consumeTrapAt
+				and barista.state ~= "sleeping"
+				and now >= barista.trappedUntil
+				and consumeTrapAt(barista.zone.position, now)
+			then
+				barista.trappedUntil = now + TRAP_SECONDS
+			end
+			if updateFreeze(barista, now) then
+				continue
+			end
 			local target, distance = BaristaAIService.decideTarget(barista.zone, carriers, safeZoneZ)
 			if target and BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt) then
 				if runway.dropCarriedBoba(target.player, "barista", CFrame.new(target.position), BONK_COOLDOWN) then
@@ -536,6 +620,29 @@ function BaristaAIService.init(
 			animateStride(barista, delta, now)
 		end
 	end)
+
+	-- Bobaristas in range still use up the hit when none can be stunned.
+	return function(position: Vector3, radius: number, now: number): boolean
+		local inRange = false
+		local nearest: Barista?
+		local minDistance = radius
+		for _, barista in baristas do
+			if isSpawned(barista.model) then
+				local distance = (barista.model:GetPivot().Position - position).Magnitude
+				if distance <= minDistance then
+					inRange = true
+					if now >= barista.trappedUntil and now >= barista.stunnedUntil + STUN_IMMUNITY then
+						nearest, minDistance = barista, distance
+					end
+				end
+			end
+		end
+		if nearest then
+			nearest.stunnedUntil = now + STUN_SECONDS
+			updateFreeze(nearest, now)
+		end
+		return inRange
+	end
 end
 
 return BaristaAIService

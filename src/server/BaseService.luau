@@ -634,6 +634,7 @@ function BaseService.rebirth(player: Player)
 	end
 	local reborn, message = BaseService.rebirthState(state)
 	if reborn then
+		playerState.applyWalkSpeed(player)
 		clearPlaced(player)
 		local base = getOwnedBase(player, state.baseId)
 		if base then
