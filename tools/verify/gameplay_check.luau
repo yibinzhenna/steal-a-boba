@@ -3899,13 +3899,32 @@ function persistence.verifyGear()
 	steps(1.001)
 	expect(sleep.Enabled and not dizzy.Enabled, "A stunned sleeping Bobarista resumes sleeping")
 
+	local trapToastCount = toastCounts[shopper] or 0
+	local function expectTrapWarning(message: string)
+		trapToastCount += 1
+		expect(
+			toastCounts[shopper] == trapToastCount
+				and toasts[shopper] == message
+				and shopper:GetAttribute("ToastKind") == "warning",
+			"Trap rejection sends one warning: " .. message
+		)
+	end
+
 	movePlayer(shopper, Vector3.new(0, 3, boundary - 1))
 	trapTool.Parent = shopper.Character
 	trapTool.Activated:Fire()
 	reject(testTraps:FindFirstChild("TapiocaTrap"), "Trap placement requires the runway")
+	expectTrapWarning("Tapioca Traps can only be placed on the runway.")
+	tick(1)
+	trapTool.Activated:Fire()
 	movePlayer(shopper, home + Vector3.new(30, 3, 0))
 	trapTool.Activated:Fire()
+	expect(toastCounts[shopper] == trapToastCount, "Repeated trap rejections share a two-second warning limit")
+	tick(1.01)
+	trapTool.Activated:Fire()
 	reject(testTraps:FindFirstChild("TapiocaTrap"), "Trap placement requires floor under the player")
+	expectTrapWarning("Can't place a Tapioca Trap here.")
+	tick(2.01)
 	local feet = home + Vector3.new(1, 0, -1)
 	movePlayer(shopper, feet + Vector3.new(0, 3, 0))
 	shopper.Character.Humanoid.Health = 0
@@ -3915,8 +3934,10 @@ function persistence.verifyGear()
 	trapTool.Parent = shopper.Backpack
 	trapTool.Activated:Fire()
 	reject(testTraps:FindFirstChild("TapiocaTrap"), "A trap in the Backpack cannot be activated")
+	expect(toastCounts[shopper] == trapToastCount, "Invalid trap activations stay silent")
 	trapTool.Parent = shopper.Character
 	trapTool.Activated:Fire()
+	expect(toastCounts[shopper] == trapToastCount, "Successful trap placement sends no rejection warning")
 	local pad = testTraps:FindFirstChild("TapiocaTrap")
 	expect(
 		pad
@@ -3949,6 +3970,7 @@ function persistence.verifyGear()
 	)
 	steps(12.01)
 	trapTool.Activated:Fire()
+	expectTrapWarning("Your Tapioca Trap is still active.")
 	expect(
 		sleep.Enabled and #testTraps:GetChildren() == 1 and pad.Parent == testTraps,
 		"Sleeping Bobaristas leave traps alone and owners can only place one"
@@ -3999,9 +4021,11 @@ function persistence.verifyGear()
 	tick(placedAt + 11.99 - clock)
 	trapTool.Activated:Fire()
 	reject(testTraps:FindFirstChild("TapiocaTrap"), "A consumed trap still imposes a 12-second placement cooldown")
+	expectTrapWarning("Your Tapioca Trap is recharging.")
 	tick(0.02)
 	trapTool.Activated:Fire()
 	expect(testTraps:FindFirstChild("TapiocaTrap"), "Trap can be replaced after cooldown")
+	expect(toastCounts[shopper] == trapToastCount, "Successful placement after cooldown sends no rejection warning")
 	tick(8)
 	expect(#testTraps:GetChildren() == 1, "The old trap's despawn callback cannot remove its replacement")
 	carriedByVictim.carrying = nil
