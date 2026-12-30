@@ -139,8 +139,7 @@ local function cloneSeatLock(anchor: BasePart): Model?
 			instance.CanQuery = false
 		end
 	end
-	local anchorTop = (anchor.CFrame * CFrame.new(0, anchor.Size.Y / 2, 0)).Position
-	lock:PivotTo(CFrame.new(anchorTop))
+	lock:PivotTo(anchor.CFrame * CFrame.new(0, anchor.Size.Y / 2, 0))
 	lock.Parent = placedBobas
 	return lock
 end
@@ -1133,6 +1132,7 @@ end
 local function prepareUnlockPrompt(id: string, slot: number, anchor: BasePart, cost: number): ProximityPrompt
 	local label = string.format("Seat %d - $%d,%03d", slot, math.floor(cost / 1000), cost % 1000)
 	local prompt = prepareSlotPrompt(anchor, "UnlockPrompt", "Unlock Seat", label)
+	prompt.HoldDuration = 0.75
 	prompt.Triggered:Connect(function(player: Player)
 		if owners[id] ~= player then
 			return

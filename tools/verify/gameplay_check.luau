@@ -8051,6 +8051,7 @@ function persistence.verifySeatPurchases()
 					and prompt.Parent == point
 					and prompt.ActionText == "Unlock Seat"
 					and prompt.ObjectText == "Seat " .. slot .. " - $" .. prices[slot - 4]
+					and prompt.HoldDuration == 0.75
 					and prompt.MaxActivationDistance == 10,
 				"Seat " .. slot .. " has the configured unlock prompt"
 			)
@@ -8071,14 +8072,14 @@ function persistence.verifySeatPurchases()
 		expect(#current == 10 - unlocked, "There is one lock per locked seat")
 		for slot = unlocked + 1, 10 do
 			local partAnchor = anchor(slot)
-			local top = (partAnchor.CFrame * CFrame.new(0, partAnchor.Size.Y / 2, 0)).Position
+			local top = partAnchor.CFrame * CFrame.new(0, partAnchor.Size.Y / 2, 0)
 			local matches = 0
 			for _, lock in current do
-				if cframesMatch(lock:GetPivot(), CFrame.new(top)) then
+				if cframesMatch(lock:GetPivot(), top) then
 					matches += 1
 				end
 			end
-			expect(matches == 1, "Seat " .. slot .. " has an upright, forward-facing lock at the anchor top")
+			expect(matches == 1, "Seat " .. slot .. " has a lock at the anchor top with the anchor's rotation")
 		end
 		return current
 	end
@@ -8276,6 +8277,9 @@ function persistence.verifySeatPurchases()
 	detail.Anchored, detail.CanCollide, detail.CanTouch, detail.CanQuery = false, true, true, true
 	make("Script", "TemplateScript", detail)
 	make("ProximityPrompt", "TemplatePrompt", detail)
+	local rotatedAnchor = anchor(6)
+	local originalCFrame = rotatedAnchor.CFrame
+	rotatedAnchor.CFrame *= CFrame.Angles(math.rad(15), math.rad(30), 0)
 	Base.restorePedestals(guest)
 	for _, lock in checkLocks(5) do
 		for _, partInstance in { lock.PrimaryPart, lock.Detail } do
@@ -8293,6 +8297,7 @@ function persistence.verifySeatPurchases()
 			"Lock strips template scripts and prompts"
 		)
 	end
+	rotatedAnchor.CFrame = originalCFrame
 	local oldLocks = locks()
 	Base.restorePedestals(guest)
 	for _, lock in oldLocks do
