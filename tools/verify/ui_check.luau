@@ -2228,8 +2228,36 @@ local function checkUrgency(
 	local edge = query(gui, "Name", "UrgencyEdgeTop")
 	assert(gui.DisplayOrder == -1 and (hudGui.DisplayOrder or 0) == 0, "open modals must layer above urgency")
 	assert(not gui.ResetOnSpawn and not banner.Visible and not drop.Visible, "urgency must persist and start hidden")
-	assert(banner.Text == "RUN!!" and query(banner, "ClassName", "UIStroke").Thickness >= 3, "RUN!! pill style")
-	query(banner, "ClassName", "UICorner")
+	assert(banner.Text == "RUN!!", "runway banner copy")
+	local function checkChaseText(label: any, minThickness: number, maxThickness: number): any
+		assert(label.BackgroundTransparency == 1, label.Name .. " must have a transparent background")
+		assert(label.TextColor3 == roblox.Color3.fromRGB(235, 40, 40), label.Name .. " must use red text")
+		assert(label.Font == roblox.Enum.Font.FredokaOne, label.Name .. " must use FredokaOne")
+		assert(label.TextStrokeTransparency == 1, label.Name .. " must disable the legacy text stroke")
+		local stroke = query(label, "ClassName", "UIStroke")
+		assert(
+			stroke.ApplyStrokeMode == roblox.Enum.ApplyStrokeMode.Contextual
+				and math.max(stroke.Color.R, stroke.Color.G, stroke.Color.B) < 0.15
+				and stroke.Thickness >= minThickness
+				and stroke.Thickness <= maxThickness,
+			label.Name .. " must use a dark contextual text stroke"
+		)
+		for _, child in label:GetChildren() do
+			assert(
+				(child.ClassName ~= "UIStroke" or child == stroke)
+					and child.ClassName ~= "UICorner"
+					and child.ClassName ~= "UIGradient"
+					and child.ClassName ~= "UIScale",
+				label.Name .. " must only style the text"
+			)
+		end
+		checkReadable(label)
+		return stroke
+	end
+	local bannerStroke = checkChaseText(banner, 2, 3)
+	checkChaseText(badge, 2, 2)
+	assert(query(banner, "ClassName", "UITextSizeConstraint").MaxTextSize >= 40, "RUN!! must use large text")
+	assert(query(badge, "ClassName", "UITextSizeConstraint").MaxTextSize == 16, "chase badge must keep smaller text")
 	assert(
 		drop.Text == "Drop" and drop.Active and drop.Interactable and drop.Font == roblox.Enum.Font.GothamBlack,
 		"Drop button style and input"
@@ -2342,6 +2370,13 @@ local function checkUrgency(
 		badge.Visible and tostring(badge.Text) == "BOBARISTA CHASING! 45m",
 		"chase badge must round the distance inside 45 studs"
 	)
+	local initialThickness = bannerStroke.Thickness
+	now = 0.12
+	step(0)
+	checkChaseText(banner, 2, 3)
+	checkChaseText(badge, 2, 2)
+	assert(badge.Visible and bannerStroke.Thickness > initialThickness, "RUN!! text stroke must pulse")
+	now = 0
 	part.Position = root.Position + vector(39, 0, 0)
 	step(1)
 	assert(camera.CFrame ~= pose, "micro-shake must start inside 40 studs")
@@ -2405,8 +2440,6 @@ local function checkUrgency(
 	for _, layer in { hudLayer, menu, footer, messages, query(hudGui, "Name", "Modals") } do
 		assert(layer.BackgroundTransparency == 1 and layer.Active == false, "HUD layers must let Drop receive taps")
 	end
-	checkReadable(banner)
-	checkReadable(badge)
 	local tutorial = rect(query(hudLayer, "Name", "TutorialBanner"), hudArea)
 	local toastBounds = rect(toast, hudArea)
 	local neighbors = menuGeometry(menu, rect(menu, hudArea), isPhone(hudArea))
@@ -3298,6 +3331,32 @@ for _, mutation in
 		{ "UDim2.fromScale(1, 0.14)", "UDim2.fromScale(1, 0.24)", "urgency must use thin outer bands" },
 		{ "0.45 - 0.06 * pulse", "0.75 - 0.06 * pulse", "carry must immediately show a strong vignette" },
 		{ "0.21 * proximity else 1", "0 * proximity else 1", "urgency must grow within 50 studs" },
+		{
+			'banner.Name = "RunBanner"',
+			'banner.Name = "RunBanner"\n\tbanner.BackgroundTransparency = 0',
+			"RunBanner must have a transparent background",
+		},
+		{
+			"bannerStroke.Thickness = 2.5 + 0.5 * pulse",
+			"banner.BackgroundTransparency = 0",
+			"RunBanner must have a transparent background",
+		},
+		{
+			"label.TextColor3 = CHASE_RED",
+			"label.TextColor3 = Color3.new(1, 1, 1)",
+			"RunBanner must use red text",
+		},
+		{ "stroke.Parent = label", "stroke.Parent = nil", "missing UIStroke under RunBanner" },
+		{
+			"bannerStroke.Thickness = 2.5 + 0.5 * pulse",
+			"bannerStroke.Thickness = 2.5",
+			"RUN!! text stroke must pulse",
+		},
+		{
+			"badge.Text = string.format",
+			"badge.BackgroundTransparency = 0\n\t\t\t\tbadge.Text = string.format",
+			"BaristaWarning must have a transparent background",
+		},
 		{
 			"banner.Visible = active",
 			"banner.Visible = active and distance < 10",

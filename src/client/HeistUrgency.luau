@@ -21,7 +21,7 @@ local RECENT_CARRY_WINDOW = 0.75
 local DROP_DEBOUNCE = 0.3
 local DARK_RED = Color3.fromRGB(112, 8, 31)
 local CRIMSON = Color3.fromRGB(217, 18, 53)
-local BRIGHT_CRIMSON = Color3.fromRGB(255, 58, 83)
+local CHASE_RED = Color3.fromRGB(235, 40, 40)
 
 local function getSafeZoneZ(): number
 	local map = Workspace:FindFirstChild("Map")
@@ -75,6 +75,19 @@ local function makeEdge(gui: ScreenGui, side: string, x: number, y: number, size
 	return edge
 end
 
+local function styleChaseText(label: TextLabel, maxSize: number, thickness: number): UIStroke
+	label.TextColor3 = CHASE_RED
+	label.TextStrokeTransparency = 1
+	Theme.fitText(label, maxSize)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Color = Theme.Palette.outline
+	stroke.Thickness = thickness
+	stroke.Parent = label
+	return stroke
+end
+
 function HeistUrgency.start(setChaseClearance: (number) -> ())
 	local player = Players.LocalPlayer
 	local gui = Instance.new("ScreenGui")
@@ -93,18 +106,14 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 		makeEdge(gui, "Right", 0.86, 0, UDim2.fromScale(0.14, 1), 180),
 	}
 
-	local banner = Theme.label(gui, "RUN!!", 30)
+	local banner = Theme.label(gui, "RUN!!", 40)
 	banner.Name = "RunBanner"
 	banner.AnchorPoint = Vector2.new(0.5, 0)
 	banner.TextXAlignment = Enum.TextXAlignment.Center
 	banner.Size = UDim2.fromOffset(144, 42)
-	banner.BackgroundColor3 = DARK_RED
-	banner.BackgroundTransparency = 0
 	banner.Visible = false
 	banner.Active = false
-	Theme.fitText(banner, 30)
-	Theme.round(banner, 21)
-	Theme.outline(banner, 3).Color = BRIGHT_CRIMSON
+	local bannerStroke = styleChaseText(banner, 40, 2.5)
 
 	local badge = Theme.label(banner, "", 14)
 	badge.Name = "BaristaWarning"
@@ -112,13 +121,9 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 	badge.TextXAlignment = Enum.TextXAlignment.Center
 	badge.Position = UDim2.new(0.5, 0, 1, 6)
 	badge.Size = UDim2.fromOffset(204, 24)
-	badge.BackgroundColor3 = DARK_RED
-	badge.BackgroundTransparency = 0
 	badge.Visible = false
 	badge.Active = false
-	Theme.fitText(badge, 16)
-	Theme.round(badge, 12)
-	Theme.outline(badge, 2).Color = CRIMSON
+	styleChaseText(badge, 16, 2)
 
 	local controls = Instance.new("ScreenGui")
 	controls.Name = "HeistControls"
@@ -237,7 +242,7 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			local inset = GuiService:GetGuiInset()
 			local top = 12
 			banner.Position = UDim2.new(0.5, 0, 0, inset.Y + top)
-			banner.BackgroundColor3 = DARK_RED:Lerp(CRIMSON, 0.1 + 0.2 * proximity * pulse)
+			bannerStroke.Thickness = 2.5 + 0.5 * pulse
 			nextClearance = top + banner.Size.Y.Offset
 			if badge.Visible then
 				badge.Text = string.format("BOBARISTA CHASING! %dm", math.max(1, math.floor(distance + 0.5)))
