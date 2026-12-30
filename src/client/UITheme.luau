@@ -324,6 +324,62 @@ function Theme.button(parent: Instance, text: string, color: Color3, textSize: n
 	return button
 end
 
+function Theme.menuButton(
+	parent: Instance,
+	text: string,
+	color: Color3,
+	textSize: number,
+	faceSize: number?
+): TextButton
+	local button = Theme.button(parent, text, color, textSize)
+	assert(button:FindFirstChildWhichIsA("UIGradient")):Destroy()
+	assert(button:FindFirstChildWhichIsA("UICorner")):Destroy()
+	assert(button:FindFirstChildWhichIsA("UIStroke")):Destroy()
+
+	local face: GuiObject = button
+	if faceSize then
+		button.BackgroundTransparency = 1
+		button.TextTransparency = 1
+		button.TextStrokeTransparency = 1
+		local label = Theme.label(button, text, textSize)
+		label.Name = "ButtonFace"
+		label.AnchorPoint = Vector2.new(0.5, 0.5)
+		label.Position = UDim2.fromScale(0.5, 0.5)
+		label.Size = UDim2.fromOffset(faceSize, faceSize)
+		label.Active = false
+		label.Interactable = false
+		face = label
+	end
+	face.BackgroundColor3 = color
+	face.BackgroundTransparency = 0
+	face.BorderSizePixel = 0
+	Theme.round(face, 4)
+	Theme.outline(face, 3)
+
+	local edge = Instance.new("Frame")
+	edge.Name = "InnerEdge"
+	edge.Position = UDim2.fromOffset(2, 2)
+	edge.Size = UDim2.new(1, -4, 1, -4)
+	edge.BackgroundTransparency = 1
+	edge.Active = false
+	edge.Interactable = false
+	Theme.round(edge, 2)
+	Theme.outline(edge, 1).Color = color:Lerp(Color3.new(1, 1, 1), 0.45)
+	edge.Parent = face
+
+	local lip = Instance.new("Frame")
+	lip.Name = "BottomLip"
+	lip.Position = UDim2.new(0, 2, 1, -4)
+	lip.Size = UDim2.new(1, -4, 0, 3)
+	lip.BorderSizePixel = 0
+	lip.BackgroundColor3 = color:Lerp(Theme.Palette.outline, 0.32)
+	lip.Active = false
+	lip.Interactable = false
+	Theme.round(lip, 1)
+	lip.Parent = face
+	return button
+end
+
 function Theme.badge(button: TextButton): TextLabel
 	local badge = Theme.label(button, "", 15)
 	badge.AnchorPoint = Vector2.new(1, 0)
