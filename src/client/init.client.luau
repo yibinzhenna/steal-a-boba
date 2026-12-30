@@ -2,6 +2,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
@@ -193,6 +194,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 	return {
 		cash = numberField(data, "cash", "Cash") or 0,
 		cashPerSecond = numberField(data, "cashPerSecond", "incomePerSecond", "CashPerSecond") or 0,
+		isRushHour = rawget(data, "isRushHour") == true,
 		speedLevel = speedLevel,
 		walkSpeed = numberField(data, "walkSpeed", "WalkSpeed") or (if speed then speed.walkSpeed else 16),
 		rebirthTier = math.floor(numberField(data, "rebirthTier", "rebirths", "RebirthTier") or 0),
@@ -201,8 +203,6 @@ local function normalize(payload: unknown): Theme.Snapshot
 		carriedBoba = normalizeBoba(rawget(data, "carrying")),
 		tutorialStep = step,
 		index = normalizeIndex(tableField(data, "index", "discovered", "Index") or {}),
-		rushHourEndsAt = numberField(data, "rushHourEndsAt", "RushHourEndsAt"),
-		rushHourRemaining = numberField(data, "rushHourRemaining"),
 		baseId = baseId,
 		baseIndex = baseIndex,
 		pedestals = normalizePedestals(pedestals),
@@ -212,7 +212,64 @@ local function normalize(payload: unknown): Theme.Snapshot
 	}
 end
 
+local function styleCollectSigns()
+	local signs: { [TextLabel]: { limit: UITextSizeConstraint, wasScaled: boolean } } = {}
+	local function style(candidate: Instance)
+		local sign = candidate.Parent
+		local zone = sign and sign.Parent
+		local base = zone and zone.Parent
+		local bases = base and base.Parent
+		local map = bases and bases.Parent
+		if
+			not candidate:IsA("TextLabel")
+			or signs[candidate]
+			or not sign
+			or not sign:IsA("BillboardGui")
+			or sign.Name ~= "PendingCashSign"
+			or not zone
+			or zone.Name ~= "CollectZone"
+			or not base
+			or not string.match(base.Name, "^Base_%d+$")
+			or not bases
+			or bases.Name ~= "Bases"
+			or not map
+			or map.Name ~= "Map"
+			or map.Parent ~= Workspace
+		then
+			return
+		end
+		local wasScaled = candidate.TextScaled
+		local limit = Theme.fitText(candidate, 32)
+		signs[candidate] = { limit = limit, wasScaled = wasScaled }
+	end
+	local function release(label: TextLabel)
+		local entry = signs[label]
+		if entry then
+			signs[label] = nil
+			entry.limit:Destroy()
+			label.TextScaled = entry.wasScaled
+		end
+	end
+	local added = Workspace.DescendantAdded:Connect(style)
+	local removing = Workspace.DescendantRemoving:Connect(function(descendant)
+		if descendant:IsA("TextLabel") then
+			release(descendant)
+		end
+	end)
+	for _, descendant in Workspace:GetDescendants() do
+		style(descendant)
+	end
+	return function()
+		added:Disconnect()
+		removing:Disconnect()
+		for label in signs do
+			release(label)
+		end
+	end
+end
+
 local events: { [string]: RemoteEvent } = {}
+local stopCollectSigns = styleCollectSigns()
 local player = Players.LocalPlayer
 local function isShakeEnabled(): boolean
 	return player:GetAttribute("CameraShakeEnabled") ~= false
@@ -300,7 +357,7 @@ local function bindRemote(remote: Instance)
 				message = rawget(details, "message") or rawget(details, "text")
 				kind = kind or rawget(details, "kind")
 			end
-			if type(message) == "string" and message ~= "" then
+			if type(message) == "string" and message ~= "" and message ~= "Rush Hour has started!" then
 				local displayMessage = string.gsub(message, "%f[%a]Barista%f[%A]", "Bobarista")
 				displayMessage = string.gsub(displayMessage, "%f[%a]BARISTA%f[%A]", "BOBARISTA")
 				hud.showToast(displayMessage)
@@ -368,6 +425,8 @@ bindExistingFolder()
 
 script.Destroying:Connect(function()
 	shakeChanged:Disconnect()
+	stopCollectSigns()
+	hud.destroy()
 	folderAdded:Disconnect()
 	folderRemoved:Disconnect()
 	unbindFolder()

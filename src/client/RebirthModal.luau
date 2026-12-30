@@ -10,7 +10,7 @@ local WIDTH = 568
 local CASH_ONLY_HEIGHT = 313
 local WITH_BOBAS_HEIGHT = 362
 
-local function caption(parent: Frame, text: string, y: number): TextLabel
+local function caption(parent: GuiObject, text: string, y: number): TextLabel
 	local label = Theme.label(parent, text, 22)
 	label.Position = UDim2.fromOffset(0, y)
 	label.Size = UDim2.new(1, 0, 0, 26)
@@ -19,7 +19,7 @@ local function caption(parent: Frame, text: string, y: number): TextLabel
 end
 
 function RebirthModal.create(parent: Instance, requestRebirth: () -> ())
-	local root, _, content, close, body = Theme.modal(parent, "REBIRTH", palette.rebirth, WIDTH, CASH_ONLY_HEIGHT)
+	local root, _, content, close = Theme.modal(parent, "REBIRTH", palette.rebirth, WIDTH, CASH_ONLY_HEIGHT)
 	local warning = caption(content, "[WARNING] You will lose your cash when you Rebirth", 0)
 	warning.TextColor3 = palette.warning
 	Theme.fitText(warning, 21)
@@ -37,11 +37,13 @@ function RebirthModal.create(parent: Instance, requestRebirth: () -> ())
 	tier.Size = multiplier.Size
 	local tierText = Theme.label(tier, "", 24)
 	tierText.Size = UDim2.fromScale(1, 1)
+	Theme.fitText(tierText, 24)
 
 	local requirementsCaption = caption(content, "Requirements:", 101)
 	local progress, fill, cashText = Theme.progress(content, palette.shop, 22)
 	progress.Position = UDim2.fromOffset(0, 130)
 	progress.Size = UDim2.new(1, 0, 0, 31)
+	Theme.fitText(cashText, 22)
 
 	local row = Instance.new("ScrollingFrame")
 	row.Name = "RequiredBobas"
@@ -67,8 +69,8 @@ function RebirthModal.create(parent: Instance, requestRebirth: () -> ())
 	padding.Parent = row
 
 	local cta = Theme.button(content, "Rebirth", palette.rebirth, 28)
-	cta.AnchorPoint = Vector2.new(0.5, 1)
-	cta.Position = UDim2.fromScale(0.5, 1)
+	cta.AnchorPoint = Vector2.new(0.5, 0)
+	cta.Position = UDim2.new(0.5, 0, 0, 169)
 	cta.Size = UDim2.fromOffset(240, 55)
 	cta.Interactable = false
 	local canRebirth = false
@@ -140,7 +142,8 @@ function RebirthModal.create(parent: Instance, requestRebirth: () -> ())
 		cta.Interactable = canRebirth
 		cta.BackgroundColor3 = if canRebirth then palette.rebirth else palette.muted
 		cta.Text = if nextTier then "Rebirth" else "MAX"
-		body.Size = UDim2.fromOffset(WIDTH, if row.Visible then WITH_BOBAS_HEIGHT else CASH_ONLY_HEIGHT)
+		root:SetAttribute("PreferredHeight", if row.Visible then WITH_BOBAS_HEIGHT else CASH_ONLY_HEIGHT)
+		cta.Position = UDim2.new(0.5, 0, 0, if row.Visible then 218 else 169)
 		unlockCaption.Visible = nextTier ~= nil
 		requirementsCaption.Visible = nextTier ~= nil
 		progress.Visible = nextTier ~= nil

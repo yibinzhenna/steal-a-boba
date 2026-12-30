@@ -41,8 +41,7 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 
 	local list = Theme.scrollList(content, "PedestalList", palette.shop)
 	local sellAll = Theme.button(content, "", palette.shop, 22)
-	sellAll.AnchorPoint = Vector2.new(0, 1)
-	sellAll.Position = UDim2.fromScale(0, 1)
+	sellAll.Position = UDim2.fromOffset(0, 231)
 	sellAll.Size = UDim2.new(1, 0, 0, 46)
 	sellAll.Visible = false
 	Theme.fitText(sellAll, 22)
@@ -53,7 +52,8 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 	end)
 
 	local empty = Theme.label(content, "Steal a Boba from the runway first!", 23)
-	empty.Size = UDim2.fromScale(1, 1)
+	empty.Size = UDim2.new(1, 0, 0, 72)
+	Theme.fitText(empty, 23)
 	empty.TextWrapped = true
 
 	local function updatePedestals(pedestals: { Theme.PedestalBoba })
@@ -80,9 +80,11 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 			local pedestalName = Theme.label(row, "Pedestal #" .. slot, 16)
 			pedestalName.TextXAlignment = Enum.TextXAlignment.Left
 			pedestalName.Position = UDim2.fromOffset(10, 5)
-			pedestalName.Size = UDim2.fromOffset(104, 26)
+			pedestalName.Size = UDim2.fromOffset(94, 26)
+			Theme.fitText(pedestalName, 16)
 			local badge = Theme.mutationBadge(row, mutation.id, mutation.color)
-			badge.Position = UDim2.fromOffset(116, 5)
+			badge.Position = UDim2.fromOffset(100, 5)
+			badge.Size = UDim2.fromOffset(68, 26)
 			local name = Theme.label(row, boba.name, 20)
 			name.TextXAlignment = Enum.TextXAlignment.Left
 			name.Position = UDim2.fromOffset(10, 33)
@@ -104,6 +106,18 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 
 	local previousPedestals: { Theme.PedestalBoba }? = nil
 	local previousCarried: Theme.CarriedBoba? = nil
+	local function layout()
+		local phone = Theme.isPhone(root.AbsoluteSize)
+		local top = if held.Visible then 72 else 0
+		local listHeight = if phone then #(previousPedestals or {}) * 71 + 8 else 223 - top
+		list.ScrollingEnabled = not phone
+		list.Position = UDim2.fromOffset(0, top)
+		list.Size = UDim2.new(1, 0, 0, listHeight)
+		sellAll.Position = UDim2.fromOffset(0, top + listHeight + 8)
+	end
+	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+	layout()
+
 	local function update(snapshot: Theme.Snapshot)
 		local pedestals = snapshot.pedestalBobas
 		local carried = snapshot.carriedBoba
@@ -129,9 +143,7 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 			heldName.Text = "Held Boba: " .. carried.mutation .. " " .. carriedInfo.name
 			heldSell.Text = string.format("Sell $%.0f", Catalog.getSellPrice(carried.bobaId, carried.mutation))
 		end
-		local top = if held.Visible then 72 else 0
-		list.Position = UDim2.fromOffset(0, top)
-		list.Size = UDim2.new(1, 0, 1, -top - 54)
+		layout()
 		empty.Visible = not held.Visible and not list.Visible
 	end
 

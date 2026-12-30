@@ -25,12 +25,14 @@ function GearModal.create(parent: Instance)
 		local name = Theme.label(card, gear.name, 22)
 		name.Position = UDim2.fromOffset(12, 0)
 		name.Size = UDim2.new(1, -164, 1, 0)
+		Theme.fitText(name, 22)
 		name.TextXAlignment = Enum.TextXAlignment.Left
 
 		local status = Theme.label(card, "", 18)
 		status.AnchorPoint = Vector2.new(1, 0.5)
 		status.Position = UDim2.new(1, -10, 0.5, 0)
 		status.Size = UDim2.fromOffset(128, 28)
+		Theme.fitText(status, 18)
 		status.BackgroundColor3 = palette.body
 		status.BackgroundTransparency = 0
 		Theme.round(status, 10)
@@ -43,6 +45,7 @@ function GearModal.create(parent: Instance)
 	note.Size = UDim2.new(1, 0, 0, 42)
 	local noteText = Theme.label(note, "Speed Gears — Coming Soon!", 22)
 	noteText.Size = UDim2.fromScale(1, 1)
+	Theme.fitText(noteText, 22)
 
 	local function update(snapshot: Theme.Snapshot)
 		for id, status in statuses do

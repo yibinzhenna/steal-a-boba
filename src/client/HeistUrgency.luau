@@ -4,6 +4,7 @@ local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Theme = require(script.Parent.UITheme)
@@ -20,7 +21,7 @@ local RECENT_CARRY_WINDOW = 0.75
 local DROP_DEBOUNCE = 0.3
 local DARK_RED = Color3.fromRGB(112, 8, 31)
 local CRIMSON = Color3.fromRGB(217, 18, 53)
-local BRIGHT_CRIMSON = Color3.fromRGB(255, 58, 83)
+local CHASE_RED = Color3.fromRGB(235, 40, 40)
 
 local function getSafeZoneZ(): number
 	local map = Workspace:FindFirstChild("Map")
@@ -74,13 +75,28 @@ local function makeEdge(gui: ScreenGui, side: string, x: number, y: number, size
 	return edge
 end
 
+local function styleChaseText(label: TextLabel, maxSize: number, thickness: number): UIStroke
+	label.TextColor3 = CHASE_RED
+	label.TextStrokeTransparency = 1
+	Theme.fitText(label, maxSize)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+	stroke.Color = Theme.Palette.outline
+	stroke.Thickness = thickness
+	stroke.Parent = label
+	return stroke
+end
+
 function HeistUrgency.start(setChaseClearance: (number) -> ())
 	local player = Players.LocalPlayer
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "HeistUrgency"
 	gui.ResetOnSpawn = false
 	gui.ScreenInsets = Enum.ScreenInsets.None
+	gui.ClipToDeviceSafeArea = false
 	gui.DisplayOrder = -1
+	gui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
 	gui.Parent = player:WaitForChild("PlayerGui")
 
 	local edges = {
@@ -90,17 +106,14 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 		makeEdge(gui, "Right", 0.86, 0, UDim2.fromScale(0.14, 1), 180),
 	}
 
-	local banner = Theme.label(gui, "RUN!!", 30)
+	local banner = Theme.label(gui, "RUN!!", 40)
 	banner.Name = "RunBanner"
 	banner.AnchorPoint = Vector2.new(0.5, 0)
 	banner.TextXAlignment = Enum.TextXAlignment.Center
 	banner.Size = UDim2.fromOffset(144, 42)
-	banner.BackgroundColor3 = DARK_RED
-	banner.BackgroundTransparency = 0
 	banner.Visible = false
 	banner.Active = false
-	Theme.round(banner, 21)
-	Theme.outline(banner, 3).Color = BRIGHT_CRIMSON
+	local bannerStroke = styleChaseText(banner, 40, 2.5)
 
 	local badge = Theme.label(banner, "", 14)
 	badge.Name = "BaristaWarning"
@@ -108,19 +121,40 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 	badge.TextXAlignment = Enum.TextXAlignment.Center
 	badge.Position = UDim2.new(0.5, 0, 1, 6)
 	badge.Size = UDim2.fromOffset(204, 24)
-	badge.BackgroundColor3 = DARK_RED
-	badge.BackgroundTransparency = 0
 	badge.Visible = false
 	badge.Active = false
-	Theme.round(badge, 12)
-	Theme.outline(badge, 2).Color = CRIMSON
+	styleChaseText(badge, 16, 2)
 
-	local drop = Theme.button(gui, "Drop", Theme.Palette.red, 24)
+	local controls = Instance.new("ScreenGui")
+	controls.Name = "HeistControls"
+	controls.ResetOnSpawn = false
+	controls.DisplayOrder = gui.DisplayOrder
+	controls.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+	controls.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+	controls.Parent = gui.Parent
+	local drop = Theme.button(controls, "Drop", Theme.Palette.red, 24)
 	drop.Name = "DropBoba"
 	drop.Font = Enum.Font.GothamBlack
 	drop.AnchorPoint = Vector2.new(0.5, 1)
-	drop.Position = UDim2.new(0.5, 0, 1, -86)
-	drop.Size = UDim2.fromOffset(124, 46)
+	local function layoutDrop()
+		local size = controls.AbsoluteSize
+		local topLeft, bottomRight = GuiService:GetGuiInset()
+		-- Reconstruct the core UI width to select the same layout as the HUD.
+		local width = math.min(size.X, gui.AbsoluteSize.X - topLeft.X - bottomRight.X)
+		local portrait = width < Theme.PhoneWidth
+		local rise = Theme.BackpackZone.height
+		if UserInputService.TouchEnabled then
+			rise = if portrait then Theme.ThumbstickZone.portraitHeight + 8 else rise + 3
+		end
+		drop.Position = UDim2.new(0.5, 0, 1, -rise)
+		drop.Size = if UserInputService.TouchEnabled
+			then UDim2.fromOffset(104, Theme.MinTouchTarget)
+			else UDim2.fromOffset(124, 46)
+	end
+	controls:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutDrop)
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutDrop)
+	local insetChanged = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layoutDrop)
+	layoutDrop()
 	drop.Active = true
 	drop.Visible = false
 
@@ -208,7 +242,7 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			local inset = GuiService:GetGuiInset()
 			local top = 12
 			banner.Position = UDim2.new(0.5, 0, 0, inset.Y + top)
-			banner.BackgroundColor3 = DARK_RED:Lerp(CRIMSON, 0.1 + 0.2 * proximity * pulse)
+			bannerStroke.Thickness = 2.5 + 0.5 * pulse
 			nextClearance = top + banner.Size.Y.Offset
 			if badge.Visible then
 				badge.Text = string.format("BOBARISTA CHASING! %dm", math.max(1, math.floor(distance + 0.5)))
@@ -299,6 +333,8 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			clearShake(camera)
 			restoreFov(camera)
 			setChaseClearance(0)
+			insetChanged:Disconnect()
+			controls:Destroy()
 			gui:Destroy()
 		end,
 	}
