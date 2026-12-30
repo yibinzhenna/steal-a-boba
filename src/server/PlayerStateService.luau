@@ -22,6 +22,7 @@ type PlayerProgress = {
 	-- Each discovery is keyed by bobaId .. ":" .. mutation.
 	discovered: { [string]: boolean },
 	tutorialDone: boolean,
+	trapCharges: number,
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
 	settings: { cameraShake: boolean, gearVisible: boolean },
@@ -83,6 +84,7 @@ function PlayerStateService.createState(): PlayerState
 		pedestals = {},
 		discovered = {},
 		tutorialDone = false,
+		trapCharges = GearCatalog.StartingTrapCharges,
 		ownedGear = ownedGear,
 		equippedShoe = nil,
 		settings = { cameraShake = true, gearVisible = true },
@@ -198,6 +200,7 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		pedestals = pedestals,
 		discovered = table.clone(state.discovered),
 		tutorialDone = state.tutorialDone,
+		trapCharges = state.trapCharges,
 		ownedGear = table.clone(state.ownedGear),
 		equippedShoe = state.equippedShoe,
 		settings = table.clone(state.settings),

@@ -437,6 +437,12 @@ local endgamePacing = string.format("Endgame costs %d cash and takes %.2f minute
 assert(endgameMinutes > 6, endgamePacing)
 print(endgamePacing)
 
+assert(gear.TrapChargeCap == 3 and gear.StartingTrapCharges == 2, "Trap charge cap and starting balance")
+local trapChargePrices = { 250, 1000, 2500, 5000, 10000 }
+assert(#gear.TrapChargePrices == #catalog.Zones, "One trap charge price per zone")
+for zone, price in trapChargePrices do
+	assert(gear.TrapChargePrices[zone] == price and gear.getTrapChargePrice(zone) == price, "Zone trap charge price")
+end
 local bat, trap = gear.getGear("BobaStrawBat"), gear.getGear("TapiocaTrap")
 assert(bat.id == "BobaStrawBat" and bat.kind == "hit" and bat.price == 0 and bat.stunSeconds == 1, "Starter bat")
 assert(

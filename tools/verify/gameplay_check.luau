@@ -1200,7 +1200,9 @@ reject(Base.rebirthState(state), "rebirth without required cash")
 state.cash = catalog.getRebirthTier(1).requiredCash
 state.pendingCash = 16
 state.speedLevel = 2
+state.trapCharges = 1
 expect(Base.rebirthState(state), "Cash alone qualifies for rebirth")
+expect(state.trapCharges == 1, "Rebirth preserves trap charges")
 expect(
 	state.cash == 0
 		and state.pendingCash == 0
@@ -3847,6 +3849,18 @@ function persistence.verify()
 				and profile.rebirthLevel == 3,
 			"Unknown versions preserve valid fields in the v1 schema"
 		)
+		for _, invalid in { -1, 1.5, 4, "2", false, {}, nan, math.huge } do
+			expect(
+				persistence.module.sanitize({ trapCharges = invalid }).trapCharges == 0,
+				"Invalid trap charges load as zero"
+			)
+		end
+		for charges = 0, 3 do
+			expect(
+				persistence.module.sanitize({ trapCharges = charges }).trapCharges == charges,
+				"Valid charges load intact"
+			)
+		end
 		expect(
 			#profile.pedestals == 2
 				and profile.pedestals[1].slot == 2
@@ -3955,6 +3969,7 @@ function persistence.verify()
 				and state.settings.gearVisible == true,
 			"Old saves load with starter gear and default settings"
 		)
+		expect(state.trapCharges == 2, "Legacy saves missing trap charges start with two")
 		advance(60)
 		data.autosave()
 		expect(store.calls == 1 and store.records.player_101.lockedAt == 5000, "Autosave skips a clean session")
@@ -3964,6 +3979,7 @@ function persistence.verify()
 		state.discovered["taro_pearl:Rainbow"] = true
 		state.tutorialDone, state.ownedGear.TapiocaTrap, state.settings.cameraShake = true, false, false
 		state.settings.gearVisible = false
+		state.trapCharges = 1
 		state.ownedGear.RunningShoes, state.equippedShoe = true, "RunningShoes"
 		state.carrying, state.baseId = { bobaId = "taro_pearl", mutation = "Normal", pickupId = "runway" }, "Base_1"
 		data.autosave()
@@ -4004,6 +4020,9 @@ function persistence.verify()
 		expect(data.loadPlayer(playerB, rejoined), "Same UserId can rejoin after final save")
 		expect(
 			rejoined.cash == 502
+				and rejoined.trapCharges == 1
+				and saved.version == 1
+				and saved.trapCharges == 1
 				and rejoined.pendingCash == 90.25
 				and rejoined.speedLevel == 4
 				and rejoined.rebirthLevel == 2
@@ -4605,7 +4624,7 @@ function persistence.verify()
 			rebirthLevel = 2,
 			pedestals = { { slot = 2, bobaId = "classic_milk_tea", mutation = "Gold" } },
 			tutorialDone = true,
-			ownedGear = { RunningShoes = true },
+			ownedGear = { RunningShoes = true, TapiocaTrap = false },
 			equippedShoe = "RunningShoes",
 		}
 		local resumeLoad = false
@@ -4617,7 +4636,7 @@ function persistence.verify()
 		end
 		playerService.PlayerAdded:Fire(guest)
 		local state = State.getState(guest)
-		reject(guest.Backpack:FindFirstChild("TapiocaTrap"), "The trap Tool waits for the profile to load")
+		reject(guest.Backpack:FindFirstChild("Tapioca Trap x2"), "The trap Tool waits for the profile to load")
 		guest.CharacterAppearanceLoaded:Fire(guest.Character)
 		reject(guest.Character:FindFirstChild("WornShoes"), "Shoes wait for the profile to load")
 		local base = assert(bases[state.baseId], "Restored player has a cafe base")
@@ -4653,6 +4672,8 @@ function persistence.verify()
 			remotes.UpgradeSpeed.OnServerEvent:Fire(guest)
 			movePlayer(guest, base.SpawnPoint.Position)
 			remotes.BuyGear.OnServerEvent:Fire(guest, { gearId = "Sneakers" })
+			remotes.BuyGear.OnServerEvent:Fire(guest, { gearId = "TapiocaTrap" })
+			expect(state.trapCharges == 2 and state.cash == 10000, "Trap purchases are blocked while loading")
 			remotes.EquipGear.OnServerEvent:Fire(guest, { gearId = "Sneakers" })
 			reject(state.ownedGear.Sneakers or state.equippedShoe, "Gear requests are blocked while the profile loads")
 			remotes.UpdateSetting.OnServerEvent:Fire(guest, { key = "gearVisible", value = false })
@@ -4723,8 +4744,11 @@ function persistence.verify()
 		)
 		do
 			local oldCharacter = guest.Character
-			local oldTrapTool = guest.Backpack.TapiocaTrap
-			expect(oldTrapTool and oldTrapTool:IsA("Tool"), "Data load grants the owned trap Tool")
+			local oldTrapTool = guest.Backpack:FindFirstChild("Tapioca Trap x2")
+			expect(
+				oldTrapTool and oldTrapTool:IsA("Tool"),
+				"Legacy load grants the trap Tool even with the old ownership flag off"
+			)
 			oldTrapTool.Parent = oldCharacter
 			guest.CharacterRemoving:Fire(oldCharacter)
 			reject(oldTrapTool.Parent, "Character removal destroys the equipped trap Tool")
@@ -4743,7 +4767,10 @@ function persistence.verify()
 				math.abs(respawned.Humanoid.WalkSpeed - restoredSpeed) < 0.001,
 				"Respawn reapplies equipped shoe speed"
 			)
-			expect(guest.Backpack.TapiocaTrap.Activated:ListenerCount() == 1, "Respawn grants a fresh trap Tool")
+			expect(
+				guest.Backpack:FindFirstChild("Tapioca Trap x2").Activated:ListenerCount() == 1,
+				"Respawn grants a fresh trap Tool"
+			)
 		end
 		remotes.CollectCash.OnServerEvent:Fire(guest)
 		expect(state.cash == 12 and state.pendingCash == 0.5, "The first request after restore can collect saved cash")
@@ -4755,7 +4782,7 @@ function persistence.verify()
 		reject(State.getState(guest), "Bootstrap removes the leaving player state")
 		expect(guest.CharacterAppearanceLoaded:ListenerCount() == 0, "Player leave disconnects appearance")
 		reject(guest.Character:FindFirstChild("WornShoes"), "Player leave clears the worn shoes")
-		reject(guest.Backpack:FindFirstChild("TapiocaTrap"), "Player leave removes the trap Tool from the Backpack")
+		reject(guest.Backpack:FindFirstChild("Tapioca Trap x2"), "Player leave removes the trap Tool from the Backpack")
 		expect(
 			persistence.store.records[key].cash == 59
 				and not persistence.store.records[key].lockedBy
@@ -4933,20 +4960,23 @@ function persistence.verifyGear()
 	local leftFoot = persistence.makeFoot(character, "LeftFoot", 1)
 	local rightFoot = persistence.makeFoot(character, "RightFoot", 2)
 	local carrierPlayer = makePlayer(211)
-	persistence.store.records.player_211 = { version = 1, ownedGear = { TapiocaTrap = false } }
+	persistence.store.records.player_211 = { version = 1, trapCharges = 0 }
 	playerService.PlayerAdded:Fire(shopper)
 	playerService.PlayerAdded:Fire(carrierPlayer)
 	local state = State.getState(shopper)
 	local carriedByVictim = State.getState(carrierPlayer)
-	local trapTool = shopper.Backpack.TapiocaTrap
+	local trapTool = shopper.Backpack:FindFirstChild("Tapioca Trap x2")
 	expect(
 		trapTool
 			and trapTool:IsA("Tool")
 			and trapTool:FindFirstChild("Handle")
 			and trapTool.Activated:ListenerCount() == 1,
-		"The owned trap Tool comes from Assets.Tools and is wired once on spawn"
+		"The starter trap Tool comes from Assets.Tools and is wired once on spawn"
 	)
-	reject(carrierPlayer.Backpack:FindFirstChild("TapiocaTrap"), "Saved unowned trap is absent on spawn")
+	expect(state.trapCharges == 2 and updates[shopper].trapCharges == 2, "New profiles start and sync with two charges")
+	for _, child in carrierPlayer.Backpack:GetChildren() do
+		expect(child.Name == "BobaStrawBat", "A saved zero balance grants no trap Tool on spawn")
+	end
 
 	local buy, equip = remotes.BuyGear.OnServerEvent, remotes.EquipGear.OnServerEvent
 	local set = remotes.UpdateSetting.OnServerEvent
@@ -4960,6 +4990,57 @@ function persistence.verifyGear()
 				and math.abs(updates[shopper].walkSpeed - speed) < 0.001,
 			label
 		)
+	end
+	do
+		local payload = { gearId = "TapiocaTrap" }
+		local plaza = Vector3.new(0, 2, boundary - 3)
+		movePlayer(shopper, plaza)
+		state.cash = 249
+		request(buy, payload)
+		expect(state.cash == 249 and state.trapCharges == 2, "Unaffordable trap purchase preserves balances")
+		state.cash = 1000
+		movePlayer(shopper, Vector3.new(0, 2, boundary + 3))
+		request(buy, payload)
+		expect(state.cash == 1000 and state.trapCharges == 2, "Cannot buy charges on the runway")
+		movePlayer(shopper, plaza)
+		character.Humanoid.Health = 0
+		request(buy, payload)
+		expect(state.cash == 1000 and state.trapCharges == 2, "Dead players cannot buy charges")
+		character.Humanoid.Health = 100
+		for _, bad in { "TapiocaTrap", {}, { gearId = {} }, { gearId = "Unknown" } } do
+			request(buy, bad)
+			expect(state.cash == 1000 and state.trapCharges == 2, "Malformed requests cannot buy charges")
+		end
+		tick(0.2)
+		buy:Fire(shopper, payload, {})
+		expect(state.cash == 1000 and state.trapCharges == 2, "BuyGear rejects extra remote arguments")
+		trapTool.Parent = character
+		request(buy, payload)
+		expect(
+			state.cash == 750
+				and state.trapCharges == 3
+				and updates[shopper].trapCharges == 3
+				and character:FindFirstChild("Tapioca Trap x3") == trapTool,
+			"Buying a charge syncs the balances and renames the same equipped Tool"
+		)
+		request(buy, payload)
+		expect(state.cash == 750 and state.trapCharges == 3, "Cannot buy charges at the cap")
+		trapTool.Parent = shopper.Backpack
+
+		movePlayer(carrierPlayer, plaza)
+		for index, price in { 1000, 2500, 5000 } do
+			carriedByVictim.unlockedZone = index + 1
+			carriedByVictim.cash = price
+			tick(0.2)
+			buy:Fire(carrierPlayer, payload)
+			expect(
+				carriedByVictim.cash == 0
+					and carriedByVictim.trapCharges == index
+					and carrierPlayer.Backpack:FindFirstChild("Tapioca Trap x" .. index),
+				"Charges cost the unlocked zone price and immediately grant or update the Tool"
+			)
+		end
+		carriedByVictim.unlockedZone = 1
 	end
 	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
 	state.cash = 1499
@@ -5261,6 +5342,7 @@ function persistence.verifyGear()
 	trapTool.Activated:Fire()
 	reject(testTraps:FindFirstChild("TapiocaTrap"), "A trap in the Backpack cannot be activated")
 	expect(toastCounts[shopper] == trapToastCount, "Invalid trap activations stay silent")
+	expect(state.trapCharges == 3, "Failed placements preserve charges")
 	attackerBat.Parent = shopper.Backpack
 	trapTool.Parent = shopper.Character
 	do
@@ -5275,6 +5357,12 @@ function persistence.verifyGear()
 	movePlayer(shopper, feet + Vector3.new(0, 3, 0))
 	trapTool.Activated:Fire()
 	expect(toastCounts[shopper] == trapToastCount, "Successful trap placement sends no rejection warning")
+	expect(
+		state.trapCharges == 2
+			and updates[shopper].trapCharges == 2
+			and shopper.Character:FindFirstChild("Tapioca Trap x2") == trapTool,
+		"Successful placement spends and syncs one charge and renames the equipped Tool"
+	)
 	local pad = testTraps:FindFirstChild("TapiocaTrap")
 	expect(
 		pad
@@ -5311,6 +5399,7 @@ function persistence.verifyGear()
 	steps(12.01)
 	trapTool.Activated:Fire()
 	expectTrapWarning("Your Tapioca Trap is still active.")
+	expect(state.trapCharges == 2, "An active trap blocks placement without spending")
 	expect(
 		sleep.Enabled and #testTraps:GetChildren() == 1 and pad.Parent == testTraps,
 		"Sleeping Bobaristas leave traps alone and owners can only place one"
@@ -5319,6 +5408,7 @@ function persistence.verifyGear()
 	expect(pad.Parent == testTraps, "Untriggered traps remain before 20 seconds")
 	steps(0.011)
 	reject(testTraps:FindFirstChild("TapiocaTrap"), "Untriggered traps despawn after 20 seconds")
+	expect(state.trapCharges == 2, "An expired trap gives no refund")
 
 	trapTemplate.Parent = nil
 	local placedAt = clock
@@ -5356,7 +5446,7 @@ function persistence.verifyGear()
 	)
 	local helper = makePlayer(212)
 	playerService.PlayerAdded:Fire(helper)
-	local helperTrap = helper.Backpack.TapiocaTrap
+	local helperTrap = helper.Backpack:FindFirstChild("Tapioca Trap x2")
 	helperTrap.Parent = helper.Character
 	movePlayer(helper, feet + Vector3.new(0, 3, 0))
 	helperTrap.Activated:Fire()
@@ -5410,9 +5500,16 @@ function persistence.verifyGear()
 	trapTool.Activated:Fire()
 	reject(testTraps:FindFirstChild("TapiocaTrap"), "A consumed trap still imposes a 20-second placement cooldown")
 	expectTrapWarning("Your Tapioca Trap is recharging.")
+	expect(state.trapCharges == 1, "Cooldown rejection spends nothing")
 	tick(0.01)
 	trapTool.Activated:Fire()
-	expect(testTraps:FindFirstChild("TapiocaTrap"), "Trap can be replaced at 20 seconds")
+	expect(
+		testTraps:FindFirstChild("TapiocaTrap")
+			and state.trapCharges == 0
+			and updates[shopper].trapCharges == 0
+			and not trapTool.Parent,
+		"Spending the last charge removes the Tool and leaves the placed trap"
+	)
 	expect(toastCounts[shopper] == trapToastCount, "Successful placement after cooldown sends no rejection warning")
 	tick(8)
 	expect(#testTraps:GetChildren() == 1, "The old trap's despawn callback cannot remove its replacement")
@@ -5420,6 +5517,11 @@ function persistence.verifyGear()
 	playerService.PlayerRemoving:Fire(helper)
 	table.remove(players, assert(table.find(players, helper)))
 	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
+	state.unlockedZone, state.cash = 5, 10000
+	request(buy, { gearId = "TapiocaTrap" })
+	trapTool = assert(shopper.Backpack:FindFirstChild("Tapioca Trap x1"))
+	expect(state.cash == 0 and state.trapCharges == 1, "Zone five purchase restores a depleted Tool")
+	state.unlockedZone = 1
 	for _, shoe in
 		{
 			{ id = "CometKicks", price = 120000, multiplier = 1.55 },
@@ -5455,7 +5557,7 @@ function persistence.verifyGear()
 	table.remove(players, assert(table.find(players, shopper)))
 	table.remove(players, assert(table.find(players, carrierPlayer)))
 	expect(#testTraps:GetChildren() == 0, "Owner leave removes the active trap")
-	reject(trapTool.Parent, "Owner leave removes the equipped trap Tool")
+	reject(trapTool.Parent, "Owner leave removes the replenished trap Tool")
 	local saved = persistence.store.records.player_210
 	expect(
 		saved.version == 1
@@ -5468,6 +5570,10 @@ function persistence.verifyGear()
 	local rejoined = makePlayer(210)
 	playerService.PlayerAdded:Fire(rejoined)
 	local restored = updates[rejoined]
+	expect(
+		saved.trapCharges == 1 and restored.trapCharges == 1 and rejoined.Backpack:FindFirstChild("Tapioca Trap x1"),
+		"Rejoining recreates the Tool with the saved charge count"
+	)
 	expect(
 		restored.speedLevel == 15
 			and restored.ownedGear.CometKicks
@@ -6492,7 +6598,7 @@ function persistence.verifyModifiers(previousId: string)
 	local batTool = rivalGuest.Backpack.BobaStrawBat
 	batTool.Parent = rivalGuest.Character
 	batTool.Activated:Fire()
-	local trapTool = rivalGuest.Backpack.TapiocaTrap
+	local trapTool = rivalGuest.Backpack:FindFirstChild("Tapioca Trap x2")
 	trapTool.Parent = rivalGuest.Character
 	trapTool.Activated:Fire()
 	local fogTrap = barista:FindFirstChild("TrapAlert", true)

@@ -35,6 +35,7 @@ local shoes = table.freeze({
 	shoe("CometKicks", "Comet Kicks", 120000, 1.55),
 	shoe("BobaBlitz", "Boba Blitz", 500000, 1.7),
 })
+local trapChargePrices = table.freeze({ 250, 1000, 2500, 5000, 10000 })
 local entries: { [string]: Gear } = {
 	BobaStrawBat = { id = "BobaStrawBat", kind = "hit", price = 0, ownedByDefault = true, stunSeconds = 1 },
 	TapiocaTrap = {
@@ -69,7 +70,15 @@ local function getSpeedMultiplier(equippedShoeId: string?): number
 	return if entry and entry.kind == "speed" then entry.speedMultiplier else 1
 end
 
+local function getTrapChargePrice(unlockedZone: number): number
+	return trapChargePrices[unlockedZone] or trapChargePrices[1]
+end
+
 return table.freeze({
+	TrapChargePrices = trapChargePrices,
+	TrapChargeCap = 3,
+	StartingTrapCharges = 2,
+	getTrapChargePrice = getTrapChargePrice,
 	Gear = table.freeze(entries),
 	getGear = getGear,
 	getShoes = getShoes,

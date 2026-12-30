@@ -160,6 +160,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 		end
 	end
 
+	local trapCharges = numberField(data, "trapCharges") or 0
 	local rawGear = tableField(data, "ownedGear", "gear")
 	local ownedGear: { [string]: boolean } = {}
 	for id, gear in GearCatalog.Gear do
@@ -220,6 +221,8 @@ local function normalize(payload: unknown): Theme.Snapshot
 		baseIndex = baseIndex,
 		pedestals = normalizePedestals(pedestals),
 		pedestalBobas = normalizePedestalBobas(pedestals),
+		unlockedZone = numberField(data, "unlockedZone") or 1,
+		trapCharges = if trapCharges % 1 == 0 and trapCharges <= GearCatalog.TrapChargeCap then trapCharges else 0,
 		ownedGear = ownedGear,
 		equippedShoe = if shoe and shoe.kind == "speed" then shoe.id else nil,
 		settings = {
