@@ -21,6 +21,7 @@ export type Snapshot = {
 	pedestals: { [number]: boolean },
 	pedestalBobas: { PedestalBoba },
 	ownedGear: { [string]: boolean },
+	equippedShoe: string?,
 	rebirthRequiredBobas: { string }?,
 }
 
@@ -88,6 +89,11 @@ Theme.Gear = table.freeze({
 	table.freeze({ id = "BobaStrawBat", name = "Boba Straw Bat" }),
 	table.freeze({ id = "TapiocaTrap", name = "Tapioca Trap" }),
 })
+
+function Theme.formatSpeed(speed: number): string
+	local formatted = string.format("%.2f", speed)
+	return (formatted:gsub("0+$", ""):gsub("%.$", ""))
+end
 
 function Theme.money(amount: number): string
 	local suffixes = { "K", "M", "B", "T", "Qa", "Qi" }

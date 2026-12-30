@@ -2,6 +2,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local Theme = require(script.Parent.UITheme)
 local palette = Theme.Palette
 
@@ -33,9 +34,14 @@ function ShopModal.create(parent: Instance, requestUpgrade: () -> ())
 	local function update(snapshot: Theme.Snapshot)
 		local nextLevel = Catalog.SpeedLevels[snapshot.speedLevel + 1]
 		title.Text = "Speed Level " .. snapshot.speedLevel
-		comparison.Text = if nextLevel
-			then string.format("Speed %g → %g", snapshot.walkSpeed, nextLevel.walkSpeed)
-			else string.format("Speed %g", snapshot.walkSpeed)
+		local speedText = "Speed " .. Theme.formatSpeed(snapshot.walkSpeed)
+		if nextLevel then
+			local nextSpeed = nextLevel.walkSpeed
+				* GearCatalog.getSpeedMultiplier(snapshot.equippedShoe)
+				* (if snapshot.carrying then 0.75 else 1)
+			speedText ..= " → " .. Theme.formatSpeed(nextSpeed)
+		end
+		comparison.Text = speedText
 		button.Text = if nextLevel then "Upgrade " .. Theme.money(nextLevel.cost) else "MAX"
 		button.Interactable = nextLevel ~= nil
 		button.BackgroundColor3 = if nextLevel and snapshot.cash >= nextLevel.cost then palette.shop else palette.muted

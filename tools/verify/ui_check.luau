@@ -56,7 +56,12 @@ local forbiddenCodepoints = {
 local artNames = { "cup", "coin", "straw", "pearl", "lid" }
 local mutations = { "Normal", "Gold", "Diamond", "Rainbow", "Galaxy" }
 local allowedRequests = { UpgradeSpeed = true, Rebirth = true }
-local payloadRequests = { SellBoba = "requestSell", ShakeBobas = "requestShake" }
+local payloadRequests = {
+	SellBoba = "requestSell",
+	ShakeBobas = "requestShake",
+	BuyGear = "requestBuyGear",
+	EquipGear = "requestEquipGear",
+}
 local shopTitle = "ROBUX SHOP"
 local speedShopTitle = "SPEED SHOP"
 local sellTitle = "SELL BOBAS"
@@ -315,7 +320,7 @@ local function validate(sources: Sources)
 	expect(urgency, "edge.Active = false", "urgency edges must let clicks pass through")
 
 	local init = sources["init.client.luau"]
-	expect(init, "Theme.Gear", "Gear normalization")
+	expect(init, "GearCatalog.Gear", "Gear normalization")
 	local start = string.find(init, "HUDController.start(", 1, true)
 	local watch = string.find(init, "ReplicatedStorage.ChildAdded:Connect(bindFolder)", 1, true)
 	local listen = string.find(init, "OnClientEvent:Connect", 1, true)
@@ -353,16 +358,53 @@ local theme = luau.load(sources["UITheme.luau"], {
 		Enum = { Font = { FredokaOne = "FredokaOne" } },
 	},
 })()
+for _, sample in
+	{
+		{ 0, "0" },
+		{ 100, "100" },
+		{ 100.001, "100" },
+		{ 17.6, "17.6" },
+		{ 14.85, "14.85" },
+		{ 99.999, "100" },
+	}
+do
+	assert(theme.formatSpeed(sample[1]) == sample[2], "speed display must round cleanly and keep integer zeros")
+end
 local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
+local gearCatalog = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 local init = sources["init.client.luau"]
 local function loadNormalizer(source: string)
 	local first = assert(string.find(source, "local function matchingField", 1, true), "missing normalizer boundary")
 	local last = assert(string.find(source, "local events:", first, true), "missing wiring boundary")
 	return luau.load(string.sub(source, first, last - 1) .. "\nreturn normalize", {
-		environment = { Catalog = catalog, Theme = theme },
+		environment = { Catalog = catalog, Theme = theme, GearCatalog = gearCatalog },
 	})()
 end
 local normalize = loadNormalizer(init)
+
+local function checkGearNormalization(clientSources: Sources)
+	local normalizeGear = loadNormalizer(clientSources["init.client.luau"])
+	local default = normalizeGear(nil)
+	assert(default.ownedGear.BobaStrawBat and default.ownedGear.TapiocaTrap, "default hit gears must be owned")
+	assert(default.equippedShoe == nil, "default equipped shoe must be nil")
+	for _, shoe in gearCatalog.getShoes() do
+		assert(default.ownedGear[shoe.id] == false, "default shoes must be unowned")
+		local state = normalizeGear({ ownedGear = { [shoe.id] = true }, equippedShoe = shoe.id })
+		assert(state.ownedGear[shoe.id] == true, "shoe ownership must survive normalization")
+		assert(state.equippedShoe == shoe.id, "valid equipped shoe must survive normalization")
+		for _, input in { { gear = { shoe.id } }, { ownedGear = { shoe.id } } } do
+			assert(
+				normalizeGear(input).ownedGear[shoe.id],
+				"shoe ownership must support array payloads and the gear alias"
+			)
+		end
+	end
+	for _, invalid in { "", "MissingShoe", "TapiocaTrap", "BobaStrawBat", 1, true, {} } do
+		assert(normalizeGear({ equippedShoe = invalid }).equippedShoe == nil, "invalid equipped shoe must be rejected")
+	end
+end
+
+checkGearNormalization(sources)
 
 local empty = normalize(nil)
 assert(next(empty.pedestals) == nil, "missing pedestal data must leave every slot empty")
@@ -1008,7 +1050,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	local core, device, touch = screenAreas(width, height, topInset)
 	local newInstance = mockInstances(roblox.Vector2.new(core.width, core.height))
 	local replicated = newInstance("ReplicatedStorage")
-	replicated.Shared = { BobaCatalog = "Catalog" }
+	replicated.Shared = { BobaCatalog = "Catalog", GearCatalog = "GearCatalog" }
 	local clock = 0
 	local timers: { [any]: { time: number, callback: () -> () } } = {}
 	local function delay(seconds: number, callback: () -> ())
@@ -1076,7 +1118,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 		},
 		RunService = { Heartbeat = signal() },
 	}
-	local modules: { [string]: any } = { Catalog = catalog }
+	local modules: { [string]: any } = { Catalog = catalog, GearCatalog = gearCatalog }
 	local environment: { [string]: any } = table.clone(roblox)
 	local overrides: { [string]: any } = {
 		game = {
@@ -1125,14 +1167,23 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	end
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
-	local requests = { upgrades = 0, sells = {}, shakes = {} }
+	local requests = { upgrades = 0, sells = {}, shakes = {}, gear = {} }
 	local hud = modules.HUDController.start({
 		playerGui = playerGui,
 		initial = empty,
+		isInSafeZone = function()
+			return services.inSafeZone == true
+		end,
 		requestUpgrade = function()
 			requests.upgrades += 1
 		end,
 		requestRebirth = function() end,
+		requestBuyGear = function(payload)
+			table.insert(requests.gear, { remote = "BuyGear", payload = payload })
+		end,
+		requestEquipGear = function(payload)
+			table.insert(requests.gear, { remote = "EquipGear", payload = payload })
+		end,
 		requestSell = function(payload)
 			table.insert(requests.sells, payload)
 		end,
@@ -1150,7 +1201,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 end
 
 local function checkArrowTrail(clientSources: Sources)
-	local _, _, services, newInstance, environment = startHUD(clientSources, 667, 375)
+	local hud, _, services, newInstance, environment = startHUD(clientSources, 667, 375)
 	local vector = roblox.Vector3.new
 	local function child(class: string, name: string, parent: any): any
 		local item = newInstance(class)
@@ -1337,6 +1388,7 @@ local function checkArrowTrail(clientSources: Sources)
 	step(1)
 	expectTarget(10, "a SlotAnchor directly under the cafe must work without a Pedestals folder")
 	controller.destroy()
+	hud.destroy()
 	assert(
 		trail.Parent == nil and services.RunService.Heartbeat:count() == 0,
 		"arrow teardown must remove its pool and heartbeat"
@@ -1357,15 +1409,37 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	local toast = query(messages, "Name", "Toast")
 	local tutorial = messages:FindFirstChild("TutorialBanner")
 		or query(query(gui, "Name", "HUD"), "Name", "TutorialBanner")
-	assert(tutorial.Text == "Cross the line and grab a Boba!", "tutorial must show the grab instructions")
-	hud.update(normalize({ tutorialStep = "return" }))
+	local grabText = "Cross the line and grab a Boba!"
+	local returnText = "Place on an empty pedestal in YOUR CAFE!"
+	assert(tutorial.Visible and tutorial.Text == grabText, "tutorial must show the grab instructions")
+	local introCarry = normalize({ carrying = true, tutorialStep = "return" })
+	hud.update(introCarry)
+	assert(not tutorial.Visible, "carrying on the runway must hide the tutorial")
+	local runwayToastY = toast.Position.Y.Offset
+	local runwayModalY = modals.Position.Y.Offset
+	services.inSafeZone = true
+	services.RunService.Heartbeat:Fire()
 	assert(
-		tutorial.Visible
-			and string.find(tutorial.Text, "empty pedestal", 1, true)
-			and string.find(tutorial.Text, "YOUR CAFE", 1, true),
-		"carrying tutorial must direct the player to an empty pedestal in YOUR CAFE"
+		tutorial.Visible and tutorial.Text == returnText,
+		"crossing into the safe zone must show the pedestal tutorial"
 	)
+	assert(toast.Position.Y.Offset > runwayToastY, "tutorial visibility must update the toast layout")
+	if phone and area.width < 550 then
+		assert(modals.Position.Y.Offset > runwayModalY, "tutorial visibility must update the modal layout")
+	end
+	services.inSafeZone = false
+	services.RunService.Heartbeat:Fire()
+	assert(not tutorial.Visible, "walking back onto the runway must hide the pedestal tutorial")
+	assert(toast.Position.Y.Offset == runwayToastY, "hiding the tutorial must restore toast placement")
+	hud.update(normalize({ tutorialDone = true, carrying = true }))
+	services.inSafeZone = true
+	services.RunService.Heartbeat:Fire()
+	assert(not tutorial.Visible, "the completed tutorial must stay hidden in the safe zone")
+	hud.update(normalize({ tutorialDone = true }))
+	assert(not tutorial.Visible, "the completed tutorial must stay hidden after dropping")
 	hud.update(empty)
+	assert(tutorial.Visible and tutorial.Text == grabText, "the grab tutorial must show without a carry")
+	services.inSafeZone = false
 	local modalBodies: { [any]: boolean } = {}
 	for _, title in
 		{ shopTitle, speedShopTitle, "GEAR SHOP", "Index", "REBIRTH", "Codes", "Settings", sellTitle, shakerTitle }
@@ -1599,12 +1673,19 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	local upgrade = query(speedUpgrade, "Text", "Upgrade $100")
 	upgrade.Activated:Fire()
 	assert(requests.upgrades == 1, "Upgrade must call requestUpgrade once")
-	local gearTexts = { ["Gear"] = true, ["Boba Straw Bat"] = true, ["Tapioca Trap"] = true, ["Speed Gears"] = true }
+	local gearTexts = {
+		["Gear"] = true,
+		["Hit Gears"] = true,
+		["Boba Straw Bat"] = true,
+		["Tapioca Trap"] = true,
+		["Speed Gears"] = true,
+		Sneakers = true,
+		["Running Shoes"] = true,
+		["Rocket Boots"] = true,
+		["Galaxy Kicks"] = true,
+	}
 	for _, child in speedRoot:GetDescendants() do
-		assert(
-			not gearTexts[child.Text] and child.Name ~= "GearItem" and child.Name ~= "SpeedGearNote",
-			"SpeedShop must contain no gear content"
-		)
+		assert(not gearTexts[child.Text], "SpeedShop must contain no gear content")
 	end
 
 	local gearRoot = query(modals, "Name", "GEAR SHOPModal")
@@ -1616,18 +1697,43 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	assert(hud.openModal("GearShop") and gearRoot.Visible and not speedRoot.Visible, "GearShop must replace SpeedShop")
 	query(gearContent, "Text", "Hit Gears")
 	query(gearContent, "Text", "Speed Gears")
-	query(query(gearContent, "Name", "SpeedGearNote"), "Text", "Speed Gears — Coming Soon!")
-	local gearStatuses = { ["Boba Straw Bat"] = "Owned", ["Tapioca Trap"] = "Coming Soon" }
-	local batCard
+	local gearX = query(gearHeader, "Text", "X")
+	local gearRootBounds = rect(gearRoot, rect(modals, area))
+	local gearBodyBounds = rect(gearBody, gearRootBounds)
+	local gearWindow = rect(gearContent, gearBodyBounds)
+	local gearCloseBounds = rect(gearX, rect(gearHeader, gearBodyBounds))
+	checkTouchTarget(gearCloseBounds)
+	assert(
+		gearX.Visible and contains(area, gearCloseBounds) and separate(gearCloseBounds, gearWindow),
+		"GearShop X must stay visible above the scroll window"
+	)
+	assert(gearRoot.BackgroundTransparency == 1, "GearShop must have no backdrop")
+	assert(
+		gearContent.ClassName == "ScrollingFrame"
+			and gearContent.AutomaticCanvasSize == roblox.Enum.AutomaticSize.Y
+			and gearContent.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
+		"GearShop must scroll vertically to fit its cards"
+	)
+	hud.update(normalize({ cash = 50000, ownedGear = { BobaStrawBat = true, TapiocaTrap = true } }))
+	local batCard = query(gearContent, "Name", "BobaStrawBat")
+	local trapCard = query(gearContent, "Name", "TapiocaTrap")
+	for _, hit in
+		{
+			{ batCard, "Boba Straw Bat", "Stuns", gearCatalog.getGear("BobaStrawBat").stunSeconds },
+			{ trapCard, "Tapioca Trap", "Traps", gearCatalog.getGear("TapiocaTrap").trapSeconds },
+		}
+	do
+		checkReadable(query(hit[1], "Text", hit[2]))
+		checkReadable(query(hit[1], "Text", string.format("%s Bobaristas for %gs", hit[3], hit[4])))
+		query(hit[1], "Text", "Owned")
+	end
+	local shoes = gearCatalog.getShoes()
+	local shoeNames = { "Sneakers", "Running Shoes", "Rocket Boots", "Galaxy Kicks" }
+	local prices = { "Buy $500", "Buy $2.5K", "Buy $10K", "Buy $50K" }
+	local cards, buttons = {}, {}
+	local lastBottom = rect(query(gearContent, "Text", "Speed Gears"), gearWindow).y + 28
+	local buttonCount = 0
 	for _, child in gearRoot:GetDescendants() do
-		local status = gearStatuses[child.Text]
-		if status then
-			query(child.Parent, "Text", status)
-			gearStatuses[child.Text] = nil
-			if child.Text == "Boba Straw Bat" then
-				batCard = child.Parent
-			end
-		end
 		local caption = tostring(child.Text or "")
 		assert(
 			child.Name ~= "SpeedUpgrade"
@@ -1635,16 +1741,106 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 				and not string.find(caption, "Speed Level", 1, true),
 			"GearShop must contain no Speed Upgrade content"
 		)
-		assert(
-			not string.find(caption, "$", 1, true) and (child.ClassName ~= "TextButton" or caption == "X"),
-			"GearShop must contain no prices or purchase buttons"
-		)
-		assert(child.ClassName ~= "ViewportFrame", "GearShop must use only themed panels and labels")
+		assert(not string.find(string.lower(caption), "coming soon", 1, true), "GearShop must contain no Coming Soon")
+		assert(child.ClassName ~= "ViewportFrame", "GearShop must contain no ViewportFrames")
+		if child.ClassName == "TextButton" then
+			buttonCount += 1
+		end
 	end
-	assert(next(gearStatuses) == nil and batCard, "GearShop must show both gear items")
-	hud.update(normalize({ ownedGear = { BobaStrawBat = false } }))
+	assert(buttonCount == #shoes + 1, "GearShop must have one button per shoe and the X")
+	local padding = query(gearContent, "ClassName", "UIPadding")
+	local canvas = {
+		x = gearWindow.x + padding.PaddingLeft.Offset,
+		y = gearWindow.y + padding.PaddingTop.Offset,
+		width = gearWindow.width
+			- padding.PaddingLeft.Offset
+			- padding.PaddingRight.Offset
+			- gearContent.ScrollBarThickness,
+		height = gearWindow.height,
+	}
+	for index, shoe in shoes do
+		local card = query(gearContent, "Name", shoe.id)
+		cards[index] = card
+		local name = query(card, "Text", shoeNames[index])
+		checkReadable(name)
+		checkReadable(query(card, "Text", string.format("%gx Speed", shoe.speedMultiplier)))
+		local button = query(card, "Text", prices[index])
+		buttons[index] = button
+		assert(button.ClassName == "TextButton", "each shoe needs a button")
+		checkReadable(button)
+		local bounds = rect(card, canvas)
+		assert(bounds.y >= lastBottom, "shoe cards must appear in catalog order")
+		lastBottom = bounds.y + bounds.height
+		local buttonBounds = rect(button, bounds)
+		checkTouchTarget(buttonBounds)
+		assert(contains(bounds, buttonBounds), "shoe button must fit its card")
+		local nameBounds = rect(name, bounds)
+		assert(
+			contains(bounds, nameBounds) and separate(nameBounds, buttonBounds),
+			"shoe names must fit beside the button"
+		)
+		assert(buttonBounds.width == 112, "shoe button must reserve room for buy and equip captions")
+		bounds.y -= math.max(0, lastBottom - (gearWindow.y + gearWindow.height))
+		assert(contains(gearWindow, bounds), "every shoe card must fit in the scroll window")
+	end
+	assert(lastBottom > gearWindow.y + gearWindow.height, "scroll must reach the bottom shoe")
+	local scrollPosition = roblox.Vector2.new(0, 40)
+	gearContent.CanvasPosition = scrollPosition
+
+	local sneakers = shoes[1].id
+	local sneakerButton = buttons[1]
+	local function clickGear(button: any, remote: string, gearId: string?)
+		local before = #requests.gear
+		local caption, color = button.Text, button.BackgroundColor3
+		button.Activated:Fire()
+		local request = requests.gear[before + 1]
+		local expectedPayload = if gearId then { gearId = gearId } else {}
+		assert(
+			#requests.gear == before + 1
+				and request.remote == remote
+				and type(request.payload) == "table"
+				and request.payload.gearId == gearId,
+			"shoe button must send the exact " .. remote .. " payload"
+		)
+		for key, value in request.payload do
+			assert(expectedPayload[key] == value, "shoe button must send the exact " .. remote .. " payload")
+		end
+		assert(button.Text == caption and button.BackgroundColor3 == color, "shoe button must wait for StateSync")
+	end
+	for index, shoe in shoes do
+		local button = buttons[index]
+		assert(button.BackgroundColor3 == theme.Palette.shop, "affordable shoes must use the shop color")
+		clickGear(button, "BuyGear", shoe.id)
+	end
+	clickGear(sneakerButton, "BuyGear", sneakers)
+	hud.update(normalize({ cash = 499, ownedGear = {} }))
+	assert(
+		sneakerButton.Text == prices[1] and sneakerButton.BackgroundColor3 == theme.Palette.muted,
+		"unaffordable Buy must retain its price and look dimmed"
+	)
+	clickGear(sneakerButton, "BuyGear", sneakers)
 	query(batCard, "Text", "Locked")
-	query(gearHeader, "Text", "X").Activated:Fire()
+	query(trapCard, "Text", "Locked")
+	hud.update(normalize({ ownedGear = { [sneakers] = true } }))
+	assert(sneakerButton.Text == "Equip", "owned shoe must show Equip")
+	clickGear(sneakerButton, "EquipGear", sneakers)
+	hud.update(normalize({ ownedGear = { [sneakers] = true }, equippedShoe = sneakers }))
+	assert(sneakerButton.Text == "Equipped", "worn shoe must show Equipped")
+	clickGear(sneakerButton, "EquipGear", nil)
+	clickGear(sneakerButton, "EquipGear", nil)
+	hud.update(normalize({ ownedGear = { [sneakers] = true } }))
+	assert(sneakerButton.Text == "Equip", "unequip sync must restore Equip")
+	assert(gearContent.CanvasPosition == scrollPosition, "GearShop sync must preserve scroll")
+	for index, shoe in shoes do
+		assert(
+			query(gearContent, "Name", shoe.id) == cards[index] and buttons[index].Parent == cards[index],
+			"GearShop sync must preserve shoe card instances"
+		)
+	end
+	gearX.Activated:Fire()
+	local requestCount = #requests.gear
+	sneakerButton.Activated:Fire()
+	assert(#requests.gear == requestCount, "hidden GearShop must ignore shoe clicks")
 	assert(not gearRoot.Visible, "X must close GearShop")
 	hud.openModal("GearShop")
 	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
@@ -1653,6 +1849,30 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	plus.Activated:Fire()
 	assert(speedRoot.Visible and not gearRoot.Visible, "SpeedShop must replace GearShop")
 
+	for _, sample in
+		{
+			{ level = 1, id = "Sneakers", speed = 16 * 1.1, current = "17.6", next = "19.8" },
+			{ level = 1, id = "Sneakers", speed = 16 * 1.1 * 0.75, current = "13.2", next = "14.85", carrying = true },
+			{ level = 4, id = "RocketBoots", speed = 23 * 1.4, current = "32.2", next = "36.4" },
+			{
+				level = 4,
+				id = "RunningShoes",
+				speed = 23 * 1.25 * 0.75,
+				current = "21.56",
+				next = "24.38",
+				carrying = true,
+			},
+		}
+	do
+		hud.update(normalize({
+			speedLevel = sample.level,
+			walkSpeed = sample.speed,
+			equippedShoe = sample.id,
+			carrying = sample.carrying,
+		}))
+		assert(query(speedRow, "Text", "Speed " .. sample.current), "HUD must show clean boosted speed")
+		query(speedUpgrade, "Text", "Speed " .. sample.current .. " → " .. sample.next)
+	end
 	hud.update(normalize({ speedLevel = 2 }))
 	query(speedUpgrade, "Text", "Speed Level 2")
 	query(speedUpgrade, "Text", "Speed 18 → 20")
@@ -2373,6 +2593,7 @@ local function checkUrgency(
 	assert(banner.Text == "RUN!!", "runway banner copy")
 	local function checkChaseText(label: any, minThickness: number, maxThickness: number): any
 		assert(label.BackgroundTransparency == 1, label.Name .. " must have a transparent background")
+		assert(label.BorderSizePixel == 0, label.Name .. " must be borderless")
 		assert(label.TextColor3 == roblox.Color3.fromRGB(235, 40, 40), label.Name .. " must use red text")
 		assert(label.Font == roblox.Enum.Font.FredokaOne, label.Name .. " must use FredokaOne")
 		assert(label.TextStrokeTransparency == 1, label.Name .. " must disable the legacy text stroke")
@@ -2396,10 +2617,22 @@ local function checkUrgency(
 		checkReadable(label)
 		return stroke
 	end
-	local bannerStroke = checkChaseText(banner, 2, 3)
-	checkChaseText(badge, 2, 2)
-	assert(query(banner, "ClassName", "UITextSizeConstraint").MaxTextSize >= 40, "RUN!! must use large text")
-	assert(query(badge, "ClassName", "UITextSizeConstraint").MaxTextSize == 16, "chase badge must keep smaller text")
+	local phone = isPhone(hudArea)
+	local portrait = hudArea.width < 550
+	local runTextSize = if portrait then 52 elseif phone then 48 else 64
+	local badgeTextSize = if portrait then 22 elseif phone then 21 else 24
+	local runBox = if portrait then { 180, 57 } elseif phone then { 160, 51 } else { 224, 68 }
+	local badgeBox = if portrait then { 290, 34 } elseif phone then { 272, 32 } else { 336, 38 }
+	local bannerStroke = checkChaseText(banner, 3, 4.8)
+	checkChaseText(badge, 2.75, 3)
+	for _, row in { { banner, runTextSize, runBox }, { badge, badgeTextSize, badgeBox } } do
+		local label, size, box = row[1], row[2], row[3]
+		assert(
+			query(label, "ClassName", "UITextSizeConstraint").MaxTextSize == size,
+			label.Name .. " must use larger text"
+		)
+		assert(label.Size.X.Offset == box[1] and label.Size.Y.Offset == box[2], label.Name .. " must use a larger box")
+	end
 	assert(
 		drop.Text == "Drop" and drop.Active and drop.Interactable and drop.Font == roblox.Enum.Font.GothamBlack,
 		"Drop button style and input"
@@ -2515,8 +2748,8 @@ local function checkUrgency(
 	local initialThickness = bannerStroke.Thickness
 	now = 0.12
 	step(0)
-	checkChaseText(banner, 2, 3)
-	checkChaseText(badge, 2, 2)
+	checkChaseText(banner, 3, 4.8)
+	checkChaseText(badge, 2.75, 3)
 	assert(badge.Visible and bannerStroke.Thickness > initialThickness, "RUN!! text stroke must pulse")
 	now = 0
 	part.Position = root.Position + vector(39, 0, 0)
@@ -2621,19 +2854,27 @@ local function checkUrgency(
 			assert(separate(bounds, neighbor), "Rush pop must clear menu")
 		end
 		assert(separate(bounds, statsBounds), "Rush pop must clear stats")
-		local shiftedTutorial = rect(query(hudLayer, "Name", "TutorialBanner"), hudArea)
+		local tutorialNode = query(hudLayer, "Name", "TutorialBanner")
+		local shiftedTutorial = rect(tutorialNode, hudArea)
 		local shiftedToast = rect(toast, hudArea)
 		assert(
-			contains(hudArea, shiftedTutorial)
-				and contains(hudArea, shiftedToast)
-				and separate(bounds, shiftedTutorial)
+			contains(hudArea, shiftedToast)
 				and separate(bounds, shiftedToast)
-				and separate(shiftedTutorial, shiftedToast),
+				and (
+					not tutorialNode.Visible
+					or (
+						contains(hudArea, shiftedTutorial)
+						and separate(bounds, shiftedTutorial)
+						and separate(shiftedTutorial, shiftedToast)
+					)
+				),
 			"Rush pop must leave room for tutorial and toast"
 		)
 		if touch then
 			checkNativeZones(bounds, device, "Rush pop")
-			checkNativeZones(shiftedTutorial, device, "tutorial with Rush")
+			if tutorialNode.Visible then
+				checkNativeZones(shiftedTutorial, device, "tutorial with Rush")
+			end
 			checkNativeZones(shiftedToast, device, "toast with Rush")
 		end
 	end
@@ -2900,6 +3141,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local lastUrgencyShake: boolean? = nil
 	local toggleShake: ((boolean) -> ())? = nil
 	local requestUpgrade: (() -> ())? = nil
+	local isInSafeZone: (() -> boolean)? = nil
 	local payloadCallbacks: { [string]: ({ [string]: any }) -> () } = {}
 	local function openModal()
 		return true
@@ -2918,8 +3160,11 @@ local function checkRemoteBinding(clientSources: Sources)
 			HUDController = {
 				start = function(deps)
 					initialShake = deps.initialShakeEnabled
+					isInSafeZone = deps.isInSafeZone
 					toggleShake = deps.setShakeEnabled
 					requestUpgrade = deps.requestUpgrade
+					payloadCallbacks.BuyGear = deps.requestBuyGear
+					payloadCallbacks.EquipGear = deps.requestEquipGear
 					payloadCallbacks.SellBoba = deps.requestSell
 					payloadCallbacks.ShakeBobas = deps.requestShake
 					return {
@@ -2965,6 +3210,9 @@ local function checkRemoteBinding(clientSources: Sources)
 				end,
 			},
 			HeistUrgency = {
+				getSafeZoneZ = function()
+					return 10
+				end,
 				start = function()
 					return {
 						setShakeEnabled = function(value)
@@ -3010,9 +3258,35 @@ local function checkRemoteBinding(clientSources: Sources)
 	replicated.ChildAdded:Fire(folder)
 	joinToast.OnClientEvent:Fire("Rush Hour has started!")
 	assert(toasts == 0 and not toastLabel.Visible and not rush.Visible, "Rush start toast must be suppressed on join")
+	local pedestalToast = "Place your Boba on an empty pedestal at your cafe."
+	joinToast.OnClientEvent:Fire(pedestalToast, "success")
+	joinToast.OnClientEvent:Fire({ text = pedestalToast, kind = "success" })
+	assert(toasts == 0 and not toastLabel.Visible, "duplicate pedestal toast must be suppressed")
+	expectUrgencyToast("", nil)
+	local checkSafeZone = assert(isInSafeZone, "HUD must receive the safe zone position check")
+	assert(not checkSafeZone(), "missing character must not count as safe")
+	local character = newInstance("Model")
+	local root = newInstance("Part")
+	root.Name = "HumanoidRootPart"
+	root.Parent = character
+	player.Character = character
+	root.Position = roblox.Vector3.new(0, 0, 11)
+	assert(not checkSafeZone(), "a root above the shared boundary must be on the runway")
+	root.Position = roblox.Vector3.new(0, 0, 10)
+	assert(checkSafeZone(), "a root on the shared boundary must be safe")
+
 	upgrade()
 	assert(upgradeCalls == 1, "requestUpgrade must fire UpgradeSpeed")
-	for name, payload in { SellBoba = { mode = "slot", slotIndex = 9 }, ShakeBobas = { slotIndices = { 1, 4, 7 } } } do
+	for _, request in
+		{
+			{ "SellBoba", { mode = "slot", slotIndex = 9 } },
+			{ "ShakeBobas", { slotIndices = { 1, 4, 7 } } },
+			{ "BuyGear", { gearId = "Sneakers" } },
+			{ "EquipGear", { gearId = "Sneakers" } },
+			{ "EquipGear", {} },
+		}
+	do
+		local name, payload = request[1], request[2]
 		local callback = assert(payloadCallbacks[name], "HUD must receive the " .. name .. " request callback")
 		callback(payload)
 		local event = newInstance("RemoteEvent")
@@ -3196,6 +3470,7 @@ checkUrgency(sources, 667, 375)
 checkUrgency(sources, 667, 375, 58)
 checkUrgency(sources, 812, 375, 48)
 checkUrgency(sources, 1280, 720)
+checkUrgency(sources, 800, 600)
 checkHUD(sources, 1280, 720)
 checkHUD(sources, 667, 375, 36)
 checkHUD(sources, 667, 375, 58)
@@ -3323,7 +3598,7 @@ reject(
 )
 reject(
 	"init.client.luau",
-	' and message ~= "Rush Hour has started!"',
+	'and message ~= "Rush Hour has started!"',
 	"",
 	"Rush start toast must be suppressed on join",
 	checkRemoteBinding
@@ -3656,7 +3931,7 @@ do
 end
 reject(
 	"HeistUrgency.luau",
-	"position.Z > getSafeZoneZ()",
+	"position.Z > HeistUrgency.getSafeZoneZ()",
 	"position.Z > 0",
 	"SafeZoneZ must hide urgency at the boundary",
 	checkUrgency
@@ -3680,7 +3955,7 @@ for _, mutation in
 			"RunBanner must have a transparent background",
 		},
 		{
-			"bannerStroke.Thickness = 2.5 + 0.5 * pulse",
+			"bannerStroke.Thickness = (4 + 0.8 * pulse) * strokeScale",
 			"banner.BackgroundTransparency = 0",
 			"RunBanner must have a transparent background",
 		},
@@ -3691,8 +3966,8 @@ for _, mutation in
 		},
 		{ "stroke.Parent = label", "stroke.Parent = nil", "missing UIStroke under RunBanner" },
 		{
-			"bannerStroke.Thickness = 2.5 + 0.5 * pulse",
-			"bannerStroke.Thickness = 2.5",
+			"bannerStroke.Thickness = (4 + 0.8 * pulse) * strokeScale",
+			"bannerStroke.Thickness = 4 * strokeScale",
 			"RUN!! text stroke must pulse",
 		},
 		{
@@ -3834,16 +4109,148 @@ reject(
 )
 reject(
 	"GearModal.luau",
-	'local note = Theme.panel(content, "SpeedGearNote", palette.tile, 10, 3)',
-	'Theme.panel(content, "SpeedUpgrade", palette.tile, 12, 3)\n\tlocal note = Theme.panel(content, "SpeedGearNote", palette.tile, 10, 3)',
+	'section("Speed Gears", 178)',
+	'Theme.panel(content, "SpeedUpgrade", palette.tile, 12, 3)\n\tsection("Speed Gears", 178)',
 	"GearShop must contain no Speed Upgrade content"
 )
 reject(
 	"GearModal.luau",
-	"local statuses: { [string]: TextLabel } = {}",
-	'Theme.button(content, "Buy $500", palette.shop, 22)\n\tlocal statuses: { [string]: TextLabel } = {}',
-	"GearShop must contain no prices or purchase buttons"
+	'section("Speed Gears", 178)',
+	'Theme.label(content, "Coming Soon!", 22)\n\tsection("Speed Gears", 178)',
+	"GearShop must contain no Coming Soon"
 )
+reject(
+	"GearModal.luau",
+	'section("Speed Gears", 178)',
+	'game:GetService("MarketplaceService")\n\tsection("Speed Gears", 178)',
+	"banned text marketplaceservice"
+)
+reject(
+	"GearModal.luau",
+	"requestBuy({ gearId = id })",
+	'button.Text = "Equip"\n\t\t\t\trequestBuy({ gearId = id })',
+	"shoe button must wait for StateSync"
+)
+reject(
+	"GearModal.luau",
+	"requestEquip({})",
+	"requestEquip({ gearId = id })",
+	"shoe button must send the exact EquipGear payload"
+)
+reject(
+	"GearModal.luau",
+	"latest = snapshot",
+	"latest = snapshot\n\t\tcontent.CanvasPosition = Vector2.zero",
+	"GearShop sync must preserve scroll"
+)
+reject(
+	"init.client.luau",
+	"rawget(rawGear, id) == true",
+	'gear.kind == "hit" and rawget(rawGear, id) == true',
+	"shoe ownership must survive normalization",
+	checkGearNormalization
+)
+reject(
+	"init.client.luau",
+	'shoe and shoe.kind == "speed"',
+	"shoe",
+	"invalid equipped shoe must be rejected",
+	checkGearNormalization
+)
+reject("HUDController.luau", "Theme.formatSpeed(state.walkSpeed)", "tostring(state.walkSpeed)", "missing Speed 13.2")
+reject(
+	"GearModal.luau",
+	"if not root.Visible or not snapshot then",
+	"if not snapshot then",
+	"hidden GearShop must ignore shoe clicks"
+)
+reject("GearModal.luau", "math.max(48, Theme.MinTouchTarget)", "40", "touch target must be at least 44px")
+reject("ShopModal.luau", "* (if snapshot.carrying then 0.75 else 1)", "* 1", "missing Speed 13.2 → 14.85")
+reject(
+	"ShopModal.luau",
+	"* GearCatalog.getSpeedMultiplier(snapshot.equippedShoe)",
+	"* 1",
+	"missing Speed 17.6 → 19.8"
+)
+for _, mutation in
+	{
+		{ "not snapshot.carrying or deps.isInSafeZone()", "true", "carrying on the runway must hide the tutorial" },
+		{
+			"and updateTutorial() then",
+			"and false then",
+			"crossing into the safe zone must show the pedestal tutorial",
+		},
+		{
+			"and updateTutorial() then\n\t\t\tlayout()",
+			"and updateTutorial() then",
+			"tutorial visibility must update the toast layout",
+		},
+		{
+			"not snapshot.tutorialDone and (not snapshot.carrying",
+			"(not snapshot.carrying",
+			"the completed tutorial must stay hidden",
+		},
+		{ 'else "Cross the line and grab a Boba!"', 'else "Grab a Boba!"', "tutorial must show the grab instructions" },
+	}
+do
+	reject("HUDController.luau", mutation[1], mutation[2], mutation[3])
+end
+reject(
+	"init.client.luau",
+	'and message ~= "Place your Boba on an empty pedestal at your cafe."',
+	"",
+	"duplicate pedestal toast must be suppressed",
+	checkRemoteBinding
+)
+reject(
+	"init.client.luau",
+	"root.Position.Z <= HeistUrgency.getSafeZoneZ()",
+	"root.Position.Z < HeistUrgency.getSafeZoneZ()",
+	"a root on the shared boundary must be safe",
+	checkRemoteBinding
+)
+reject(
+	"HeistUrgency.luau",
+	"then 52 elseif phone then 48 else 64",
+	"then 48 elseif phone then 48 else 64",
+	"RunBanner must use larger text",
+	checkUrgency
+)
+reject(
+	"HeistUrgency.luau",
+	"then 22 elseif phone then 21 else 24",
+	"then 22 elseif phone then 21 else 16",
+	"BaristaWarning must use larger text",
+	function(changed)
+		checkUrgency(changed, 1280, 720)
+	end
+)
+reject(
+	"HeistUrgency.luau",
+	"then 290 elseif phone then 272 else 336",
+	"then 204 elseif phone then 204 else 204",
+	"BaristaWarning must use a larger box",
+	function(changed)
+		checkUrgency(changed, 667, 375)
+	end
+)
+reject(
+	"HeistUrgency.luau",
+	"label.BorderSizePixel = 0",
+	"label.BorderSizePixel = 1",
+	"RunBanner must be borderless",
+	checkUrgency
+)
+reject(
+	"HeistUrgency.luau",
+	"nextClearance += badge.Position.Y.Offset + badge.Size.Y.Offset",
+	"nextClearance += 0",
+	"tutorial and toast must clear the chase stack",
+	function(changed)
+		checkUrgency(changed, 667, 375)
+	end
+)
+
 reject(
 	"HeistUrgency.luau",
 	"BOBARISTA CHASING! %dm",
