@@ -1829,6 +1829,13 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	local rowRect = rect(row, available)
 	assert(row.Visible and rowRect.y + rowRect.height < rect(cta, available).y, "Rebirth row overlaps the CTA")
 	assert(not cta.Interactable, "Rebirth must stay disabled while required Bobas are missing")
+	hud.update(normalize({ rebirthLevel = 1, rebirthTier = 0, cash = requiredCash }))
+	local tierTwo = catalog.getRebirthTier(2)
+	assert(not cta.Interactable, "Rebirth tier 2 must require more cash than tier 1")
+	query(query(content, "Name", "Tier"), "Text", "Tier 2")
+	query(query(content, "Name", "Progress"), "Text", "$5K / $15K")
+	hud.update(normalize({ rebirthLevel = 1, cash = tierTwo.requiredCash }))
+	assert(cta.Interactable, "Rebirth tier 2 must enable at its cash requirement")
 
 	local speedRoot = query(modals, "Name", speedShopTitle .. "Modal")
 	local speedBody = query(speedRoot, "Name", "Body")
@@ -4281,9 +4288,9 @@ local function checkRemoteBinding(clientSources: Sources)
 	assert(toastLabel.Visible and toastLabel.Text == storm, "storm toast must still display")
 	local flash = assert(lighting:FindFirstChild("ClientStormFlash"), "exact storm toast must flash")
 	hudServices.advance(0.11)
-	assert(flash.Brightness > 0 and flash.Brightness <= 0.15, "storm flash must be gentle")
+	assert(flash.Brightness > 0.11 and flash.Brightness <= 0.17, "storm flash must be stronger and gentle")
 	hudServices.advance(0.18)
-	assert(flash.Brightness < 0 and flash.Brightness >= -0.1, "storm flash must darken gently afterward")
+	assert(flash.Brightness < -0.06 and flash.Brightness >= -0.1, "storm flash must darken gently afterward")
 	toast.OnClientEvent:Fire(storm)
 	assert(not flash.Parent, "repeated storm toasts must replace the pulse")
 	hudServices.advance(0.65)
@@ -4437,6 +4444,30 @@ local function checkCollectSigns(clientSources: Sources)
 	)
 	workspace.DescendantAdded:Fire(streamed)
 	assert(not streamed.TextScaled and streamed.Text == "COLLECT $456", "client teardown must disconnect sign watcher")
+end
+
+local function checkRebirthNormalization(clientSources: Sources)
+	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
+	for _, level in { 0, 1, 2, 5 } do
+		assert(normalizeSnapshot({ rebirthLevel = level }).rebirthTier == level, "server rebirth level must normalize")
+	end
+	for _, level in { 0, 1, 2, 5 } do
+		assert(
+			normalizeSnapshot({ rebirthLevel = level, rebirthTier = 8, rebirths = 9, RebirthTier = 10 }).rebirthTier
+				== level,
+			"server rebirth level must win over stale aliases"
+		)
+	end
+	for _, alias in { "rebirthTier", "rebirths", "RebirthTier" } do
+		assert(normalizeSnapshot({ [alias] = 3 }).rebirthTier == 3, "legacy rebirth aliases must normalize")
+	end
+	for _, invalid in { -1, math.huge, 0 / 0, "2", true } do
+		assert(
+			normalizeSnapshot({ rebirthLevel = invalid, rebirthTier = 2 }).rebirthTier == 2
+				and normalizeSnapshot({ rebirthLevel = invalid }).rebirthTier == 0,
+			"invalid rebirth level must fall through to an alias or zero"
+		)
+	end
 end
 
 local function checkWeatherNormalization(clientSources: Sources)
@@ -4594,7 +4625,7 @@ local function checkWeatherLooks(clientSources: Sources)
 		)
 	end
 	local particleDirections = {
-		SodaShower = roblox.Enum.NormalId.Top,
+		SodaShower = roblox.Enum.NormalId.Bottom,
 		SnowDay = roblox.Enum.NormalId.Bottom,
 		WindyDay = roblox.Enum.NormalId.Right,
 		SugarRush = roblox.Enum.NormalId.Top,
@@ -4608,18 +4639,56 @@ local function checkWeatherLooks(clientSources: Sources)
 		SugarRush = roblox.Color3.fromRGB(255, 112, 177),
 		MeteorShower = roblox.Color3.fromRGB(250, 244, 255),
 	}
+	local oldStyles = {
+		SodaShower = { 26, 0.48, 1.5 },
+		SnowDay = { 32, 0.36, 1.6 },
+		WindyDay = { 18, 0.5, 1.1 },
+		SugarRush = { 22, 0.55, 1.2 },
+		MeteorShower = { 19, 0.85, 1.25 },
+	}
+	local tints = {
+		SodaShower = roblox.Color3.fromRGB(204, 255, 169),
+		SnowDay = roblox.Color3.fromRGB(192, 228, 255),
+		WindyDay = roblox.Color3.fromRGB(188, 247, 228),
+		SugarRush = roblox.Color3.fromRGB(255, 180, 219),
+	}
+	local map = namedInstance(newInstance, workspace, "Folder", "Map")
+	local runway = namedInstance(newInstance, map, "Folder", "Runway")
+	local finalZone = namedInstance(newInstance, runway, "Folder", catalog.Zones[#catalog.Zones].id)
+	local floor = namedInstance(newInstance, finalZone, "Part", "Floor")
+	floor.CFrame = roblox.CFrame.new(17, 4, 410)
+	floor.Size = roblox.Vector3.new(42, 2, 60)
+	local earlyZone = namedInstance(newInstance, runway, "Folder", catalog.Zones[1].id)
+	local earlyFloor = namedInstance(newInstance, earlyZone, "Part", "Floor")
+	earlyFloor.CFrame = roblox.CFrame.new(17, 4, 220)
+	earlyFloor.Size = floor.Size
 	for _, event in eventCatalog.Events do
 		weather.update(event.id)
 		local current = assert(folder(), "all weather looks must own a local folder")
 		local anchor = current:FindFirstChild("CameraWeather")
 		local direction = particleDirections[event.id]
 		local emitter
-		if direction or event.id == "LuckyRainbow" then
+		local fizz
+		if direction then
 			assert(
 				anchor and anchor.Anchored and not anchor.CanCollide and anchor.Transparency == 1,
 				"camera weather needs an invisible noncolliding anchor"
 			)
 			assert(frame:count() == 1, "weather must use one camera connection")
+			assert(anchor.Size.X >= 64 and anchor.Size.Z >= 64, "particles must cover a wide camera volume")
+			local offset = anchor.CFrame.Position - camera.CFrame.Position
+			local fizzAnchor = current:FindFirstChild("SodaFizz")
+			local fizzOffset
+			if event.id == "SodaShower" then
+				assert(fizzAnchor, "soda must include a separate fizz volume")
+				fizz = query(fizzAnchor, "ClassName", "ParticleEmitter")
+				fizzOffset = fizzAnchor.CFrame.Position - camera.CFrame.Position
+				assert(
+					fizz.EmissionDirection == roblox.Enum.NormalId.Top and fizzOffset.Y < offset.Y,
+					"soda fizz must rise below the falling rain"
+				)
+				assert(fizz.Texture == nil and fizz.Rate == 0, "fizz must start at zero with the default texture")
+			end
 			local before = anchor.CFrame
 			camera:Destroy()
 			workspace.CurrentCamera = nil
@@ -4633,35 +4702,25 @@ local function checkWeatherLooks(clientSources: Sources)
 			workspace.CurrentCamera = replacement
 			camera = replacement
 			for _, pitch in { -70, 70 } do
-				local view = roblox.CFrame.new(position) * roblox.CFrame.fromOrientation(math.rad(pitch), 0.6, 0)
-				camera.CFrame = view
+				camera.CFrame = roblox.CFrame.new(position) * roblox.CFrame.fromOrientation(math.rad(pitch), 0.6, 0.35)
 				frame:Fire()
 				assert(
-					folder() == current and anchor.Parent == current and anchor.CFrame ~= before,
+					folder() == current and anchor.Parent == current and anchor.CFrame.Position == position + offset,
 					"weather anchor must follow camera replacement and movement"
 				)
-				if direction then
-					local center = view:PointToObjectSpace(anchor.CFrame.Position)
+				assert(
+					anchor.CFrame == roblox.CFrame.new(position + offset),
+					"weather anchor must ignore camera rotation"
+				)
+				if fizzAnchor then
 					assert(
-						center.Z < -anchor.Size.Z / 2
-							and math.abs(center.Y) < anchor.Size.Y / 2
-							and view.LookVector:Dot(anchor.CFrame.LookVector) > 0.999,
-						"particle box must stay in front of the pitched camera"
+						fizzAnchor.CFrame == roblox.CFrame.new(position + fizzOffset),
+						"fizz must stay world-vertical"
 					)
-					if event.id == "WindyDay" then
-						assert(math.abs(anchor.CFrame.RightVector.Y) < 0.001, "wind must travel across the view")
-					end
-				else
-					local band = query(anchor, "ClassName", "Beam")
-					for _, attachment in { band.Attachment0, band.Attachment1 } do
-						local point = view:PointToObjectSpace((anchor.CFrame * attachment.CFrame).Position)
-						assert(point.Z < 0 and point.Y > 0 and point.Y < -point.Z * 0.35, "rainbow must follow pitch")
-					end
 				end
 			end
 			environment.Instance.new = new
-		end
-		if direction then
+
 			emitter = query(anchor, "ClassName", "ParticleEmitter")
 			assert(
 				emitter.Texture == nil and emitter.Rate == 0,
@@ -4677,6 +4736,9 @@ local function checkWeatherLooks(clientSources: Sources)
 					"streaks must align to velocity"
 				)
 			end
+			if event.id == "MeteorShower" then
+				assert(offset.Y >= 36 and emitter.LightEmission >= 0.75, "meteors must be high and bright")
+			end
 		end
 
 		weather.update(event.id)
@@ -4686,13 +4748,40 @@ local function checkWeatherLooks(clientSources: Sources)
 		)
 		services.advance(1.3)
 		if emitter then
-			assert(emitter.Rate > 0 and emitter.Rate <= 60, "particle rate must stay modest")
+			local old = oldStyles[event.id]
+			local rate = emitter.Rate + (if fizz then fizz.Rate else 0)
+			local peak = 0
+			for _, key in emitter.Size.Keypoints do
+				peak = math.max(peak, key.Value)
+			end
+			assert(peak >= old[2] * 2 and peak <= old[2] * 3, "weather particles must be two to three times bigger")
+			assert(emitter.Lifetime.Max > old[3], "weather particles must live longer")
+			if event.id == "MeteorShower" then
+				assert(rate > 0 and rate * emitter.Lifetime.Max < old[1] * old[3], "meteors must be sparse")
+			else
+				assert(rate >= old[1] * 3 and rate <= old[1] * 5, "weather rate must increase three to five times")
+			end
+			local live = emitter.Rate * emitter.Lifetime.Max
+			if fizz then
+				assert(fizz.Rate > 0, "soda fizz must emit")
+				live += fizz.Rate * fizz.Lifetime.Max
+			end
+			assert(live <= 320, "weather must keep the particle budget phone-friendly")
 		end
 		if event.id == "HeatWave" then
 			assert(correction.TintColor.B < tint.B and lighting.ClockTime == clockTime, "Heat Wave must warm the tint")
 		elseif event.id == "FoggyMorning" then
-			assert(atmosphere.Density > density and atmosphere.Density <= 0.45, "fog must raise density modestly")
+			assert(atmosphere.Density >= density + 0.2 and atmosphere.Density <= 0.6, "fog must be stronger and capped")
 		elseif event.id == "LuckyRainbow" then
+			anchor = assert(current:FindFirstChild("RunwayRainbow"))
+			local worldPose = roblox.CFrame.new(17, 5, 480)
+			assert(anchor.CFrame == worldPose, "rainbow must be centered beyond the far runway edge")
+			camera.CFrame = roblox.CFrame.new(-20, 90, 12) * roblox.CFrame.Angles(1, 2, 3)
+			frame:Fire()
+			assert(
+				anchor.CFrame == worldPose and frame:count() == 0,
+				"rainbow must stay fixed without a frame connection"
+			)
 			local bands = {}
 			for _, child in anchor:GetChildren() do
 				if child:IsA("Beam") then
@@ -4705,6 +4794,25 @@ local function checkWeatherLooks(clientSources: Sources)
 							and child.Attachment1.Parent == anchor,
 						"rainbow needs curved, default-texture beams with paired attachments"
 					)
+					local left = anchor.CFrame * child.Attachment0.CFrame
+					local right = anchor.CFrame * child.Attachment1.CFrame
+					local handle0 = left.Position + left.RightVector * child.CurveSize0
+					local handle1 = right.Position - right.RightVector * child.CurveSize1
+					assert(
+						left.UpVector.Y > 0
+							and right.UpVector.Y > 0
+							and handle0.Y > left.Position.Y + 80
+							and handle1.Y > right.Position.Y + 80,
+						"both rainbow handles must bend upward"
+					)
+					assert(
+						right.Position.X - left.Position.X >= 240
+							and left.Position.Y == 8
+							and right.Position.Y == 8
+							and left.Position.Z == 480
+							and right.Position.Z == 480,
+						"rainbow feet must span the runway near the ground"
+					)
 					bands[child.Color.Keypoints[1].Value:ToHex()] = true
 				end
 			end
@@ -4715,14 +4823,22 @@ local function checkWeatherLooks(clientSources: Sources)
 			assert(count >= 5 and correction.TintColor ~= tint, "rainbow must have colored bands and a soft tint")
 		elseif event.id == "MeteorShower" then
 			assert(
-				lighting.ClockTime > clockTime and lighting.ClockTime <= 18 and correction.TintColor ~= tint,
-				"meteors must shift Lighting toward dusk"
+				lighting.ClockTime >= 20 and lighting.ClockTime <= 23 and correction.TintColor ~= tint,
+				"meteors must shift Lighting to night"
+			)
+		elseif tints[event.id] then
+			assert(
+				correction.TintColor == tint:Lerp(tints[event.id], 0.24),
+				"particles must have a matching light tint"
 			)
 		end
 		weather.update("unknown")
 		assert(folder() == current and next(services.tweenGoals) ~= nil, "weather must tween out before cleanup")
 		if emitter then
 			assert(services.tweenGoals[emitter].Rate == 0, "weather must tween particle rates toward zero on end")
+		end
+		if fizz then
+			assert(services.tweenGoals[fizz].Rate == 0, "weather must tween fizz toward zero on end")
 		end
 		if event.id == "MeteorShower" then
 			assert(services.tweenGoals[lighting].ClockTime == clockTime, "weather must tween toward the original clock")
@@ -4733,6 +4849,13 @@ local function checkWeatherLooks(clientSources: Sources)
 		assert(not folder() and frame:count() == 0, "weather end must clean up the folder and frame connection")
 	end
 
+	finalZone:Destroy()
+	weather.update("LuckyRainbow")
+	local fallback = assert(folder()):FindFirstChild("RunwayRainbow")
+	assert(
+		fallback.CFrame.Position == roblox.Vector3.new(0, 0, 520),
+		"rainbow needs a fallback beyond the Studio runway"
+	)
 	weather.update("MeteorShower")
 	services.advance(0.5)
 	-- The mock commits goals on completion. Sample an intermediate engine value manually.
@@ -4893,6 +5016,7 @@ local function checkWeatherModals(clientSources: Sources)
 	hud.destroy()
 end
 
+checkRebirthNormalization(sources)
 checkWeatherNormalization(sources)
 checkEventBanner(sources)
 checkEventBanner(sources, 812, 375)
@@ -5016,13 +5140,82 @@ reject(
 	"weather anchor must follow camera replacement and movement",
 	checkWeatherLooks
 )
-reject("WeatherController.luau", "rate = 26", "rate = 100", "particle rate must stay modest", checkWeatherLooks)
+reject(
+	"init.client.luau",
+	'"rebirthLevel", "rebirthTier", "rebirths", "RebirthTier"',
+	'"rebirthTier", "rebirths", "RebirthTier"',
+	"server rebirth level must normalize",
+	checkRebirthNormalization
+)
+reject(
+	"init.client.luau",
+	'"rebirthLevel", "rebirthTier", "rebirths", "RebirthTier"',
+	'"rebirthTier", "rebirthLevel", "rebirths", "RebirthTier"',
+	"server rebirth level must win over stale aliases",
+	checkRebirthNormalization
+)
 reject(
 	"WeatherController.luau",
-	"math.clamp(atmosphere.Density + 0.14, 0.27, 0.45)",
-	"0.9",
-	"fog must raise density modestly",
+	"anchor.CFrame = CFrame.new(position + offset)",
+	"anchor.CFrame = CFrame.new(position + offset) * camera.CFrame.Rotation",
+	"weather anchor must ignore camera rotation",
 	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"rate = 82",
+	"rate = 26",
+	"weather rate must increase three to five times",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"size = NumberSequence.new(0.55, 1.05)",
+	"size = NumberSequence.new(0.22, 0.48)",
+	"weather particles must be two to three times bigger",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"direction = Enum.NormalId.Top,\n\tspeed = NumberRange.new(4, 9)",
+	"direction = Enum.NormalId.Bottom,\n\tspeed = NumberRange.new(4, 9)",
+	"soda fizz must rise below the falling rain",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"anchor.CFrame = CFrame.new(rainbowOrigin())",
+	"anchor.CFrame = Workspace.CurrentCamera.CFrame",
+	"rainbow must be centered beyond the far runway edge",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"CFrame.new(-span, 3, 0) * CFrame.Angles(0, 0, math.pi / 3)",
+	"CFrame.new(-span, 3, 0) * CFrame.Angles(0, 0, -math.pi / 3)",
+	"both rainbow handles must bend upward",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"ClockTime = 20.5",
+	"ClockTime = 17.8",
+	"meteors must shift Lighting to night",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"math.clamp(atmosphere.Density + 0.28, 0.44, 0.58)",
+	"0.9",
+	"fog must be stronger and capped",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"pulse(0.15,",
+	"pulse(0.11,",
+	"storm flash must be stronger and gentle",
+	checkRemoteBinding
 )
 reject(
 	"WeatherController.luau",

@@ -209,7 +209,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 		eventRemaining = numberField(data, "eventRemaining") or 0,
 		speedLevel = speedLevel,
 		walkSpeed = numberField(data, "walkSpeed", "WalkSpeed") or (if speed then speed.walkSpeed else 16),
-		rebirthTier = math.floor(numberField(data, "rebirthTier", "rebirths", "RebirthTier") or 0),
+		rebirthTier = math.floor(numberField(data, "rebirthLevel", "rebirthTier", "rebirths", "RebirthTier") or 0),
 		tutorialDone = tutorialDone,
 		carrying = carrying,
 		carriedBoba = normalizeBoba(rawget(data, "carrying")),
