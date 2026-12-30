@@ -48,7 +48,7 @@ local Events: { Event } = {
 	{
 		id = "FoggyMorning",
 		name = "Foggy Morning",
-		description = "Bobaristas keep chasing! Get way ahead or run to safety.",
+		description = "It's foggy! Get far enough ahead and Bobaristas lose you.",
 		color = Color3.fromRGB(198, 199, 224),
 		weight = 1,
 		fogGiveUpDistance = 70,
