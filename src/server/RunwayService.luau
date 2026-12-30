@@ -576,7 +576,7 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	local state = playerState.getState(player)
 	local character = player.Character
 	local root = playerState.getLivingRoot(player)
-	if not state or not character or not root then
+	if not state or not playerState.isReady(player) or not character or not root then
 		return
 	end
 	local pickup = findPickup(payload)
@@ -705,7 +705,7 @@ function RunwayService.dropCarriedBoba(
 		elseif visual then visual.handle.Position
 		else Vector3.new(0, 0, playerState.getSafeZoneZ(map))
 	local origin = carriedOrigins[player]
-	if reason == "barista" and origin then
+	if (reason == "barista" or reason == "leave") and origin then
 		local zone = origin.zone
 		local pad, occupant = returnTarget(zone, origin.pad)
 		local count, oldest, oldestDropped = zonePopulation(zone)
@@ -745,7 +745,7 @@ end
 
 local function swingBat(player: Player, tool: Tool)
 	local root = playerState.getLivingRoot(player)
-	if not root or tool.Parent ~= player.Character or bats[player] ~= tool then
+	if not root or not playerState.isReady(player) or tool.Parent ~= player.Character or bats[player] ~= tool then
 		return
 	end
 	local now = os.clock()

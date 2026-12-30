@@ -190,7 +190,6 @@ function BaseService.rebirthState(state: PlayerState): (boolean, string)
 	state.pendingCash = 0
 	table.clear(state.pedestals)
 	state.rebirthLevel = tier.tier
-	state.rebirthMulti = tier.cashMultiplier
 	playerState.recalcStats(state)
 	return true, "Rebirth complete! Your income multiplier is " .. tier.cashMultiplier .. "x."
 end
@@ -376,6 +375,23 @@ local function spawnPlacedBoba(player: Player, base: Base, slot: number, bobaId:
 	model:PivotTo(if cupAnchor and cupAnchor:IsA("BasePart") then cupAnchor.CFrame else anchor.CFrame)
 	model:SetAttribute("PedestalSlot", slot)
 	model.Parent = placedBobas
+end
+
+function BaseService.restorePedestals(player: Player)
+	local state = playerState.getState(player)
+	if not state then
+		return
+	end
+	playerState.recalcStats(state)
+	local base = getOwnedBase(player, state.baseId)
+	if base then
+		clearPlaced(player)
+		for _, pedestal in state.pedestals do
+			spawnPlacedBoba(player, base, pedestal.slot, pedestal.bobaId, pedestal.mutation)
+		end
+		refreshPlacePrompts(base, state)
+		updatePendingCashSign(base, state.pendingCash)
+	end
 end
 
 local function placeBoba(player: Player, state: PlayerState, base: Base, slot: number)
@@ -585,7 +601,7 @@ end
 
 function BaseService.collectCash(player: Player)
 	local state = playerState.getState(player)
-	if not state then
+	if not state or not playerState.isReady(player) then
 		return
 	end
 	local now = os.clock()
@@ -667,7 +683,13 @@ local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): P
 	anchor.CanQuery = true
 	prompt.Triggered:Connect(function(player: Player)
 		local state = playerState.getState(player)
-		if not state or state.baseId ~= id or not state.carrying or isOccupied(state, slot) then
+		if
+			not state
+			or not playerState.isReady(player)
+			or state.baseId ~= id
+			or not state.carrying
+			or isOccupied(state, slot)
+		then
 			return
 		end
 		local base = getOwnedBase(player, id)
@@ -747,7 +769,7 @@ function BaseService.init(
 			lastTick += seconds
 			for _, player in players:GetPlayers() do
 				local state = playerState.getState(player)
-				if state then
+				if state and playerState.isReady(player) then
 					BaseService.accrueIncome(state, seconds)
 					updatePendingCashSign(getOwnedBase(player, state.baseId), state.pendingCash)
 				end

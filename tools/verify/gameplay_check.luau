@@ -6,7 +6,7 @@ local fs = loadLunePackage("@lune/fs")
 local luau = loadLunePackage("@lune/luau")
 local roblox = loadLunePackage("@lune/roblox")
 
-local services = { "PlayerStateService", "BaseService", "RunwayService", "BaristaAIService" }
+local services = { "PlayerStateService", "DataService", "BaseService", "RunwayService", "BaristaAIService" }
 local scanned = { "src/server/Bootstrap.server.luau", "tools/verify/gameplay_check.luau" }
 assert(fs.isFile("src/server/AssetFallback.luau"), "Missing AssetFallback module")
 for _, name in services do
@@ -57,6 +57,14 @@ local function signal()
 		end,
 		Connect = function(_self: any, listener: (...any) -> ())
 			table.insert(listeners, listener)
+			return {
+				Disconnect = function()
+					local index = table.find(listeners, listener)
+					if index then
+						table.remove(listeners, index)
+					end
+				end,
+			}
 		end,
 		Fire = function(_self: any, ...: any)
 			for _, listener in listeners do
@@ -80,7 +88,12 @@ roblox.implementProperty("BasePart", "Touched", instanceSignal)
 roblox.implementProperty("ProximityPrompt", "Triggered", instanceSignal)
 roblox.implementProperty("Tool", "Activated", instanceSignal)
 roblox.implementProperty("Humanoid", "Died", instanceSignal)
+roblox.implementProperty("Player", "CharacterAdded", instanceSignal)
+roblox.implementProperty("Player", "CharacterRemoving", instanceSignal)
 roblox.implementProperty("RemoteEvent", "OnServerEvent", instanceSignal)
+roblox.implementMethod("Instance", "WaitForChild", function(instance: Instance, name: string)
+	return instance:FindFirstChild(name)
+end)
 roblox.implementMethod("BasePart", "CanSetNetworkOwnership", function()
 	return false
 end)
@@ -176,10 +189,10 @@ local env = {
 		end,
 	},
 	task = {
-		spawn = function(callback: () -> ())
+		spawn = function(callback: (...any) -> (), ...: any)
 			local thread = coroutine.create(callback)
 			table.insert(background, thread)
-			local ok, failure = coroutine.resume(thread)
+			local ok, failure = coroutine.resume(thread, ...)
 			assert(ok, failure)
 		end,
 		wait = coroutine.yield,
@@ -213,9 +226,16 @@ local function tick(seconds: number)
 			table.remove(delayed, index).callback()
 		end
 	end
-	for _, thread in background do
-		local ok, failure = coroutine.resume(thread)
-		assert(ok, failure)
+	for _, thread in table.clone(background) do
+		if coroutine.status(thread) ~= "dead" then
+			local ok, failure = coroutine.resume(thread)
+			assert(ok, failure)
+		end
+	end
+	for index = #background, 1, -1 do
+		if coroutine.status(background[index]) == "dead" then
+			table.remove(background, index)
+		end
 	end
 end
 
@@ -345,23 +365,73 @@ roblox.implementMethod("RemoteEvent", "FireClient", function(remote: any, player
 	end
 end)
 
+local persistence: any = {}
+
+function persistence.loadModule(dataGame: any?, log: ((string) -> ())?): any
+	local dataEnv: any = table.clone(env)
+	dataEnv.game = dataGame or env.game
+	dataEnv.print = log or print
+	dataEnv.require = function()
+		return catalog
+	end
+	return luau.load(fs.readFile("src/server/DataService.luau"), { environment = dataEnv })()
+end
+
+function persistence.fakeStore(records: { [string]: any }?): any
+	return {
+		records = records or {},
+		calls = 0,
+		GetAsync = function(self: any, key: string): any
+			return self.records[key]
+		end,
+		UpdateAsync = function(self: any, key: string, transform: (any) -> any): any
+			self.calls += 1
+			if self.beforeUpdate then
+				self.beforeUpdate(key)
+			end
+			local result = transform(self.records[key])
+			if result ~= nil then
+				self.records[key] = result
+			end
+			return result
+		end,
+	}
+end
+
 local remotes: any
+persistence.store = persistence.fakeStore()
 do
 	local remotesModule = luau.load(fs.readFile("src/shared/Remotes.luau"), { environment = env })()
+	-- Expose modules through the storage hierarchy used by Bootstrap.
+	local shared = make("Folder", "Shared", engine.ReplicatedStorage)
+	local remotesScript = make("ModuleScript", "Remotes", shared)
+	local catalogScript = make("ModuleScript", "BobaCatalog", shared)
+	persistence.module = persistence.loadModule()
 	local bootstrapEnv: any = table.clone(env)
+	bootstrapEnv.game = table.clone(env.game)
+	bootstrapEnv.game.BindToClose = function(_, callback: () -> ())
+		persistence.close = callback
+	end
 	bootstrapEnv.script = {
 		Parent = {
 			AssetFallback = { ensureAssets = function() end },
 			PlayerStateService = State,
+			DataService = {
+				new = function()
+					return persistence.module.new({
+						store = persistence.store,
+						clock = function()
+							return clock
+						end,
+						jobId = "bootstrap",
+					})
+				end,
+			},
 			BaseService = Base,
 			RunwayService = Runway,
 			BaristaAIService = Barista,
 		},
 	}
-	-- Expose modules through the storage hierarchy used by Bootstrap.
-	local shared = make("Folder", "Shared", engine.ReplicatedStorage)
-	local remotesScript = make("ModuleScript", "Remotes", shared)
-	local catalogScript = make("ModuleScript", "BobaCatalog", shared)
 	local modules = {
 		[remotesScript] = remotesModule,
 		[catalogScript] = catalog,
@@ -519,6 +589,7 @@ local function makePlayer(index: number): any
 	make("Humanoid", "Humanoid", character).Health = 100
 	make("Backpack", "Backpack", player)
 	player.Character = character
+	player.UserId = index
 	player.DisplayName = "Cafe Owner " .. index
 	table.insert(players, player)
 	return player
@@ -1927,6 +1998,15 @@ do
 			Base.deposit(carrier)
 		elseif action == "removePlayer" then
 			Runway.removePlayer(carrier)
+			returned = cupAt(frameB)
+			expect(
+				returned:GetAttribute("BobaId") == carrying.bobaId
+					and returned:GetAttribute("Mutation") == carrying.mutation,
+				"Leave returns the carried Boba to its pad"
+			)
+			-- Move the returned cup so the next drop checks only the carrier's cleared origin.
+			grabCup(helper, returned)
+			assert(Runway.dropCarriedBoba(helper, "manual", hit))
 		else
 			assert(Runway.dropCarriedBoba(carrier, "manual", hit))
 		end
@@ -2600,6 +2680,719 @@ do
 	strideHeartbeat:Fire(0.2)
 	expect(cframesMatch(r6Right.C0, rightR6Rest), "Heartbeat tolerates a destroyed joint and a destroyed rig")
 end
+
+function persistence.verify()
+	local function newPersistence(store: any, onSleep: ((number) -> ())?): (any, { number }, (number) -> ())
+		local now = 5000
+		local delays: { number } = {}
+		local function advance(seconds: number)
+			now += seconds
+		end
+		local service = persistence.module.new({
+			store = store,
+			jobId = "test",
+			autoStart = false,
+			clock = function()
+				return now
+			end,
+			sleep = function(seconds: number)
+				table.insert(delays, seconds)
+				advance(seconds)
+				if onSleep then
+					onSleep(now - 5000)
+				end
+			end,
+		})
+		return service, delays, advance
+	end
+
+	do
+		local nan = 0 / 0
+		for _, bad in { -1, math.huge, -math.huge, nan, "10", {}, false } do
+			local profile =
+				persistence.module.sanitize({ cash = bad, pendingCash = bad, speedLevel = bad, rebirthLevel = bad })
+			expect(
+				profile.cash == 0 and profile.pendingCash == 0 and profile.speedLevel == 1 and profile.rebirthLevel == 0,
+				"Bad currency and level values use defaults"
+			)
+		end
+		for _, bad in { 1.5, 6 } do
+			local profile = persistence.module.sanitize({ speedLevel = bad, rebirthLevel = bad })
+			expect(
+				profile.speedLevel == 1 and profile.rebirthLevel == 0,
+				"Invalid speed and rebirth levels use defaults"
+			)
+		end
+		reject(next(persistence.module.migrate(nil)), "nil migrate returns an empty record")
+		reject(next(persistence.module.migrate(42)), "non-table migrate returns an empty record")
+		expect(
+			persistence.module.sanitize(nil).settings.cameraShake and persistence.module.sanitize(42).speedLevel == 1,
+			"Invalid saves use defaults"
+		)
+		local partial = { cash = 14 }
+		expect(
+			persistence.module.migrate(partial).version == 1 and partial.version == nil,
+			"Missing version migrates without mutation"
+		)
+		local profile = persistence.module.sanitize({
+			version = 99,
+			cash = 14,
+			pendingCash = 2.5,
+			speedLevel = 5,
+			rebirthLevel = 3,
+			pedestals = {
+				{ slot = 10, bobaId = "taro_pearl", mutation = "Diamond", incomePerSec = 999 },
+				{ slot = 2, bobaId = "classic_milk_tea", mutation = "Gold" },
+				{ slot = 2, bobaId = "taro_pearl", mutation = "Normal" },
+				{ slot = 0, bobaId = "taro_pearl", mutation = "Normal" },
+				{ slot = 11, bobaId = "taro_pearl", mutation = "Normal" },
+				{ slot = 2.5, bobaId = "taro_pearl", mutation = "Normal" },
+				{ slot = nan, bobaId = "taro_pearl", mutation = "Normal" },
+				{ slot = "3", bobaId = "taro_pearl", mutation = "Normal" },
+				{ slot = 3, bobaId = "unknown", mutation = "Normal" },
+				{ slot = 4, bobaId = "taro_pearl", mutation = "unknown" },
+				false,
+			},
+			discovered = {
+				["classic_milk_tea:Gold"] = true,
+				["taro_pearl:Normal"] = false,
+				["taro_pearl:Diamond"] = 1,
+				["taro_pearl:unknown"] = true,
+				["unknown:Normal"] = true,
+				["taro_pearl"] = true,
+				["taro_pearl:Gold:Gold"] = true,
+				[1] = true,
+			},
+			tutorialDone = 1,
+			ownedGear = { BobaStrawBat = false, TapiocaTrap = "yes", UnknownGear = true },
+			settings = { cameraShake = "off", arbitrary = true },
+			carrying = {},
+			arbitrary = 123,
+			lockedBy = {},
+			lockedAt = nan,
+		})
+		expect(
+			profile.version == 1
+				and profile.cash == 14
+				and profile.pendingCash == 2.5
+				and profile.speedLevel == 5
+				and profile.rebirthLevel == 3,
+			"Unknown versions preserve valid fields in the v1 schema"
+		)
+		expect(
+			#profile.pedestals == 2
+				and profile.pedestals[1].slot == 2
+				and profile.pedestals[1].bobaId == "classic_milk_tea"
+				and profile.pedestals[1].mutation == "Gold"
+				and profile.pedestals[2].slot == 10
+				and profile.pedestals[2].incomePerSec == nil,
+			"Sanitization sorts valid slots, keeps the first duplicate, and drops unknown pedestal fields"
+		)
+		local discovery = next(profile.discovered)
+		expect(
+			discovery == "classic_milk_tea:Gold"
+				and profile.discovered[discovery] == true
+				and next(profile.discovered, discovery) == nil,
+			"Only known discovery keys with a true value survive"
+		)
+		expect(
+			profile.ownedGear.BobaStrawBat == false and profile.ownedGear.TapiocaTrap and profile.settings.cameraShake,
+			"Explicit gear booleans survive and invalid gear and setting values default"
+		)
+		reject(
+			profile.tutorialDone or profile.ownedGear.UnknownGear or profile.settings.arbitrary,
+			"Invalid nested fields"
+		)
+		reject(
+			profile.arbitrary or profile.carrying or profile.lockedBy or profile.lockedAt,
+			"Unknown top-level fields and invalid lock metadata"
+		)
+		local badTables =
+			persistence.module.sanitize({ pedestals = 1, discovered = false, ownedGear = "gear", settings = 0 })
+		expect(
+			next(badTables.pedestals) == nil
+				and next(badTables.discovered) == nil
+				and badTables.ownedGear.BobaStrawBat
+				and badTables.ownedGear.TapiocaTrap
+				and badTables.settings.cameraShake,
+			"Invalid container types load their defaults"
+		)
+	end
+
+	do
+		local playerA, playerB = { UserId = 101 }, { UserId = 101 }
+		local state = State.createState()
+		local store = persistence.fakeStore({ player_101 = { cash = 14 } })
+		local data, _, advance = newPersistence(store)
+		expect(data.loadPlayer(playerA, state) and data.getSession(playerA).loaded, "Old versionless profile loads")
+		expect(
+			state.cash == 14
+				and state.pendingCash == 0
+				and state.speedLevel == 1
+				and state.rebirthLevel == 0
+				and #state.pedestals == 0
+				and next(state.discovered) == nil
+				and not state.tutorialDone
+				and state.ownedGear.BobaStrawBat
+				and state.ownedGear.TapiocaTrap
+				and state.settings.cameraShake,
+			"Partial saves load all defaults"
+		)
+		advance(60)
+		data.autosave()
+		expect(store.calls == 1 and store.records.player_101.lockedAt == 5000, "Autosave skips a clean session")
+
+		state.cash, state.pendingCash, state.speedLevel, state.rebirthLevel = 500, 90.25, 4, 2
+		state.pedestals = { { slot = 4, bobaId = "taro_pearl", mutation = "Rainbow", incomePerSec = 123 } }
+		state.discovered["taro_pearl:Rainbow"] = true
+		state.tutorialDone, state.ownedGear.TapiocaTrap, state.settings.cameraShake = true, false, false
+		state.carrying, state.baseId = { bobaId = "taro_pearl", mutation = "Normal", pickupId = "runway" }, "Base_1"
+		data.autosave()
+		expect(
+			store.calls == 2
+				and store.records.player_101.cash == 500
+				and store.records.player_101.lockedBy == "test"
+				and store.records.player_101.lockedAt == 5060,
+			"Dirty autosave writes the profile and refreshes the lock"
+		)
+		data.autosave()
+		expect(store.calls == 2, "Successful autosave makes the session clean")
+		-- This autosave is in flight when the player leaves with newer progress.
+		state.cash = 501
+		store.beforeUpdate = function()
+			store.beforeUpdate = nil
+			coroutine.yield()
+		end
+		env.task.spawn(data.autosave)
+		state.cash = 502
+		data.onPlayerRemoving(playerA)
+		reject(data.getSession(playerA), "Leaving detaches the session immediately")
+		expect(store.calls == 3, "Final save waits for the older autosave")
+		state.cash = 0
+		tick(0)
+		local saved = store.records.player_101
+		expect(store.calls == 4 and saved.lockedBy == nil and saved.lockedAt == nil, "Final save releases the lock")
+		reject(
+			saved.carrying
+				or saved.baseId
+				or saved.walkSpeed
+				or saved.rebirthMulti
+				or saved.incomePerSec
+				or saved.pedestals[1].incomePerSec,
+			"Stored data excludes carrying, base assignment, and derived stats"
+		)
+		local rejoined = State.createState()
+		expect(data.loadPlayer(playerB, rejoined), "Same UserId can rejoin after final save")
+		expect(
+			rejoined.cash == 502
+				and rejoined.pendingCash == 90.25
+				and rejoined.speedLevel == 4
+				and rejoined.rebirthLevel == 2
+				and rejoined.tutorialDone
+				and rejoined.discovered["taro_pearl:Rainbow"]
+				and rejoined.ownedGear.BobaStrawBat
+				and rejoined.ownedGear.TapiocaTrap == false
+				and rejoined.settings.cameraShake == false
+				and #rejoined.pedestals == 1
+				and rejoined.pedestals[1].slot == 4
+				and rejoined.pedestals[1].bobaId == "taro_pearl"
+				and rejoined.pedestals[1].mutation == "Rainbow"
+				and not rejoined.carrying,
+			"All v1 fields round-trip and the carried Boba stays out of the save"
+		)
+		expect(persistence.module.serialize(rejoined).version == 1, "Serialization emits the current schema version")
+		data.onPlayerRemoving(playerB)
+	end
+
+	do
+		local playerKey = { UserId = 110 }
+		local state = State.createState()
+		local store = persistence.fakeStore({ player_110 = { cash = 81, extension = "keep" } })
+		local data, _, advance = newPersistence(store)
+		expect(data.loadPlayer(playerKey, state), "Idle lock fixture loads")
+		advance(300)
+		data.autosave()
+		expect(
+			store.calls == 2
+				and store.records.player_110.lockedBy == "test"
+				and store.records.player_110.lockedAt == 5300
+				and store.records.player_110.cash == 81
+				and store.records.player_110.extension == "keep",
+			"A clean session refreshes its lock after five minutes"
+		)
+		data.autosave()
+		expect(store.calls == 2, "A refreshed clean lock skips the next autosave")
+		for _ = 1, 5 do
+			advance(300)
+			data.autosave()
+		end
+		advance(1)
+		local other = persistence.module.new({
+			store = store,
+			jobId = "other server",
+			autoStart = false,
+			clock = function()
+				return 6801
+			end,
+			sleep = function() end,
+		})
+		reject(
+			other.loadPlayer(playerKey, State.createState()),
+			"Idle lock still blocks another server after 30 minutes"
+		)
+	end
+
+	for _, stall in { false, true } do
+		local playerA, playerB = { UserId = 111 }, { UserId = 111 }
+		local state = State.createState()
+		local store = persistence.fakeStore()
+		local finalWrite: thread?
+		local loadFailures = 0
+		local data, waits = newPersistence(store, function(elapsed)
+			if not stall and elapsed >= 10 and finalWrite then
+				local ok, failure = coroutine.resume(finalWrite)
+				assert(ok, failure)
+				finalWrite = nil
+				store.beforeUpdate = function()
+					loadFailures += 1
+					if loadFailures <= 3 then
+						error("temporary load failure")
+					end
+				end
+			end
+		end)
+		expect(data.loadPlayer(playerA, state), "Quick rejoin fixture loads")
+		state.cash = 82
+		store.beforeUpdate = function()
+			store.beforeUpdate = nil
+			finalWrite = coroutine.running()
+			coroutine.yield()
+		end
+		data.onPlayerRemoving(playerA)
+		local rejoined = State.createState()
+		local loaded = data.loadPlayer(playerB, rejoined)
+		if stall then
+			reject(loaded, "A rejoin falls back when the departing session stays reserved")
+			local elapsed = 0
+			for _, seconds in waits do
+				elapsed += seconds
+			end
+			expect(
+				elapsed == 20 and store.calls == 2 and data.getSession(playerB).saveDisabled,
+				"Reservation wait is bounded"
+			)
+			local ok, failure = coroutine.resume(assert(finalWrite))
+			assert(ok, failure)
+		else
+			expect(
+				loaded and rejoined.cash == 82 and loadFailures == 4 and store.calls == 6,
+				"Quick rejoin waits for a slow final save and still has all four load attempts"
+			)
+		end
+	end
+
+	do
+		local original = { version = 1, cash = 700 }
+		local store = persistence.fakeStore({ player_102 = original })
+		store.beforeUpdate = function()
+			error("temporary failure")
+		end
+		local data, delays = newPersistence(store)
+		local playerA, playerB = { UserId = 102 }, { UserId = 103 }
+		local state = State.createState()
+		reject(data.loadPlayer(playerA, state), "Exhausted load retries")
+		reject(data.loadPlayer(playerB, State.createState()), "Second load exhausts retries")
+		expect(
+			data.getSession(playerA).saveDisabled
+				and not data.getSession(playerA).loaded
+				and state.cash == 0
+				and store.calls == 8
+				and #delays == 6
+				and delays[1] == 1
+				and delays[2] == 2
+				and delays[3] == 4,
+			"Failed load uses defaults, disables saves, and backs off exponentially"
+		)
+		state.cash = 1
+		data.autosave()
+		data.onPlayerRemoving(playerA)
+		data.onBindToClose()
+		expect(store.calls == 8 and store.records.player_102 == original, "No save path writes after failure")
+	end
+
+	do
+		local playerKey = { UserId = 104 }
+		local original = { cash = 800, lockedBy = "other", lockedAt = 4000 }
+		local store = persistence.fakeStore({ player_104 = original })
+		local blocked = newPersistence(store)
+		reject(blocked.loadPlayer(playerKey, State.createState()), "A fresh foreign lock blocks load through retries")
+		expect(
+			blocked.getSession(playerKey).saveDisabled and store.records.player_104 == original,
+			"A blocked load keeps the record"
+		)
+		store.records.player_104.lockedAt = 3199
+		local data = newPersistence(store)
+		local state = State.createState()
+		expect(
+			data.loadPlayer(playerKey, state) and store.records.player_104.lockedBy == "test",
+			"A stale lock is taken over"
+		)
+		local own = newPersistence(store)
+		expect(own.loadPlayer(playerKey, State.createState()), "This JobId can load its own lock")
+		local takeover = { version = 1, cash = 999, lockedBy = "new server", lockedAt = 5000 }
+		store.records.player_104 = takeover
+		state.cash += 1
+		data.autosave()
+		data.onPlayerRemoving(playerKey)
+		expect(store.records.player_104 == takeover, "Autosave and final save both abort after lock ownership changes")
+	end
+
+	do
+		local store = persistence.fakeStore({ player_105 = { cash = 44, extension = { value = true } } })
+		local data = newPersistence(store)
+		local playerKey = { UserId = 105 }
+		local state = State.createState()
+		store.beforeUpdate = function()
+			store.beforeUpdate = nil
+			coroutine.yield()
+		end
+		local outcome
+		env.task.spawn(function()
+			outcome = data.loadPlayer(playerKey, state)
+		end)
+		data.onPlayerRemoving(playerKey)
+		data.autosave()
+		expect(store.calls == 1, "Leaving mid-load does not write a blank profile")
+		tick(0)
+		local record = store.records.player_105
+		expect(
+			outcome == false
+				and store.calls == 2
+				and record.cash == 44
+				and record.extension.value
+				and not record.lockedBy
+				and not record.lockedAt
+				and state.cash == 0
+				and not data.getSession(playerKey),
+			"A late successful load releases only its lock and leaves the departed session untouched"
+		)
+	end
+
+	for _, stall in { false, true } do
+		local store = persistence.fakeStore()
+		local now = 5000
+		local data = persistence.module.new({
+			store = store,
+			jobId = "shutdown",
+			autoStart = false,
+			clock = function()
+				return now
+			end,
+			sleep = function(seconds: number)
+				now += seconds
+				tick(0)
+			end,
+		})
+		for id = 106, 108 do
+			local state = State.createState()
+			expect(data.loadPlayer({ UserId = id }, state), "Shutdown fixture loads")
+			state.cash = id
+		end
+		local started = 0
+		store.beforeUpdate = function()
+			started += 1
+			repeat
+				coroutine.yield()
+			until not stall
+		end
+		data.onBindToClose()
+		expect(started == 3, "Shutdown starts every final save before waiting for slow writes")
+		if stall then
+			expect(now - 5000 >= 25 and now - 5000 < 25.2, "Shutdown stops waiting at its deadline")
+		else
+			for id = 106, 108 do
+				local record = store.records["player_" .. id]
+				expect(
+					record.cash == id and not record.lockedBy,
+					"Shutdown saves each dirty profile and releases its lock"
+				)
+			end
+			expect(now - 5000 < 1, "Shutdown returns as soon as the saves complete")
+		end
+		stall = false
+		tick(0)
+	end
+
+	for _, mode in
+		{
+			"missing service",
+			"unpublished Studio",
+			"Studio access to APIs is not allowed",
+			"You must publish this place to the web to access DataStore",
+			"DataStore can't be accessed from client",
+		}
+	do
+		local hasStore = mode ~= "unpublished Studio" and mode ~= "missing service"
+		local engineCalls = 0
+		local engineGame = {
+			GameId = if mode == "unpublished Studio" then 0 elseif hasStore then 123 else nil,
+			JobId = if mode == "missing service" then nil else "studio",
+			GetService = function(_: any, name: string): any
+				if name == "ReplicatedStorage" then
+					return engine.ReplicatedStorage
+				end
+				if name ~= "DataStoreService" then
+					return nil
+				end
+				engineCalls += 1
+				if hasStore then
+					return {
+						GetDataStore = function(_: any, name: string)
+							expect(name == "StealABoba_v1", "The configured DataStore name matches v1")
+							return {
+								UpdateAsync = function()
+									error(mode)
+								end,
+							}
+						end,
+					}
+				end
+				return nil
+			end,
+		}
+		local logs: { string } = {}
+		local module = persistence.loadModule(engineGame, function(message: string)
+			table.insert(logs, message)
+		end)
+		local data = module.new({ autoStart = false })
+		local playerKey = { UserId = 109 }
+		local state = State.createState()
+		expect(data.loadPlayer(playerKey, state), mode .. " loads through the memory store")
+		state.cash = 78
+		data.onPlayerRemoving(playerKey)
+		local rejoined = State.createState()
+		expect(
+			data.loadPlayer({ UserId = 109 }, rejoined) and rejoined.cash == 78,
+			mode .. " keeps a save across a server-local rejoin"
+		)
+		expect(engineCalls == (if mode == "unpublished Studio" then 0 else 1), mode .. " selects the fallback once")
+		engineGame.GameId = 0
+		module.new({ autoStart = false })
+		expect(
+			#logs == 1 and string.find(logs[1], "using in-memory save", 1, true),
+			"Memory fallback logs once per module"
+		)
+	end
+
+	for _, firstSucceeds in { false, true } do
+		local store = persistence.fakeStore()
+		local engineGame = {
+			GameId = 123,
+			JobId = "studio",
+			GetService = function(_: any, name: string): any
+				if name == "ReplicatedStorage" then
+					return engine.ReplicatedStorage
+				end
+				return {
+					GetDataStore = function()
+						return store
+					end,
+				}
+			end,
+		}
+		store.beforeUpdate = function()
+			if store.calls == 1 then
+				if firstSucceeds then
+					return
+				end
+				error("temporary failure")
+			end
+			error("You must publish this place to the web to access DataStore")
+		end
+		local data = persistence.loadModule(engineGame).new({ autoStart = false, sleep = function() end })
+		if firstSucceeds then
+			expect(data.loadPlayer({ UserId = 112 }, State.createState()), "Engine store succeeds on the first request")
+		end
+		reject(
+			data.loadPlayer({ UserId = 113 }, State.createState()),
+			"Studio errors on later requests keep the engine store"
+		)
+		expect(store.calls == (if firstSucceeds then 5 else 4), "Later Studio errors retry without falling back")
+	end
+
+	do
+		local customers = assets:FindFirstChild("Customers") or make("Folder", "Customers", assets)
+		local customer = make("Model", "AA_PersistenceCustomer", customers)
+		customer.PrimaryPart = part("CupAnchor", customer, 0, 2, 0)
+		local guest = makePlayer(201)
+		local key = "player_201"
+		persistence.store.records[key] = {
+			version = 1,
+			pendingCash = 12.5,
+			speedLevel = 4,
+			rebirthLevel = 2,
+			pedestals = { { slot = 2, bobaId = "classic_milk_tea", mutation = "Gold" } },
+			tutorialDone = true,
+		}
+		local resumeLoad = false
+		persistence.store.beforeUpdate = function()
+			persistence.store.beforeUpdate = nil
+			repeat
+				coroutine.yield()
+			until resumeLoad
+		end
+		playerService.PlayerAdded:Fire(guest)
+		local state = State.getState(guest)
+		local base = assert(bases[state.baseId], "Restored player has a cafe base")
+		do
+			local pickup = pickupInZone()
+			movePlayer(guest, pickup:GetPivot().Position)
+			remotes.GrabBoba.OnServerEvent:Fire(guest, pickup)
+			checkGrabPrompt(pickup).Triggered:Fire(guest)
+			reject(state.carrying or pickup.Parent ~= activeBobas, "Remote and GrabPrompt cannot grab during load")
+
+			local carrying = { bobaId = "classic_milk_tea", mutation = "Normal", pickupId = "loading" }
+			state.carrying = carrying
+			state.cash = 10000
+			state.pendingCash = 5.75
+			for slot = 7, 9 do
+				table.insert(state.pedestals, {
+					bobaId = "classic_milk_tea",
+					mutation = "Normal",
+					slot = slot,
+					incomePerSec = 0,
+				})
+			end
+			State.recalcStats(state)
+			local snapshot = updates[guest]
+			local collectZone = base.CollectZone
+			movePlayer(guest, collectZone.Position)
+			remotes.DepositBoba.OnServerEvent:Fire(guest, 1)
+			remotes.SellBoba.OnServerEvent:Fire(guest, { mode = "carried" })
+			remotes.ShakeBobas.OnServerEvent:Fire(guest, { slotIndices = { 7, 8, 9 } })
+			remotes.DropBoba.OnServerEvent:Fire(guest)
+			remotes.CollectCash.OnServerEvent:Fire(guest)
+			collectZone.Touched:Fire(guest.Character.PrimaryPart)
+			remotes.UpgradeSpeed.OnServerEvent:Fire(guest)
+			remotes.Rebirth.OnServerEvent:Fire(guest)
+			local anchor = base.Pedestals.Pedestal_1.SlotAnchor
+			movePlayer(guest, anchor.Position)
+			anchor.PlacePrompt.Triggered:Fire(guest)
+			expect(
+				updates[guest] == snapshot and state.carrying == carrying,
+				"Loading blocks gameplay requests and prompts"
+			)
+			tick(2)
+			expect(
+				state.cash == 10000
+					and state.pendingCash == 5.75
+					and state.speedLevel == 1
+					and state.rebirthLevel == 0
+					and #state.pedestals == 3
+					and state.incomePerSec > 0,
+				"Loading preserves progress and pauses pending income"
+			)
+			state.carrying = nil
+		end
+		resumeLoad = true
+		tick(0)
+		local slot = base.Pedestals.Pedestal_2.SlotAnchor
+		local restoredCup, restoredCustomer
+		for _, model in placedBobas:GetChildren() do
+			if model:GetAttribute("PedestalSlot") == 2 then
+				if model.Name == customer.Name then
+					restoredCustomer = model
+				elseif model:GetAttribute("BobaId") == "classic_milk_tea" then
+					restoredCup = model
+				end
+			end
+		end
+		expect(
+			restoredCup
+				and restoredCustomer
+				and cframesMatch(restoredCup:GetPivot(), restoredCustomer.CupAnchor.CFrame)
+				and cframesMatch(restoredCustomer:GetPivot(), slot.CFrame * CFrame.new(0, slot.Size.Y / 2, 0)),
+			"Bootstrap restores the cup on the customer at the saved pedestal"
+		)
+		reject(slot.PlacePrompt.Enabled, "Restored occupied slot disables PlacePrompt")
+		expect(base.Pedestals.Pedestal_1.SlotAnchor.PlacePrompt.Enabled, "Restored empty slot enables PlacePrompt")
+		local income = catalog.computeIncome("classic_milk_tea", "Gold", 2)
+		expect(
+			updates[guest].incomePerSec == income
+				and updates[guest].cashPerSecond == income
+				and state.rebirthMulti == 2
+				and guest.Character.Humanoid.WalkSpeed == catalog.getSpeedLevel(4).walkSpeed
+				and updates[guest].tutorialDone,
+			"Bootstrap recalculates income and speed and syncs the restored tutorial state"
+		)
+		local sign = base.CollectZone:FindFirstChild("PendingCashSign")
+		expect(
+			sign.Enabled and sign:FindFirstChildOfClass("TextLabel").Text == "COLLECT $12",
+			"Restore updates the cash sign"
+		)
+		remotes.CollectCash.OnServerEvent:Fire(guest)
+		expect(state.cash == 12 and state.pendingCash == 0.5, "The first request after restore can collect saved cash")
+		tick(1.1)
+		expect(state.pendingCash >= 0.5 + income, "Income resumes once the save is loaded")
+		state.cash = 59
+		playerService.PlayerRemoving:Fire(guest)
+		table.remove(players, assert(table.find(players, guest)))
+		reject(State.getState(guest), "Bootstrap removes the leaving player state")
+		expect(
+			persistence.store.records[key].cash == 59
+				and not persistence.store.records[key].lockedBy
+				and not restoredCup.Parent
+				and not restoredCustomer.Parent,
+			"Bootstrap saves before removing the player's placed visuals"
+		)
+
+		local abandoned = makePlayer(202)
+		persistence.store.records.player_202 = { cash = 184 }
+		persistence.store.beforeUpdate = function()
+			persistence.store.beforeUpdate = nil
+			coroutine.yield()
+		end
+		playerService.PlayerAdded:Fire(abandoned)
+		playerService.PlayerRemoving:Fire(abandoned)
+		table.remove(players, assert(table.find(players, abandoned)))
+		tick(0)
+		reject(State.getState(abandoned), "A late Bootstrap load cannot resurrect a leaving player")
+		expect(
+			persistence.store.records.player_202.cash == 184
+				and not persistence.store.records.player_202.lockedBy
+				and abandoned.CharacterAdded:ListenerCount() == 0,
+			"Leaving mid-load releases the lock and disconnects character handlers"
+		)
+		playerService.PlayerAdded:Fire(abandoned)
+		reject(State.getState(abandoned), "A stale join callback cannot claim a base after the player leaves")
+
+		local failed = makePlayer(203)
+		persistence.store.beforeUpdate = function()
+			error("DataStore unavailable")
+		end
+		playerService.PlayerAdded:Fire(failed)
+		for _, seconds in { 1, 2, 4 } do
+			tick(seconds)
+		end
+		expect(
+			State.getState(failed).cash == 0
+				and toasts[failed] == "Couldn't load your save. Progress won't be saved this session.",
+			"Bootstrap warns players who have to play on defaults"
+		)
+		local failedState = State.getState(failed)
+		failedState.pendingCash = 4.75
+		remotes.CollectCash.OnServerEvent:Fire(failed)
+		expect(failedState.cash == 4 and failedState.pendingCash == 0.75, "Gameplay opens when a load fails")
+		local calls = persistence.store.calls
+		persistence.close()
+		playerService.PlayerRemoving:Fire(failed)
+		table.remove(players, assert(table.find(players, failed)))
+		expect(persistence.store.calls == calls, "Bootstrap shutdown and leave both skip failed sessions")
+		customer:Destroy()
+	end
+end
+
+persistence.verify()
 
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
 local heartbeatStart = assert(string.find(baristaSource, "Heartbeat:Connect", 1, true))
