@@ -449,8 +449,8 @@ local function checkGearNormalization(clientSources: Sources)
 	local default = normalizeGear(nil)
 	assert(default.ownedGear.BobaStrawBat and default.ownedGear.TapiocaTrap, "default hit gears must be owned")
 	assert(default.equippedShoe == nil, "default equipped shoe must be nil")
-	local top = normalizeGear({ speedLevel = 15, walkSpeed = 60.024 })
-	assert(top.speedLevel == 15 and top.walkSpeed == 60.024, "normalization must preserve the top speed and level")
+	local top = normalizeGear({ speedLevel = 15, walkSpeed = 61.2 })
+	assert(top.speedLevel == 15 and top.walkSpeed == 61.2, "normalization must preserve the top speed and level")
 	for _, shoe in gearCatalog.getShoes() do
 		assert(default.ownedGear[shoe.id] == false, "default shoes must be unowned")
 		local state = normalizeGear({ ownedGear = { [shoe.id] = true }, equippedShoe = shoe.id })
@@ -2006,7 +2006,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	checkMenu()
 	query(speedUpgrade, "Text", "Speed Level 1")
 	query(speedUpgrade, "Text", "Speed 16 → 18")
-	local upgrade = query(speedUpgrade, "Text", "Upgrade $1K")
+	local upgrade = query(speedUpgrade, "Text", "Upgrade $400")
 	upgrade.Activated:Fire()
 	assert(requests.upgrades == 1, "Upgrade must call requestUpgrade once")
 	local gearTexts = {
@@ -2052,7 +2052,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			and gearContent.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
 		"GearShop must scroll vertically to fit its cards"
 	)
-	hud.update(normalize({ cash = 510000, ownedGear = { BobaStrawBat = true, TapiocaTrap = true } }))
+	hud.update(normalize({ cash = 500000, ownedGear = { BobaStrawBat = true, TapiocaTrap = true } }))
 	local batCard = query(gearContent, "Name", "BobaStrawBat")
 	local trapCard = query(gearContent, "Name", "TapiocaTrap")
 	for _, hit in
@@ -2067,7 +2067,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	end
 	local shoes = gearCatalog.getShoes()
 	local shoeNames = { "Sneakers", "Running Shoes", "Rocket Boots", "Galaxy Kicks", "Comet Kicks", "Boba Blitz" }
-	local prices = { "Buy $1.5K", "Buy $28K", "Buy $64K", "Buy $190K", "Buy $206K", "Buy $510K" }
+	local prices = { "Buy $1.5K", "Buy $15K", "Buy $30K", "Buy $60K", "Buy $120K", "Buy $500K" }
 	local cards, buttons = {}, {}
 	local lastBottom = rect(query(gearContent, "Text", "Speed Gears"), gearWindow).y + 28
 	local buttonCount = 0
@@ -2196,14 +2196,14 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		{
 			{ level = 1, id = "Sneakers", speed = 16 * 1.1, current = "17.6", next = "19.8" },
 			{ level = 1, id = "Sneakers", speed = 16 * 1.1 * 0.75, current = "13.2", next = "14.85", carrying = true },
-			{ level = 4, id = "RocketBoots", speed = 23 * 1.4, current = "32.2", next = "36.4" },
-			{ level = 14, id = "BobaBlitz", speed = 32.4 * 1.83, current = "59.29", next = "60.02" },
+			{ level = 4, id = "RocketBoots", speed = 23 * 1.3, current = "29.9", next = "33.8" },
+			{ level = 14, id = "BobaBlitz", speed = 35 * 1.7, current = "59.5", next = "61.2" },
 			{
 				level = 4,
 				id = "RunningShoes",
-				speed = 23 * 1.25 * 0.75,
-				current = "21.56",
-				next = "24.38",
+				speed = 23 * 1.2 * 0.75,
+				current = "20.7",
+				next = "23.4",
 				carrying = true,
 			},
 		}
@@ -2220,14 +2220,14 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	hud.update(normalize({ speedLevel = 2 }))
 	query(speedUpgrade, "Text", "Speed Level 2")
 	query(speedUpgrade, "Text", "Speed 18 → 20")
-	assert(tostring(upgrade.Text) == "Upgrade $1.5K", "SpeedShop must update the Cash cost")
-	hud.update(normalize({ speedLevel = 14, equippedShoe = "BobaBlitz", walkSpeed = 32.4 * 1.83 }))
+	assert(tostring(upgrade.Text) == "Upgrade $900", "SpeedShop must update the Cash cost")
+	hud.update(normalize({ speedLevel = 14, equippedShoe = "BobaBlitz", walkSpeed = 35 * 1.7 }))
 	query(speedUpgrade, "Text", "Speed Level 14")
-	assert(tostring(upgrade.Text) == "Upgrade $370K" and upgrade.Interactable, "level 14 can upgrade")
-	hud.update(normalize({ speedLevel = 15, equippedShoe = "BobaBlitz", walkSpeed = 60.024 }))
+	assert(tostring(upgrade.Text) == "Upgrade $300K" and upgrade.Interactable, "level 14 can upgrade")
+	hud.update(normalize({ speedLevel = 15, equippedShoe = "BobaBlitz", walkSpeed = 61.2 }))
 	query(speedUpgrade, "Text", "Speed Level 15")
-	query(speedUpgrade, "Text", "Speed 60.02")
-	query(speedRow, "Text", "Speed 60.02")
+	query(speedUpgrade, "Text", "Speed 61.2")
+	query(speedRow, "Text", "Speed 61.2")
 	assert(tostring(upgrade.Text) == "MAX" and not upgrade.Interactable, "max Speed must disable Upgrade")
 
 	local otherModals: { [string]: string } =

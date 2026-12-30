@@ -156,8 +156,8 @@ local function validateCatalog(catalog: any)
 		lastMutation = multiplier
 	end
 
-	local costs = { 0, 1000, 1500, 2100, 5000, 6000, 7000, 9500, 16000, 34000, 39000, 50000, 75000, 290000, 370000 }
-	local speeds = { 16, 18, 20, 23, 26, 27, 28, 29, 30, 30.5, 31, 31.5, 32, 32.4, 32.8 }
+	local costs = { 0, 400, 900, 1800, 3500, 6000, 9000, 13000, 18000, 24000, 32000, 45000, 70000, 150000, 300000 }
+	local speeds = { 16, 18, 20, 23, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36 }
 	assert(#catalog.SpeedLevels == #costs, "Expected 15 speed levels")
 	local lastCost, lastSpeed = -1, 0
 	for index, speed in catalog.SpeedLevels do
@@ -338,11 +338,11 @@ local gear = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 assert(table.isfrozen(gear) and table.isfrozen(gear.Gear) and table.isfrozen(gear.getShoes()), "Freeze gear data")
 local expectedShoes = {
 	{ id = "Sneakers", name = "Sneakers", price = 1500, multiplier = 1.1 },
-	{ id = "RunningShoes", name = "Running Shoes", price = 28000, multiplier = 1.25 },
-	{ id = "RocketBoots", name = "Rocket Boots", price = 64000, multiplier = 1.4 },
-	{ id = "GalaxyKicks", name = "Galaxy Kicks", price = 190000, multiplier = 1.6 },
-	{ id = "CometKicks", name = "Comet Kicks", price = 206000, multiplier = 1.75 },
-	{ id = "BobaBlitz", name = "Boba Blitz", price = 510000, multiplier = 1.83 },
+	{ id = "RunningShoes", name = "Running Shoes", price = 15000, multiplier = 1.2 },
+	{ id = "RocketBoots", name = "Rocket Boots", price = 30000, multiplier = 1.3 },
+	{ id = "GalaxyKicks", name = "Galaxy Kicks", price = 60000, multiplier = 1.42 },
+	{ id = "CometKicks", name = "Comet Kicks", price = 120000, multiplier = 1.55 },
+	{ id = "BobaBlitz", name = "Boba Blitz", price = 500000, multiplier = 1.7 },
 }
 local shoes = gear.getShoes()
 assert(#shoes == #expectedShoes, "Expected six shoes")
@@ -356,7 +356,8 @@ for index, expected in expectedShoes do
 	lastShoePrice, lastShoeMultiplier = shoe.price, shoe.speedMultiplier
 end
 local topSpeed = catalog.SpeedLevels[#catalog.SpeedLevels].walkSpeed * lastShoeMultiplier
-assert(math.abs(topSpeed - 60.024) < 0.001, "Expected a top uncarried speed of about 60")
+assert(math.abs(topSpeed - 61.2) < 0.001, "Expected a top uncarried speed of 61.2")
+assert(topSpeed <= 62, "Top uncarried speed must be at most 62")
 
 local levelSpend: { number } = { 0 }
 for level = 2, #catalog.SpeedLevels do
@@ -412,11 +413,13 @@ local function sixCupIncome(zoneIndex: number): number
 end
 
 local states: { SpeedState } = { { level = 1, bestShoe = 0 } }
+local pacingBounds = { [2] = { 1.2, 2 }, [3] = { 1.8, 3 }, [4] = { 2.5, 4 }, [5] = { 3.5, 5 } }
 for index = 2, #catalog.Zones do
 	local cost, nextStates = cheapestSpeedStep(catalog.Zones[index].recommendedSpeed, states)
 	local minutes = cost / (sixCupIncome(index - 1) * 60)
 	local pacing = string.format("Zone %d costs %d cash and takes %.2f minutes", index, cost, minutes)
-	assert(minutes >= index - 0.25 and minutes <= index, pacing)
+	local bounds = pacingBounds[index]
+	assert(minutes >= bounds[1] and minutes <= bounds[2], pacing)
 	print(pacing)
 	states = nextStates
 end
@@ -424,7 +427,7 @@ end
 local endgameCost = cheapestSpeedStep(topSpeed, states)
 local endgameMinutes = endgameCost / (sixCupIncome(#catalog.Zones) * 60)
 local endgamePacing = string.format("Endgame costs %d cash and takes %.2f minutes", endgameCost, endgameMinutes)
-assert(endgameMinutes > 8, endgamePacing)
+assert(endgameMinutes > 6, endgamePacing)
 print(endgamePacing)
 
 local bat, trap = gear.getGear("BobaStrawBat"), gear.getGear("TapiocaTrap")

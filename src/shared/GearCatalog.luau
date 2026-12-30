@@ -29,11 +29,11 @@ end
 
 local shoes = table.freeze({
 	shoe("Sneakers", "Sneakers", 1500, 1.1),
-	shoe("RunningShoes", "Running Shoes", 28000, 1.25),
-	shoe("RocketBoots", "Rocket Boots", 64000, 1.4),
-	shoe("GalaxyKicks", "Galaxy Kicks", 190000, 1.6),
-	shoe("CometKicks", "Comet Kicks", 206000, 1.75),
-	shoe("BobaBlitz", "Boba Blitz", 510000, 1.83),
+	shoe("RunningShoes", "Running Shoes", 15000, 1.2),
+	shoe("RocketBoots", "Rocket Boots", 30000, 1.3),
+	shoe("GalaxyKicks", "Galaxy Kicks", 60000, 1.42),
+	shoe("CometKicks", "Comet Kicks", 120000, 1.55),
+	shoe("BobaBlitz", "Boba Blitz", 500000, 1.7),
 })
 local entries: { [string]: Gear } = {
 	BobaStrawBat = { id = "BobaStrawBat", kind = "hit", price = 0, ownedByDefault = true, stunSeconds = 1 },

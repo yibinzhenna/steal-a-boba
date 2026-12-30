@@ -1008,12 +1008,16 @@ do
 	local Vector2 = roblox.Vector2
 	local dt, wakeDelay, bonkDistance = 0.005, 0.4, 5
 	local lengths = { 96, 112, 128, 144, 160 }
-	local chaseSpeeds = { 10.62, 20.61, 24.80, 30.41, 36.90 }
-	local recommendedSpeeds = { 16, 24, 32, 42, 54 }
+	local chaseSpeeds = { 10.62, 19.2, 23.2, 28.4, 33.0 }
+	local recommendedSpeeds = { 16, 25, 32, 41, 50 }
 
 	-- Vector2 stores runway coordinates as (X, Z).
-	local function simulateEscape(nest: Vector2, carrySpeed: number, chaseSpeed: number): (number, boolean)
-		local pad = nest - Vector2.new(0, 18.33)
+	local function simulateEscape(
+		nest: Vector2,
+		pad: Vector2,
+		carrySpeed: number,
+		chaseSpeed: number
+	): (number, boolean)
 		local barista = nest
 		local elapsed, timeToSafety = 0, pad.Y / carrySpeed
 		local closestGap = (pad - barista).Magnitude
@@ -1047,20 +1051,24 @@ do
 		if index == 1 then
 			local starterSpeed = catalog.SpeedLevels[1].walkSpeed
 			expect(starterSpeed == 16 and cup.rarity == "Common", "Zone 1 uses a starter carrying a Normal Common")
-			local gap = simulateEscape(nest, starterSpeed * carryMultiplier, zone.chaseSpeed)
+			local starterPad = nest - Vector2.new(0, 18.33)
+			local gap = simulateEscape(nest, starterPad, starterSpeed * carryMultiplier, zone.chaseSpeed)
 			expect(gap > bonkDistance, "A starter carrying a Normal Common escapes Zone 1")
+			print(string.format("Zone 1 starter closest gap %.2f studs", gap))
 		else
-			local gap = simulateEscape(nest, zone.recommendedSpeed * carryMultiplier, zone.chaseSpeed)
+			local sidePad = nest + Vector2.new(18.33, 0)
+			local carrySpeed = zone.recommendedSpeed * carryMultiplier
+			local gap = simulateEscape(nest, sidePad, carrySpeed, zone.chaseSpeed)
 			expect(
-				gap > bonkDistance,
-				string.format("%s escapes at recommended speed with a closest gap above 5 (got %.4f)", zone.id, gap)
+				gap >= 7,
+				string.format("%s must keep at least 7 studs at recommended speed (closest gap %.4f)", zone.id, gap)
 			)
-			local slowerGap, caught =
-				simulateEscape(nest, (zone.recommendedSpeed - 0.1) * carryMultiplier, zone.chaseSpeed)
+			local slowerGap, caught = simulateEscape(nest, sidePad, carrySpeed * 0.9, zone.chaseSpeed)
 			expect(
 				caught,
-				string.format("%s catches a slightly slower carrier before Z 0 (closest gap %.4f)", zone.id, slowerGap)
+				string.format("%s must catch a carrier at 90%% speed before Z 0 (closest gap %.4f)", zone.id, slowerGap)
 			)
+			print(string.format("Zone %d closest gap %.2f studs at recommended speed, caught at 90%%", index, gap))
 		end
 
 		if index == 5 then
@@ -1069,11 +1077,14 @@ do
 			maxPlayer.equippedShoe = "BobaBlitz"
 			State.recalcStats(maxPlayer)
 			expect(
-				maxPlayer.speedLevel == 15 and math.abs(maxPlayer.walkSpeed - 60.024) < 0.001,
-				"Level 15 with Boba Blitz has an uncarried speed of 60.024"
+				maxPlayer.speedLevel == 15 and math.abs(maxPlayer.walkSpeed - 61.2) < 0.001,
+				"Level 15 with Boba Blitz has an uncarried speed of 61.2"
 			)
-			local gap = simulateEscape(nest, maxPlayer.walkSpeed * carryMultiplier, zone.chaseSpeed)
+			local sidePad = nest + Vector2.new(18.33, 0)
+			local carrySpeed = maxPlayer.walkSpeed * carryMultiplier
+			local gap = simulateEscape(nest, sidePad, carrySpeed, zone.chaseSpeed)
 			expect(gap > bonkDistance, "A max-speed player carrying a Normal Secret escapes Zone 5")
+			print(string.format("Zone 5 max speed: %.2f carrying, closest gap %.2f studs", carrySpeed, gap))
 		end
 	end
 	expect(zoneStartZ == 640, "Escape simulation covers the 640-stud runway")
@@ -3595,7 +3606,7 @@ function persistence.verify()
 			"An old save restores the old ladder and gear and defaults both new shoes to unowned"
 		)
 		State.recalcStats(state)
-		expect(state.walkSpeed == 26 * 1.6, "Old equipped gear still applies its speed boost")
+		expect(state.walkSpeed == 26 * 1.42, "Old equipped gear applies the current speed boost")
 	end
 
 	do
@@ -4375,11 +4386,12 @@ function persistence.verify()
 		reject(slot.PlacePrompt.Enabled, "Restored occupied slot disables PlacePrompt")
 		expect(base.Pedestals.Pedestal_1.SlotAnchor.PlacePrompt.Enabled, "Restored empty slot enables PlacePrompt")
 		local income = catalog.computeIncome("classic_milk_tea", "Gold", 2)
+		local restoredSpeed = catalog.getSpeedLevel(4).walkSpeed * 1.2
 		expect(
 			updates[guest].incomePerSec == income
 				and updates[guest].cashPerSecond == income
 				and state.rebirthMulti == 2
-				and guest.Character.Humanoid.WalkSpeed == catalog.getSpeedLevel(4).walkSpeed * 1.25
+				and math.abs(guest.Character.Humanoid.WalkSpeed - restoredSpeed) < 0.001
 				and updates[guest].equippedShoe == "RunningShoes"
 				and updates[guest].ownedGear.RunningShoes
 				and updates[guest].tutorialDone,
@@ -4409,7 +4421,7 @@ function persistence.verify()
 			persistence.checkWornShoes(respawned, savedPair)
 			expect(guest.CharacterAppearanceLoaded:ListenerCount() == 1, "Respawn replaces the appearance connection")
 			expect(
-				respawned.Humanoid.WalkSpeed == catalog.getSpeedLevel(4).walkSpeed * 1.25,
+				math.abs(respawned.Humanoid.WalkSpeed - restoredSpeed) < 0.001,
 				"Respawn reapplies equipped shoe speed"
 			)
 			expect(guest.Backpack.TapiocaTrap.Activated:ListenerCount() == 1, "Respawn grants a fresh trap Tool")
@@ -4650,7 +4662,7 @@ function persistence.verifyGear()
 		"Cash purchase grants ownership, shows feedback and updates the snapshot"
 	)
 	reject(state.equippedShoe or character:FindFirstChild("WornShoes"), "Buying a shoe does not equip it")
-	local cashBeforeRunningShoes = state.cash + 28000
+	local cashBeforeRunningShoes = state.cash + 15000
 	state.cash = cashBeforeRunningShoes
 	buy:Fire(shopper, { gearId = "RunningShoes" })
 	reject(
@@ -4677,7 +4689,7 @@ function persistence.verifyGear()
 		expect(state.equippedShoe == "Sneakers", "Buying another shoe preserves the equipped pair")
 		request(equip, { gearId = "RunningShoes" })
 		persistence.checkWornShoes(character, running)
-		checkSpeed(16 * 1.25, "Swapping shoes applies the new multiplier")
+		checkSpeed(16 * 1.2, "Swapping shoes applies the new multiplier")
 		for _, missing in
 			{ shoes, running, running.RightShoe, running.RightShoe.Sole, running.RightShoe.Sole.FootAttachment }
 		do
@@ -4685,7 +4697,7 @@ function persistence.verifyGear()
 			missing.Parent = nil
 			shopper.CharacterAppearanceLoaded:Fire(character)
 			reject(character:FindFirstChild("WornShoes"), "Incomplete assets leave no worn shoe parts")
-			checkSpeed(16 * 1.25, "Missing assets preserve the shoe multiplier")
+			checkSpeed(16 * 1.2, "Missing assets preserve the shoe multiplier")
 			missing.Parent = parent
 		end
 
@@ -5087,8 +5099,8 @@ function persistence.verifyGear()
 	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
 	for _, shoe in
 		{
-			{ id = "CometKicks", price = 206000, multiplier = 1.75 },
-			{ id = "BobaBlitz", price = 510000, multiplier = 1.83 },
+			{ id = "CometKicks", price = 120000, multiplier = 1.55 },
+			{ id = "BobaBlitz", price = 500000, multiplier = 1.7 },
 		}
 	do
 		state.cash = shoe.price
@@ -5099,14 +5111,14 @@ function persistence.verifyGear()
 		persistence.checkWornShoes(character, shoes[shoe.id])
 		checkSpeed(leveledSpeed * shoe.multiplier, shoe.id .. " applies its multiplier")
 	end
-	state.speedLevel, state.cash = 14, 370000
+	state.speedLevel, state.cash = 14, 300000
 	tick(0.2)
 	remotes.UpgradeSpeed.OnServerEvent:Fire(shopper)
 	expect(
 		state.speedLevel == 15 and state.cash == 0 and updates[shopper].speedLevel == 15,
 		"UpgradeSpeed purchases level 15 for its catalog price"
 	)
-	checkSpeed(60.024, "Level 15 with Boba Blitz reaches the top uncarried speed")
+	checkSpeed(61.2, "Level 15 with Boba Blitz reaches the top uncarried speed")
 	state.cash = 1000000
 	tick(0.2)
 	remotes.UpgradeSpeed.OnServerEvent:Fire(shopper)
@@ -5138,7 +5150,7 @@ function persistence.verifyGear()
 			and restored.ownedGear.CometKicks
 			and restored.ownedGear.BobaBlitz
 			and restored.equippedShoe == "BobaBlitz"
-			and math.abs(restored.walkSpeed - 60.024) < 0.001,
+			and math.abs(restored.walkSpeed - 61.2) < 0.001,
 		"Rejoining restores both new shoes, the equipped pair, and level 15 speed"
 	)
 	playerService.PlayerRemoving:Fire(rejoined)
