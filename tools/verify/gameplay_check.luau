@@ -106,6 +106,8 @@ end
 
 local instanceSignal = newInstanceSignal()
 roblox.implementProperty("BasePart", "Touched", instanceSignal)
+roblox.implementProperty("Instance", "ChildAdded", newInstanceSignal())
+roblox.implementProperty("Instance", "ChildRemoved", newInstanceSignal())
 roblox.implementProperty("ProximityPrompt", "Triggered", instanceSignal)
 roblox.implementProperty("Tool", "Activated", instanceSignal)
 roblox.implementProperty("Humanoid", "Died", instanceSignal)
@@ -113,6 +115,32 @@ roblox.implementProperty("Player", "CharacterAdded", instanceSignal)
 roblox.implementProperty("Player", "CharacterRemoving", newInstanceSignal())
 roblox.implementProperty("Player", "CharacterAppearanceLoaded", newInstanceSignal())
 roblox.implementProperty("RemoteEvent", "OnServerEvent", instanceSignal)
+persistence.poseTracks = {}
+roblox.implementMethod("Animator", "LoadAnimation", function(animator: any, animation: any)
+	assert(not animation:GetAttribute("FailLoad"), "Unable to load pose")
+	local track = { Animation = animation, IsPlaying = false, Looped = false, PlayCount = 0, Destroyed = false }
+	function track:Play()
+		self.IsPlaying = true
+		self.PlayCount += 1
+	end
+	function track:Stop()
+		self.IsPlaying = false
+	end
+	function track:Destroy()
+		assert(not self.IsPlaying, "The pose must stop before destruction")
+		self.Destroyed = true
+	end
+	persistence.poseTracks[animator.Parent] = track
+	return track
+end)
+function persistence.reparentTool(tool: any, container: any)
+	local previous = tool.Parent
+	tool.Parent = container
+	if previous then
+		previous.ChildRemoved:Fire(tool)
+	end
+	container.ChildAdded:Fire(tool)
+end
 roblox.implementMethod("Instance", "WaitForChild", function(instance: Instance, name: string)
 	return instance:FindFirstChild(name)
 end)
@@ -571,23 +599,9 @@ local function carriedTools(player: any): { any }
 	return result
 end
 
-local function checkCarriedTool(player: any): any
-	local tools = carriedTools(player)
-	local tool = tools[1]
+function persistence.checkCarryCup(player: any, model: any, handle: any)
 	local carrying = State.getState(player).carrying
 	local boba = catalog.getBoba(carrying.bobaId)
-	local name = if carrying.mutation == "Normal" then boba.name else "[" .. carrying.mutation .. "] " .. boba.name
-	expect(
-		#tools == 1
-			and tool.Parent == player.Character
-			and tool.Name == name
-			and tool:GetAttribute("BobaId") == carrying.bobaId
-			and tool:GetAttribute("Mutation") == carrying.mutation
-			and tool.RequiresHandle
-			and not tool.CanBeDropped,
-		"Grab auto-equips exactly one named and tagged Boba Tool"
-	)
-	local handle = tool.Handle
 	expect(
 		handle:IsA("BasePart")
 			and (handle.Size - Vector3.new(0.6, 0.6, 0.6)).Magnitude < 0.001
@@ -599,11 +613,10 @@ local function checkCarriedTool(player: any): any
 			and handle.Massless,
 		"Carried Boba Handle is invisible, massless and noninteractive"
 	)
-	local model = assert(tool:FindFirstChildOfClass("Model"))
 	local template = bobas[boba.assetName]
 	expect(cframesMatch(model:GetPivot(), handle.CFrame), "The bottom-center cup pivot rests at the Handle")
 	for _, part in model:GetDescendants() do
-		if part:IsA("BasePart") then
+		if part:IsA("BasePart") and part.Parent == model then
 			local original = template[part.Name]
 			local offset = template:GetPivot():ToObjectSpace(original.CFrame)
 			local weld = part:FindFirstChildOfClass("WeldConstraint")
@@ -623,7 +636,59 @@ local function checkCarriedTool(player: any): any
 		end
 	end
 	reject(model:FindFirstChildWhichIsA("ProximityPrompt", true), "carried visual has no prompt")
+end
+
+local function checkCarriedTool(player: any): any
+	local tools = carriedTools(player)
+	local tool = tools[1]
+	local carrying = State.getState(player).carrying
+	local boba = catalog.getBoba(carrying.bobaId)
+	local name = if carrying.mutation == "Normal" then boba.name else "[" .. carrying.mutation .. "] " .. boba.name
+	if carrying.revealed and carrying.effect then
+		name = carrying.effect .. " " .. name
+	end
+	expect(
+		#tools == 1
+			and tool.Parent == player.Character
+			and tool.Name == name
+			and tool:GetAttribute("BobaId") == carrying.bobaId
+			and tool:GetAttribute("Mutation") == carrying.mutation
+			and tool.RequiresHandle
+			and not tool.CanBeDropped
+			and not player.Character:FindFirstChild("HeldBoba"),
+		"Safe-zone carry auto-equips exactly one named and tagged Boba Tool"
+	)
+	persistence.checkCarryCup(player, assert(tool:FindFirstChildOfClass("Model")), tool.Handle)
 	return tool
+end
+
+function persistence.checkHeldBoba(player: any, hand: any?): any
+	local character = player.Character
+	local held = assert(character:FindFirstChild("HeldBoba"), "Expected an in-hand Boba")
+	expect(held:IsA("Model") and next(held:GetAttributes()) == nil, "HeldBoba has a neutral name and no attributes")
+	expect(#carriedTools(player) == 0, "In-hand carry has no Boba Tool in Character or Backpack")
+	local weld = assert(held:FindFirstChildOfClass("WeldConstraint"))
+	expect(
+		weld.Part0 == (hand or character.HumanoidRootPart) and weld.Part1 == held.Handle,
+		"HeldBoba is welded to the expected hand or root"
+	)
+	expect(held.Cup:IsA("Model"), "Held cup uses a neutral name")
+	for _, instance in held:GetDescendants() do
+		reject(
+			instance:GetAttribute("BobaId") or instance:GetAttribute("Mutation"),
+			"Held visual strips identity attributes"
+		)
+	end
+	reject(held:FindFirstChildWhichIsA("BillboardGui", true), "HeldBoba has no billboard labels")
+	reject(held:FindFirstChildWhichIsA("ProximityPrompt", true), "HeldBoba has no prompts")
+	persistence.checkCarryCup(player, held.Cup, held.Handle)
+	return held
+end
+
+function persistence.noCarryVisual(player: any): boolean
+	return #carriedTools(player) == 0
+		and not player.Character:FindFirstChild("HeldBoba")
+		and not player.Backpack:FindFirstChild("HeldBoba")
 end
 
 local function checkGrabPrompt(pickup: any): any
@@ -939,9 +1004,43 @@ local pickup = pickupInZone()
 local pickupId = pickup:GetAttribute("PickupId")
 Runway.onCharacterAdded(player, player.Character)
 movePlayer(player, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
-Runway.grab(player, pickup.PrimaryPart)
+do
+	local character = player.Character
+	local right = part("RightHand", character, 3, 4, 5)
+	local grip = make("Attachment", "RightGripAttachment", right)
+	grip.CFrame = CFrame.new(0, -0.2, 0.1) * CFrame.Angles(0, math.pi / 4, 0)
+	part("LeftHand", character, -3, 4, 5)
+	part("Right Arm", character, 5, 4, 5)
+	part("Left Arm", character, -5, 4, 5)
+	local animate = make("LocalScript", "Animate", character)
+	local animation = make("Animation", "ToolNoneAnim", make("StringValue", "toolnone", animate))
+	local label = make("BillboardGui", "TemplateLabel", bobas[catalog.getBoba(pickup:GetAttribute("BobaId")).assetName])
+	Runway.grab(player, pickup.PrimaryPart)
+	label:Destroy()
+	local held = persistence.checkHeldBoba(player, character.RightHand)
+	expect(cframesMatch(held.Cup:GetPivot(), right.CFrame * grip.CFrame), "The R15 cup matches the right grip frame")
+	local pose = assert(persistence.poseTracks[character.Humanoid])
+	expect(
+		character.Humanoid:FindFirstChildOfClass("Animator")
+			and pose.Animation == animation
+			and pose.IsPlaying
+			and pose.Looped,
+		"Grabbing loads the character's own Animate tool pose and plays it looped"
+	)
+	local batTool = player.Backpack.BobaStrawBat
+	persistence.reparentTool(batTool, character)
+	expect(
+		persistence.checkHeldBoba(player, character.LeftHand) == held and not pose.IsPlaying,
+		"Equipping a bat moves the cup left"
+	)
+	persistence.reparentTool(batTool, player.Backpack)
+	expect(
+		persistence.checkHeldBoba(player, character.RightHand) == held and pose.IsPlaying and pose.PlayCount == 2,
+		"Unequipping moves the same cup back and resumes the pose"
+	)
+end
 expect(live.carrying and live.carrying.pickupId == pickupId, "Grab consumes the selected pickup")
-checkCarriedTool(player)
+expect(toasts[player] == "Place your Boba on an empty pedestal at your cafe.", "Grab toast points to a free pedestal")
 expect(player.Backpack:FindFirstChild("BobaStrawBat"), "The straw bat remains in the Backpack")
 expect(#activeBobas:GetChildren() == 9 and pickup.Parent == nil, "The claimed pickup was removed")
 movePlayer(attacker, player.Character:GetPivot().Position)
@@ -973,7 +1072,7 @@ reject(
 )
 collect.Touched:Fire(player.Character.PrimaryPart)
 expect(
-	live.carrying and #carriedTools(player) == 1 and #placedBobas:GetChildren() == 0,
+	live.carrying and player.Character:FindFirstChild("HeldBoba") and #placedBobas:GetChildren() == 0,
 	"Own Collect Zone touch leaves the Boba carried"
 )
 expect(
@@ -990,7 +1089,15 @@ live.pendingCash = 0
 do
 	local anchor = bases.Base_1.Pedestals.Pedestal_1.SlotAnchor
 	anchor.PlacePrompt.Triggered:Fire(player)
-	expect(not live.carrying and #carriedTools(player) == 0, "PlacePrompt consumes the Boba Tool")
+	local pose = persistence.poseTracks[player.Character.Humanoid]
+	expect(
+		not live.carrying
+			and persistence.noCarryVisual(player)
+			and pose.Destroyed
+			and player.Character.ChildAdded:ListenerCount() == 0
+			and player.Character.ChildRemoved:ListenerCount() == 0,
+		"PlacePrompt consumes the in-hand cup, pose, and equip connections before the safe-zone poll"
+	)
 	reject(anchor.PlacePrompt.Enabled, "occupied pedestal disables its PlacePrompt")
 end
 reject(runtime:FindFirstChild("DepositBurst", true), "deposit with absent VFX creates no burst")
@@ -1110,9 +1217,22 @@ do
 
 	local function grabSample(entry: any): any
 		local pickup = spawnTestPickup(player, entry.id, "Gold")
-		movePlayer(player, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
+		local runwayPosition = pickup:GetPivot().Position + Vector3.new(0, 2, 0)
+		movePlayer(player, runwayPosition)
 		Runway.grab(player, pickup)
-		return checkCarriedTool(player)
+		persistence.checkHeldBoba(player, player.Character.RightHand)
+		local pose = persistence.poseTracks[player.Character.Humanoid]
+		movePlayer(player, collect.Position)
+		tick(0.1)
+		local tool = checkCarriedTool(player)
+		expect(
+			pose.Destroyed
+				and player.Character.ChildAdded:ListenerCount() == 0
+				and player.Character.ChildRemoved:ListenerCount() == 0,
+			"Safe-zone swap stops the hold pose and disconnects the hand watchers"
+		)
+		movePlayer(player, runwayPosition)
+		return tool
 	end
 
 	local function depositSample(bobaIndex: number, slot: number, chooseSlot: boolean): (any, any)
@@ -1349,10 +1469,9 @@ expect(live.carrying, "A bat in the Backpack cannot hit")
 equipped.Parent = attacker.Character
 local countBefore = #activeBobas:GetChildren()
 local attackerToasts = toastCounts[attacker] or 0
-carriedTools(player)[1].Parent = player.Backpack
 equipped.Activated:Fire()
 expect(
-	not live.carrying and #carriedTools(player) == 0 and #activeBobas:GetChildren() == countBefore + 1,
+	not live.carrying and persistence.noCarryVisual(player) and #activeBobas:GetChildren() == countBefore + 1,
 	"Equipped bat knocks a carrier 5 studs away past a non-carrier 2 studs away"
 )
 expect(
@@ -1421,7 +1540,7 @@ movePlayer(player, swingPosition - Vector3.new(0, 0, 5))
 countBefore = #activeBobas:GetChildren()
 equipped.Activated:Fire()
 expect(
-	live.carrying and #carriedTools(player) == 1 and #activeBobas:GetChildren() == countBefore,
+	live.carrying and player.Character:FindFirstChild("HeldBoba") and #activeBobas:GetChildren() == countBefore,
 	"Safe Zone protects the carrier 5 studs away with a non-carrier 2 studs from the attacker"
 )
 
@@ -1590,11 +1709,12 @@ do
 		"A failed Barista bonk applies neither knockback nor tumble"
 	)
 end
-carriedTools(player)[1].Parent = player.Backpack
 heartbeat:Fire(0.2)
 expect(
-	not live.carrying and #carriedTools(player) == 0 and toasts[player] == "An Angry Bobarista knocked your Boba loose!",
-	"Bobarista contact drops the carried Boba and removes its unequipped tool"
+	not live.carrying
+		and persistence.noCarryVisual(player)
+		and toasts[player] == "An Angry Bobarista knocked your Boba loose!",
+	"Bobarista contact drops the carried Boba and removes the held cup"
 )
 expect(rigIsSleeping(), "Bonking puts the rigged Barista back to sleep at home")
 do
@@ -1636,12 +1756,15 @@ reject(runtime:FindFirstChild("RarityBeam", true), "all rarities spawn without a
 tick(2)
 grabFromRunway(player)
 local oldCharacter = player.Character
-local weld = assert(carriedTools(player)[1]:FindFirstChildWhichIsA("WeldConstraint", true))
+local weld = assert(persistence.checkHeldBoba(player, oldCharacter.RightHand):FindFirstChildOfClass("WeldConstraint"))
 local previousPickups = activeBobas:GetChildren()
 movePlayer(player, Vector3.new(0, 2, boundary - 2))
 oldCharacter.Humanoid.Health = 0
 oldCharacter.Humanoid.Died:Fire()
-expect(not live.carrying and #carriedTools(player) == 0, "Death cleans the carried tool and drops the Boba")
+expect(
+	not live.carrying and persistence.noCarryVisual(player) and persistence.poseTracks[oldCharacter.Humanoid].Destroyed,
+	"Death cleans the held cup and pose and drops the Boba"
+)
 expect(weld.Parent == nil, "Death destroys the carry weld")
 local droppedOnRunway = false
 for _, dropped in activeBobas:GetChildren() do
@@ -1659,12 +1782,32 @@ player.Character = respawn
 Runway.onCharacterAdded(player, respawn)
 grabFromRunway(player)
 do
-	local tool = checkCarriedTool(player)
-	local extra = tool:Clone()
+	local held = persistence.checkHeldBoba(player, respawn.RightHand)
+	Runway.onCharacterRemoving(player, respawn)
+	expect(held.Parent == nil and not live.carrying, "Character removal drops and cleans the held cup")
+	grabFromRunway(player)
+	held = persistence.checkHeldBoba(player, respawn.RightHand)
+	local pose = persistence.poseTracks[respawn.Humanoid]
+	live.carrying = nil
+	Runway.onCharacterRemoving(player, respawn)
+	expect(
+		held.Parent == nil
+			and pose.Destroyed
+			and respawn.ChildAdded:ListenerCount() == 0
+			and respawn.ChildRemoved:ListenerCount() == 0,
+		"Character removal cleans the cup, pose and equip connections even if carry state is missing"
+	)
+	grabFromRunway(player)
+	held = persistence.checkHeldBoba(player, respawn.RightHand)
+	local nextCharacter = respawn:Clone()
+	player.Character = nextCharacter
+	local extra = held:Clone()
 	extra.Parent = player.Backpack
-	player.Character = respawn:Clone()
 	Runway.removePlayer(player)
-	expect(tool.Parent == nil and extra.Parent == nil, "Leave cleans carry tools after Character replacement")
+	expect(
+		held.Parent == nil and extra.Parent == nil and persistence.noCarryVisual(player),
+		"Leave cleans both Characters and the Backpack"
+	)
 end
 Base.removePlayer(player, live)
 State.removePlayer(player)
@@ -1713,10 +1856,12 @@ expect(
 tick(2)
 grabFromRunway(victim)
 movePlayer(victim, barista:GetPivot().Position + Vector3.new(12, 0, 0))
+persistence.checkHeldBoba(victim)
+reject(victim.Character.Humanoid:FindFirstChildOfClass("Animator"), "Missing Animate skips the hold pose")
 heartbeat:Fire(0.2)
 expect(alert.Enabled, "Barista is chasing before a manual drop")
 expect(Runway.dropCarriedBoba(victim, "manual"), "Manual drop succeeds with VFX present")
-expect(#carriedTools(victim) == 0, "Manual drop destroys the carried tool")
+expect(persistence.noCarryVisual(victim), "Manual drop destroys the held cup")
 heartbeat:Fire(0.2)
 expect(rigIsSleeping(), "A manual drop puts the rigged Barista back to sleep on the next AI step")
 reject(runtime:FindFirstChild("BonkBurst", true), "manual drop does not play a bonk burst")
@@ -1778,7 +1923,7 @@ local grabbedBeam = legendaryPickup.PrimaryPart.RarityBeam
 movePlayer(victim, legendaryPickup:GetPivot().Position + Vector3.new(0, 2, 0))
 Runway.grab(victim, legendaryPickup:GetAttribute("PickupId"))
 expect(victimState.carrying and grabbedBeam.Parent == nil, "Grabbing destroys the pickup beam")
-reject(carriedTools(victim)[1]:FindFirstChild("RarityBeam", true), "carry clone has no rarity beam")
+reject(persistence.checkHeldBoba(victim):FindFirstChild("RarityBeam", true), "carry clone has no rarity beam")
 local beforeRefill = activeBobas:GetChildren()
 tick(6)
 local refilledBeam
@@ -1863,18 +2008,46 @@ local templatePrompt = make("ProximityPrompt", "TemplatePrompt", bobas[catalog.B
 roblox.implementMethod("Humanoid", "EquipTool", function(humanoid: any, tool: any)
 	local owner = playerService:GetPlayerFromCharacter(humanoid.Parent)
 	assert(tool.Parent == owner.Backpack, "EquipTool should receive a tool in the Backpack")
-	tool.Parent = humanoid.Parent
-	humanoid:SetAttribute("EquippedWithMethod", true)
+	persistence.reparentTool(tool, humanoid.Parent)
+	humanoid:SetAttribute("EquippedToolName", tool.Name)
 end)
-prompt.Triggered:Fire(victim, 0)
+do
+	local character = victim.Character
+	local right = part("Right Arm", character, 3, 4, 5)
+	local left = part("Left Arm", character, -3, 4, 5)
+	local animate = make("LocalScript", "Animate", character)
+	local animation = make("Animation", "ToolNoneAnim", make("StringValue", "toolnone", animate))
+	animation:SetAttribute("FailLoad", true)
+	prompt.Triggered:Fire(victim, 0)
+	local held = persistence.checkHeldBoba(victim, right)
+	expect(
+		cframesMatch(held.Cup:GetPivot(), right.CFrame * CFrame.new(0, -right.Size.Y / 2, 0)),
+		"The R6 cup rests at the end of the right arm"
+	)
+	reject(
+		persistence.poseTracks[character.Humanoid],
+		"A failed animation load leaves the carry in hand without a pose"
+	)
+	local tool = make("Tool", "Gear", victim.Backpack)
+	persistence.reparentTool(tool, character)
+	persistence.checkHeldBoba(victim, left)
+	right:Destroy()
+	left:Destroy()
+	persistence.reparentTool(tool, victim.Backpack)
+	persistence.checkHeldBoba(victim)
+	persistence.reparentTool(tool, character)
+	persistence.checkHeldBoba(victim)
+	persistence.reparentTool(tool, victim.Backpack)
+	tool:Destroy()
+	animate:Destroy()
+end
 templatePrompt:Destroy()
 expect(
 	victimState.carrying and victimState.carrying.bobaId == "classic_milk_tea",
 	"Nearby prompt grabs Classic Milk Tea"
 )
 expect(classic.Parent == nil and prompt.Parent == nil, "Grabbing destroys the pickup and its prompt")
-expect(checkCarriedTool(victim).Name == "Classic Milk Tea", "Normal tool uses the unprefixed catalog name")
-expect(victim.Character.Humanoid:GetAttribute("EquippedWithMethod"), "Grab uses Humanoid:EquipTool when available")
+persistence.checkHeldBoba(victim)
 
 local otherPickup = pickupInZone()
 local otherPrompt = checkGrabPrompt(otherPickup)
@@ -2315,15 +2488,16 @@ do
 	local pickup = spawnTestPickup(seller, boba.id, "Diamond")
 	movePlayer(seller, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
 	Runway.grab(seller, pickup)
-	local tool = checkCarriedTool(seller)
-	local spare = tool:Clone()
-	spare.Parent = seller.Backpack
+	local held = persistence.checkHeldBoba(seller)
 	deny(sell, "Selling a carried Boba on the runway", { mode = "carried" })
 	deny(sell, "Selling with a non-table payload", "carried")
 	deny(sell, "Selling with no arguments")
 	deny(sell, "Selling with extra arguments", { mode = "carried" }, nil)
 	movePlayer(seller, anchorAt(1).Position)
 	deny(sell, "Selling with an invalid mode", { mode = "bogus" })
+	local tool = checkCarriedTool(seller)
+	local spare = tool:Clone()
+	spare.Parent = seller.Backpack
 	local price = catalog.getSellPrice(boba.id, "Diamond")
 	local cash = state.cash
 	tick(0.16)
@@ -2331,9 +2505,10 @@ do
 	expect(
 		state.cash == cash + price
 			and not state.carrying
+			and held.Parent == nil
 			and tool.Parent == nil
 			and spare.Parent == nil
-			and #carriedTools(seller) == 0
+			and persistence.noCarryVisual(seller)
 			and seller.Character.Humanoid.WalkSpeed == catalog.SpeedLevels[1].walkSpeed
 			and updates[seller].cash == cash + price
 			and not updates[seller].carrying
@@ -3899,7 +4074,7 @@ function persistence.verifyGear()
 	grabFromRunway(shopper, zoneId)
 	checkSpeed(leveledSpeed * 1.1 * 0.75, "Carry slowdown applies after the shoe multiplier")
 	do
-		local bobaTool = checkCarriedTool(shopper)
+		local held = persistence.checkHeldBoba(shopper)
 		local heldBat = shopper.Backpack.BobaStrawBat
 		heldBat.Parent = character
 		local carrying = state.carrying
@@ -3914,7 +4089,7 @@ function persistence.verifyGear()
 			"Visibility preserves the equipped shoe and syncs a fresh settings snapshot"
 		)
 		expect(
-			state.carrying == carrying and bobaTool.Parent == character and heldBat.Parent == character,
+			state.carrying == carrying and held.Parent == character and heldBat.Parent == character,
 			"Hiding shoes preserves the carried Boba and held gear"
 		)
 		checkSpeed(leveledSpeed * 1.1 * 0.75, "Hiding gear preserves speed while carrying")
@@ -4072,7 +4247,18 @@ function persistence.verifyGear()
 	trapTool.Activated:Fire()
 	reject(testTraps:FindFirstChild("TapiocaTrap"), "A trap in the Backpack cannot be activated")
 	expect(toastCounts[shopper] == trapToastCount, "Invalid trap activations stay silent")
+	attackerBat.Parent = shopper.Backpack
 	trapTool.Parent = shopper.Character
+	do
+		local left = part("LeftHand", character, 0, 0, 0)
+		local animate = make("LocalScript", "Animate", character)
+		make("Animation", "ToolNoneAnim", make("StringValue", "toolnone", animate))
+		grabFromRunway(shopper, zoneId)
+		persistence.checkHeldBoba(shopper, left)
+		reject(persistence.poseTracks[character.Humanoid], "Grabbing with a trap equipped starts without a carry pose")
+	end
+	trapToastCount = toastCounts[shopper]
+	movePlayer(shopper, feet + Vector3.new(0, 3, 0))
 	trapTool.Activated:Fire()
 	expect(toastCounts[shopper] == trapToastCount, "Successful trap placement sends no rejection warning")
 	local pad = testTraps:FindFirstChild("TapiocaTrap")
@@ -4083,8 +4269,11 @@ function persistence.verifyGear()
 			and pad:GetAttribute("VisualTestMarker")
 			and pad.PrimaryPart == pad.Base
 			and pad.Decoration:FindFirstChild("Detail"),
-		"Placement clones Assets.Gear.TapiocaTrap and uses Base when PrimaryPart is unset"
+		"Trap placement works while carrying, cloning the asset and using Base when PrimaryPart is unset"
 	)
+	expect(Runway.dropCarriedBoba(shopper, "manual"), "Trap placement preserves the Boba until it is dropped")
+	attackerBat.Parent = shopper.Character
+	trapToastCount = toastCounts[shopper]
 	local floor = runwayMap[zoneId].Floor
 	expect(
 		cframesMatch(
@@ -4233,7 +4422,7 @@ function persistence.verifyEffects()
 	local function grab(pickup: any)
 		movePlayer(guest, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
 		Runway.grab(guest, pickup)
-		return assert(carriedTools(guest)[1])
+		return persistence.checkHeldBoba(guest)
 	end
 
 	local function checkHidden(model: any)
@@ -4248,13 +4437,13 @@ function persistence.verifyEffects()
 		end
 	end
 
-	local function checkHiddenCarry(tool: any, eventCount: number)
-		checkHidden(tool)
+	local function checkHiddenCarry(held: any, eventCount: number)
+		checkHidden(held)
 		local snapshot = updates[guest].carrying
 		for key in snapshot do
 			expect(key == "bobaId" or key == "mutation" or key == "pickupId", "Hidden StateSync carrying keys")
 		end
-		expect(tool.Name == "[Gold] " .. boba.name, "Tool uses its ordinary name until reveal")
+		expect(held.Name == "HeldBoba" and #carriedTools(guest) == 0, "Hidden carry has no inventory Tool")
 		expect(#(effectReveals[guest] or {}) == eventCount, "Hidden Boba emits no reveal event")
 		for _, effect in catalog.Effects do
 			reject(string.find(toasts[guest], effect.id, 1, true), "Hidden effect is absent from toasts")
@@ -4285,12 +4474,14 @@ function persistence.verifyEffects()
 		reject(Runway.setEffectOnPickup(pickup, "Stormy"), "Setter rejects a pickup during claim")
 		return cloneBoba(id, mutation)
 	end
-	local tool = grab(pickup)
+	local held = grab(pickup)
 	Runway.cloneBoba = cloneBoba
 	reject(state.carrying.effect, "Cleared pickup is grabbed without an effect")
-	checkHiddenCarry(tool, 0)
+	checkHiddenCarry(held, 0)
 	movePlayer(guest, spot)
 	tick(0.1)
+	local tool = checkCarriedTool(guest)
+	expect(held.Parent == nil, "An effectless carry also swaps at the safe-zone poll")
 	expect(not effectReveals[guest], "An effectless Boba crossing does not fire")
 	expect(Runway.setEffectOnCarried(guest, "Frosty"), "Setter applies an effect in the safe zone")
 	checkReveal(1, "Frosty")
@@ -4308,6 +4499,8 @@ function persistence.verifyEffects()
 	local effectAssets = make("Folder", "BobaEffects", assets)
 	for _, entry in catalog.Effects do
 		local model = make("Model", entry.vfxName, effectAssets)
+		model:SetAttribute("BobaId", bobaId)
+		model:SetAttribute("Mutation", "Gold")
 		model.PrimaryPart = part("Root", model, 0, 0, 0)
 		model.PrimaryPart.Transparency = 1
 		part("Decoration", model, 2, 3, -1)
@@ -4351,26 +4544,45 @@ function persistence.verifyEffects()
 	expect(Runway.setEffectOnPickup(pickup, "Spicy"), "Set a runway effect with assets available")
 	reject(Runway.setEffectOnPickup(pickup, "Unknown"), "Pickup setter rejects an unknown effect")
 	checkHidden(pickup)
-	tool = grab(pickup)
+	held = grab(pickup)
 	expect(state.carrying.effect == "Spicy", "Grab preserves the server-only effect")
 	reject(Runway.setEffectOnCarried(guest, "Unknown"), "Carried setter rejects an unknown effect")
 	expect(Runway.setEffectOnCarried(guest, "Spicy"), "Carried setter accepts a valid effect on the runway")
-	checkHiddenCarry(tool, 1)
+	checkHiddenCarry(held, 1)
 	tick(0.1)
-	checkHiddenCarry(tool, 1)
+	checkHiddenCarry(held, 1)
 
-	tool.Parent = guest.Backpack
 	movePlayer(guest, Vector3.new(0, 2, boundary))
-	tick(0.1)
+	expect(Runway.setEffectOnCarried(guest, "Spicy"), "A setter can reveal an in-hand effect before the safe-zone poll")
 	checkReveal(2, "Spicy")
+	expect(persistence.checkHeldBoba(guest) == held, "An in-hand reveal does not create the Tool early")
+	local inHandEffect = checkVisual(held.Cup, "Spicy", 0.5)
+	expect(Runway.setEffectOnCarried(guest, "Stormy"), "A setter updates a revealed effect while held")
+	reject(inHandEffect.Parent, "Replacing a revealed in-hand effect removes its old visual")
+	checkVisual(held.Cup, "Stormy", 0.5)
+	expect(
+		persistence.checkHeldBoba(guest) == held,
+		"Replacing an in-hand effect keeps the cup free of identity attributes"
+	)
+	expect(Runway.setEffectOnCarried(guest, "Spicy"), "Restore the original effect before the swap")
+	tick(0.1)
+	tool = checkCarriedTool(guest)
 	local cup = tool:FindFirstChildOfClass("Model")
 	local spicy = checkVisual(cup, "Spicy", 0.5)
-	expect(tool.Name == "Spicy [Gold] " .. boba.name, "Safe-zone reveal renames the unequipped Tool")
+	expect(
+		tool.Name == "Spicy [Gold] " .. boba.name
+			and guest.Character.Humanoid:GetAttribute("EquippedToolName") == tool.Name,
+		"Safe-zone swap equips the Tool with its final name"
+	)
 	movePlayer(guest, Vector3.new(0, 2, boundary + 4))
 	tick(0.1)
-	expect(spicy.Parent == cup and updates[guest].carrying.effect == "Spicy", "Walking back keeps the effect revealed")
+	expect(
+		checkCarriedTool(guest) == tool and spicy.Parent == cup and updates[guest].carrying.effect == "Spicy",
+		"Walking back keeps the same Tool and its revealed effect"
+	)
 	movePlayer(guest, spot)
 	tick(0.1)
+	expect(checkCarriedTool(guest) == tool, "Returning to safety does not create another Tool")
 	checkReveal(2, "Spicy")
 	expect(Runway.setEffectOnCarried(guest, "Stormy"), "A revealed effect can be replaced")
 	reject(spicy.Parent, "Replacing a revealed effect removes the old visual")
@@ -4395,8 +4607,8 @@ function persistence.verifyEffects()
 		end
 	end
 	checkHidden(pickup)
-	tool = grab(pickup)
-	checkHiddenCarry(tool, 2)
+	held = grab(pickup)
+	checkHiddenCarry(held, 2)
 	expect(state.carrying.effect == "Stormy", "Manual drop retains the server-only effect when grabbed again")
 
 	movePlayer(guest, spot)
@@ -4404,6 +4616,8 @@ function persistence.verifyEffects()
 	checkReveal(3, "Stormy")
 	expect(
 		not state.carrying
+			and held.Parent == nil
+			and persistence.noCarryVisual(guest)
 			and updates[guest].pedestals[1].effect == "Stormy"
 			and state.discovered[bobaId .. ":Gold"]
 			and not state.discovered[bobaId .. ":Gold:Stormy"],
@@ -4595,10 +4809,9 @@ function persistence.verifyWeather()
 		table.remove(players, assert(table.find(players, who)))
 	end
 	local function checkHiddenCarrying()
-		local tool = assert(carriedTools(guest)[1])
+		local held = persistence.checkHeldBoba(guest)
 		for _, effect in catalog.Effects do
-			reject(string.find(tool.Name, effect.id, 1, true), "Weather effect stays out of the tool name")
-			reject(tool:FindFirstChild(effect.vfxName, true), "Weather effect stays out of tool visuals")
+			reject(held:FindFirstChild(effect.vfxName, true), "Weather effect stays out of in-hand visuals")
 			reject(string.find(toasts[guest], effect.id, 1, true), "Weather unlock stays out of pickup toasts")
 		end
 		for key in updates[guest].carrying do
@@ -4735,7 +4948,14 @@ function persistence.verifyWeather()
 	checkHiddenCarrying()
 	local cash = state.cash
 	at(150)
-	sell()
+	do
+		local held = persistence.checkHeldBoba(guest)
+		sell()
+		expect(
+			held.Parent == nil and persistence.noCarryVisual(guest),
+			"Selling before the poll cleans the in-hand cup"
+		)
+	end
 	revealCount += 1
 	checkReveal("Frosty", revealCount)
 	expect(
@@ -4790,6 +5010,30 @@ function persistence.verifyWeather()
 	revealCount += 1
 	checkReveal("Spicy", revealCount)
 	expect(random.calls == calls + 1, "Snow resolves before reveal and keeps the stronger Spicy effect")
+
+	for _, startsInSafeZone in { false, true } do
+		sample = spawnTestPickup(guest, boba.id, "Gold")
+		expect(Runway.setEffectOnPickup(sample, "Fizzy"), "Set a weaker effect before the Snow Day grab")
+		if startsInSafeZone then
+			sample:PivotTo(CFrame.new(0, 2, boundary + 1))
+			movePlayer(guest, Vector3.new(0, 2, boundary))
+			Runway.grab(guest, sample)
+		else
+			grab(sample)
+			persistence.checkHeldBoba(guest)
+			movePlayer(guest, spot)
+			tick(0.1)
+		end
+		local tool = checkCarriedTool(guest)
+		revealCount += 1
+		checkReveal("Frosty", revealCount)
+		expect(
+			tool.Name == "Frosty [Gold] " .. boba.name
+				and guest.Character.Humanoid:GetAttribute("EquippedToolName") == tool.Name,
+			"Snow Day settles Frosty before equipping on a safe-zone grab or the first safe-zone poll"
+		)
+		sell()
+	end
 
 	at(150)
 	sample = spawnTestPickup(guest, boba.id, "Gold")
