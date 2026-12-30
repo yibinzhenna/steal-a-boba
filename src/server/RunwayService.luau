@@ -2,6 +2,7 @@
 
 local EventCatalog = require(game:GetService("ReplicatedStorage").Shared.EventCatalog)
 local EventService = require(script.Parent.EventService)
+local CoinWalls = require(script.Parent.CoinWallService)
 
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type Boba = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog).Bobas[1])
@@ -1165,8 +1166,14 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 		return
 	end
 
-	pickup.claimed = true
 	local carrying = pickup.carrying
+	local boba = catalog.getBoba(carrying.bobaId)
+	if boba and CoinWalls.isZoneLocked(state.unlockedZone, boba.zoneId) then
+		playerState.sendToast(player, "Unlock that Boba's zone first!", "warning")
+		return
+	end
+
+	pickup.claimed = true
 	local model = RunwayService.cloneBoba(carrying.bobaId, carrying.mutation)
 	if not model then
 		pickup.claimed = false

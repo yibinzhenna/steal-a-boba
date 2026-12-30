@@ -5,6 +5,7 @@ export type Rarity = "Common" | "Rare" | "Epic" | "Legendary" | "Mythic" | "Secr
 export type Zone = {
 	id: string,
 	index: number,
+	unlockCost: number,
 	name: string,
 	rarities: { Rarity },
 	baristaScale: number,
@@ -34,6 +35,7 @@ local Zones: { Zone } = {
 	{
 		id = "Zone1_MilkTea",
 		index = 1,
+		unlockCost = 0,
 		name = "Milk Tea",
 		rarities = { "Common", "Rare" },
 		baristaScale = 1.2,
@@ -44,6 +46,7 @@ local Zones: { Zone } = {
 	{
 		id = "Zone2_Matcha",
 		index = 2,
+		unlockCost = 1500,
 		name = "Matcha",
 		rarities = { "Epic" },
 		baristaScale = 1.3,
@@ -54,6 +57,7 @@ local Zones: { Zone } = {
 	{
 		id = "Zone3_Taro",
 		index = 3,
+		unlockCost = 9000,
 		name = "Taro",
 		rarities = { "Legendary" },
 		baristaScale = 1.4,
@@ -64,6 +68,7 @@ local Zones: { Zone } = {
 	{
 		id = "Zone4_BrownSugar",
 		index = 4,
+		unlockCost = 25000,
 		name = "Brown Sugar",
 		rarities = { "Mythic" },
 		baristaScale = 1.5,
@@ -74,6 +79,7 @@ local Zones: { Zone } = {
 	{
 		id = "Zone5_MidnightGalaxy",
 		index = 5,
+		unlockCost = 55000,
 		name = "Midnight Galaxy",
 		rarities = { "Secret" },
 		baristaScale = 1.6,

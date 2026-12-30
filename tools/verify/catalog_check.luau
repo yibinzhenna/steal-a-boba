@@ -15,6 +15,7 @@ local zoneIds = { "Zone1_MilkTea", "Zone2_Matcha", "Zone3_Taro", "Zone4_BrownSug
 local starterIds = { "classic_milk_tea", "matcha_latte", "taro_pearl", "brown_sugar_tiger", "midnight_galaxy" }
 local zoneBands = { { "Common", "Rare" }, { "Epic" }, { "Legendary" }, { "Mythic" }, { "Secret" } }
 local scales = { 1.2, 1.3, 1.4, 1.5, 1.6 }
+local unlockCosts = { 0, 1500, 9000, 25000, 55000 }
 local rarityIds = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Secret" }
 local mutationIds = { "Normal", "Gold", "Diamond", "Rainbow", "Galaxy" }
 
@@ -73,6 +74,7 @@ local function validateCatalog(catalog: any)
 		local zone = zones[index]
 		assert(zone.id == id and zone.index == index, "Wrong zone order or id")
 		assert(zone.baristaScale == scales[index], "Wrong barista scale in " .. id)
+		assert(zone.unlockCost == unlockCosts[index], "Wrong coin wall price in " .. id)
 		assert(type(zone.name) == "string" and typeof(zone.color) == "Color3", "Invalid zone display data")
 		assert(#zone.rarities == #zoneBands[index], "Wrong zone rarity count for " .. id)
 		for bandIndex, rarity in zoneBands[index] do
@@ -462,6 +464,7 @@ assert(remotes.Definitions.SellBoba == "RemoteEvent", "Missing SellBoba RemoteEv
 assert(remotes.Definitions.ShakeBobas == "RemoteEvent", "Missing ShakeBobas RemoteEvent")
 assert(remotes.Definitions.BuyGear == "RemoteEvent", "Missing BuyGear RemoteEvent")
 assert(remotes.Definitions.EquipGear == "RemoteEvent", "Missing EquipGear RemoteEvent")
+assert(remotes.Definitions.UnlockZone == "RemoteEvent", "Missing UnlockZone RemoteEvent")
 assert(remotes.Definitions.EffectRevealed == "RemoteEvent", "Missing EffectRevealed RemoteEvent")
 
 local function copy(value: any): any

@@ -10,6 +10,7 @@ local services = {
 	"PlayerStateService",
 	"DataService",
 	"BaseService",
+	"CoinWallService",
 	"RunwayService",
 	"EventService",
 	"BaristaAIService",
@@ -342,6 +343,14 @@ engine.ReplicatedStorage = make("Folder", "ReplicatedStorage")
 make("ModuleScript", "GearCatalog", make("Folder", "Shared", engine.ReplicatedStorage))
 make("ModuleScript", "EventCatalog", engine.ReplicatedStorage.Shared)
 persistence.Events = loadService("EventService")
+do
+	local coinWallEnv: any = table.clone(env)
+	function persistence.requestClock(): number
+		return clock + (persistence.coinWallElapsed or 0)
+	end
+	coinWallEnv.os = { clock = persistence.requestClock }
+	persistence.coinWalls = loadService("CoinWallService", coinWallEnv)
+end
 local State = loadService("PlayerStateService")
 local Base = loadService("BaseService")
 local Runway: any
@@ -365,9 +374,9 @@ do
 			return persistence.Events.new(getCycle, onChanged, rng, rotationEntries)
 		end,
 	}
-	runwayEnv.script = { Parent = { EventService = eventModule } }
+	runwayEnv.script = { Parent = { EventService = eventModule, CoinWallService = persistence.coinWalls } }
 	runwayEnv.require = function(module: any)
-		return if module == eventModule then eventModule else env.require(module)
+		return if module == eventModule or module == persistence.coinWalls then module else env.require(module)
 	end
 	Runway = loadService("RunwayService", runwayEnv)
 end
@@ -464,6 +473,26 @@ for _, zone in catalog.Zones do
 	make("Humanoid", "Humanoid", template).WalkSpeed = 99
 end
 
+persistence.walls = {}
+for index, startZ in { [2] = 96, [3] = 208, [4] = 336, [5] = 480 } do
+	local wall = make("Model", "CoinWall", runwayMap[catalog.Zones[index].id])
+	local barrier = part("Barrier", wall, 0, 13.35, startZ + 7 + 2.75)
+	barrier.Size = Vector3.new(72 + 8 * index, 26.7, 5.5)
+	barrier.Transparency = 1
+	barrier.CanCollide = false
+	barrier.CanTouch = false
+	barrier.CanQuery = false
+	wall.PrimaryPart = barrier
+	local visual = part("Visual", wall, 0, 13.35, startZ + 7)
+	visual.Transparency = 1
+	visual.CanCollide = false
+	visual:SetAttribute("ShownTransparency", 0)
+	local gui = make("SurfaceGui", "SurfaceGui", part("PriceBoard", wall, 0, 13.35, startZ + 7))
+	gui.Enabled = false
+	make("TextLabel", "PriceLabel", gui).Text = "True??"
+	persistence.walls[index] = wall
+end
+
 local updates: { [any]: any } = {}
 local toasts: { [any]: string } = {}
 local toastCounts: { [any]: number } = {}
@@ -528,6 +557,7 @@ do
 	local catalogScript = make("ModuleScript", "BobaCatalog", shared)
 	persistence.module = persistence.loadModule()
 	local bootstrapEnv: any = table.clone(env)
+	bootstrapEnv.os = { clock = persistence.requestClock }
 	bootstrapEnv.game = table.clone(env.game)
 	bootstrapEnv.game.BindToClose = function(_, callback: () -> ())
 		persistence.close = callback
@@ -547,6 +577,7 @@ do
 				end,
 			},
 			BaseService = Base,
+			CoinWallService = persistence.coinWalls,
 			RunwayService = setmetatable({
 				init = function(bobaCatalog, state, worldMap, assetRoot, pickups, reveal)
 					Runway.init(bobaCatalog, state, worldMap, assetRoot, pickups, reveal, {
@@ -760,6 +791,280 @@ local function makePlayer(index: number): any
 	player.DisplayName = "Cafe Owner " .. index
 	table.insert(players, player)
 	return player
+end
+
+do
+	local walls = persistence.walls
+	persistence.coinWallElapsed = 0
+	local function poll(seconds: number)
+		persistence.coinWallElapsed += seconds
+		tick(0)
+	end
+	for index, price in { [2] = "$1.5K", [3] = "$9K", [4] = "$25K", [5] = "$55K" } do
+		local wall = walls[index]
+		local surface = wall.PriceBoard.SurfaceGui
+		expect(
+			wall:GetAttribute("ZoneIndex") == index
+				and wall:GetAttribute("UnlockCost") == catalog.Zones[index].unlockCost
+				and surface.PriceLabel.Text == price,
+			"Coin wall exposes its zone, cost, and formatted price"
+		)
+		expect(
+			not surface.Enabled
+				and wall.Visual.Transparency == 1
+				and wall.Visual:GetAttribute("ShownTransparency") == 0
+				and not wall.Visual.CanCollide
+				and wall.Barrier.Transparency == 1
+				and not wall.Barrier.CanCollide
+				and not wall.Barrier.CanTouch
+				and not wall.Barrier.CanQuery,
+			"Coin wall setup preserves Studio visibility and collision"
+		)
+	end
+
+	local function leave(guest: any)
+		playerService.PlayerRemoving:Fire(guest)
+		table.remove(players, assert(table.find(players, guest)))
+	end
+
+	local guest = makePlayer(490)
+	local root = guest.Character.PrimaryPart
+	local barrier = walls[2].Barrier
+	local function move(x: number, y: number, z: number)
+		guest.Character:PivotTo(CFrame.new(x, y, z))
+	end
+	local function buy(index: number)
+		persistence.coinWallElapsed += 0.16
+		remotes.UnlockZone.OnServerEvent:Fire(guest, { zoneIndex = index })
+	end
+
+	persistence.store.records.player_490 = { cash = 100000 }
+	local loading = true
+	persistence.store.beforeUpdate = function()
+		persistence.store.beforeUpdate = nil
+		repeat
+			coroutine.yield()
+		until not loading
+	end
+	playerService.PlayerAdded:Fire(guest)
+	local state = State.getState(guest)
+	local farZ = barrier.CFrame.Z + barrier.Size.Z / 2
+	local frontZ = barrier.CFrame.Z - barrier.Size.Z / 2
+	local insideZ = farZ + 5
+	state.cash = 100000
+	move(0, 3, insideZ)
+	buy(2)
+	poll(0.25)
+	expect(
+		root.Position.Z == insideZ and state.unlockedZone == 1 and state.cash == 100000,
+		"Loading blocks both purchases and push-back"
+	)
+	reject(guest:GetAttribute("UnlockedZone"), "The player attribute waits for profile load")
+	loading = false
+	poll(0)
+	expect(
+		guest:GetAttribute("UnlockedZone") == 1 and updates[guest].unlockedZone == 1,
+		"The loaded profile mirrors unlocks to the player attribute and StateSync"
+	)
+	move(17, 3, farZ + 4)
+	poll(0.25)
+	expect(root.Position.Z == farZ + 4, "Four studs past the far face is still allowed")
+	local beforePush = toastCounts[guest] or 0
+	local carrying = { bobaId = "classic_milk_tea", mutation = "Normal", pickupId = "wall-test" }
+	state.carrying = carrying
+	for attempt = 1, 2 do
+		move(17, 3, if attempt == 1 then farZ + 4.125 else walls[4].Barrier.CFrame.Z)
+		poll(0.25)
+		expect(
+			root.Position == Vector3.new(17, 3, frontZ - 2) and state.carrying == carrying,
+			"Push-back uses the first locked wall, preserves X and Y, and keeps the carried Boba"
+		)
+	end
+	expect(toastCounts[guest] == beforePush + 1, "Repeated push-backs throttle the toast")
+	move(0, 3, insideZ)
+	poll(3)
+	expect(toastCounts[guest] == beforePush + 2, "A push-back can toast again after the cooldown")
+	buy(2)
+	expect(toasts[guest] == "Put down your Boba first!", "Carrying prevents purchases")
+	state.carrying = nil
+	guest.Character.Humanoid.Health = 0
+	buy(2)
+	expect(state.unlockedZone == 1 and state.cash == 100000, "Dead players cannot purchase")
+	guest.Character.Humanoid.Health = 100
+	buy(3)
+	expect(toasts[guest] == "Choose the next locked wall.", "Purchases must follow gate order")
+	for _, payload in
+		{
+			2,
+			{},
+			{ zoneIndex = "2" },
+			{ zoneIndex = 2.5 },
+			{ zoneIndex = 0 },
+			{ zoneIndex = 6 },
+			{ zoneIndex = 0 / 0 },
+			{ zoneIndex = math.huge },
+			{ zoneIndex = 2, cash = 0 },
+		}
+	do
+		local count = toastCounts[guest]
+		persistence.coinWallElapsed += 0.16
+		remotes.UnlockZone.OnServerEvent:Fire(guest, payload)
+		expect(
+			toastCounts[guest] == count + 1 and state.unlockedZone == 1 and state.cash == 100000,
+			"Malformed unlock requests cannot mutate progress"
+		)
+	end
+	persistence.coinWallElapsed += 0.16
+	remotes.UnlockZone.OnServerEvent:Fire(guest, { zoneIndex = 2 }, 3)
+	expect(state.unlockedZone == 1 and state.cash == 100000, "Unlock remote rejects extra arguments")
+	state.cash = 1499
+	buy(2)
+	expect(state.cash == 1499 and toasts[guest] == "You need more cash to unlock this zone.", "Cash is required")
+	state.cash = 1500
+	move(0, 3, frontZ - 20.125)
+	buy(2)
+	expect(state.cash == 1500 and toasts[guest] == "Move closer to the coin wall.", "Out-of-range purchase fails")
+	move(barrier.Size.X / 2 + 20.125, 3, barrier.CFrame.Z)
+	buy(2)
+	expect(state.unlockedZone == 1 and state.cash == 1500, "The distance limit also applies beside a wide wall")
+	move(barrier.Size.X / 2 + 20, 3, barrier.CFrame.Z)
+	buy(2)
+	expect(
+		state.cash == 0
+			and state.unlockedZone == 2
+			and guest:GetAttribute("UnlockedZone") == 2
+			and updates[guest].unlockedZone == 2
+			and updates[guest].cash == 0
+			and guest:GetAttribute("ToastKind") == "success",
+		"Standing 20 studs beside the box works even when its center is far away"
+	)
+
+	local second = walls[3].Barrier
+	move(second.Size.X / 2 - 1, 3, second.CFrame.Z)
+	state.cash = 9000
+	local count = toastCounts[guest]
+	remotes.UnlockZone.OnServerEvent:Fire(guest, { zoneIndex = 3 })
+	expect(
+		state.unlockedZone == 2 and state.cash == 9000 and toastCounts[guest] == count,
+		"Immediate follow-up requests are rate-limited before purchase or toast"
+	)
+	buy(2)
+	expect(state.unlockedZone == 2 and state.cash == 9000, "Repeat purchase cannot charge again")
+	buy(3)
+	expect(state.unlockedZone == 3 and state.cash == 0, "Standing inside the wide barrier has zero distance")
+	state.cash = catalog.getRebirthTier(1).requiredCash
+	remotes.Rebirth.OnServerEvent:Fire(guest)
+	expect(
+		state.rebirthLevel == 1 and state.unlockedZone == 3 and guest:GetAttribute("UnlockedZone") == 3,
+		"Rebirth preserves unlock progress"
+	)
+	leave(guest)
+	local saved = persistence.store.records.player_490
+	expect(saved.version == 1 and saved.unlockedZone == 3, "Final save persists unlocks in schema version 1")
+	local rejoined = makePlayer(490)
+	playerService.PlayerAdded:Fire(rejoined)
+	expect(
+		State.getState(rejoined).unlockedZone == 3
+			and rejoined:GetAttribute("UnlockedZone") == 3
+			and updates[rejoined].unlockedZone == 3,
+		"Saved unlocks round-trip through a rejoin"
+	)
+	leave(rejoined)
+
+	local data = persistence.module
+	local discovered = { ["brown_sugar_tiger:Gold"] = true, ["midnight_galaxy:invalid"] = true }
+	local placed = { { slot = 2, bobaId = "midnight_galaxy", mutation = "Normal" } }
+	expect(data.sanitize({ discovered = discovered }).unlockedZone == 4, "Legacy discoveries grant the deepest zone")
+	expect(data.sanitize({ pedestals = placed }).unlockedZone == 5, "Legacy placed Bobas grant their zone")
+	expect(
+		data.sanitize({ discovered = discovered, pedestals = placed }).unlockedZone == 5
+			and data.sanitize({ unlockedZone = 2, discovered = discovered, pedestals = placed }).unlockedZone == 2,
+		"Migration uses both sources only when unlock progress is absent"
+	)
+	for _, invalid in { 0, 6, 1.5, math.huge, 0 / 0, "3" } do
+		expect(data.sanitize({ unlockedZone = invalid }).unlockedZone == 1, "Invalid saved unlocks default to zone one")
+	end
+
+	guest = makePlayer(491)
+	playerService.PlayerAdded:Fire(guest)
+	root = guest.Character.PrimaryPart
+	state = State.getState(guest)
+	local function tryGrab(pickup: any)
+		persistence.coinWallElapsed += 0.16
+		guest.Character:PivotTo(CFrame.new(pickup:GetPivot().Position))
+		remotes.GrabBoba.OnServerEvent:Fire(guest, pickup)
+	end
+	for _, pickup in activeBobas:GetChildren() do
+		if pickup:GetAttribute("ZoneId") == catalog.Zones[3].id then
+			tryGrab(pickup)
+			expect(
+				not state.carrying
+					and pickup.Parent == activeBobas
+					and toasts[guest] == "Unlock that Boba's zone first!",
+				"A locked-zone pad pickup is refused with a toast"
+			)
+			break
+		end
+	end
+	state.carrying = { bobaId = "taro_pearl", mutation = "Normal", pickupId = "wall-drop-test" }
+	local pickups = activeBobas:GetChildren()
+	assert(Runway.dropCarriedBoba(guest, "manual", CFrame.new(0, 3, boundary + 1)))
+	local drop
+	for _, pickup in activeBobas:GetChildren() do
+		if not table.find(pickups, pickup) then
+			drop = pickup
+			break
+		end
+	end
+	assert(drop and drop:GetAttribute("ZoneId") == catalog.Zones[1].id)
+	tryGrab(drop)
+	expect(
+		not state.carrying and toasts[guest] == "Unlock that Boba's zone first!",
+		"A floor drop uses its catalog zone"
+	)
+	drop:PivotTo(CFrame.new(0, 3, boundary - 2))
+	tryGrab(drop)
+	expect(not state.carrying and toasts[guest] == "Unlock that Boba's zone first!", "A safe-zone drop is also gated")
+
+	walls[2].Parent = nil
+	walls[3].Barrier:Destroy()
+	move(4, 5, walls[4].Barrier.CFrame.Z - 10)
+	poll(0.25)
+	expect(root.Position.Z == walls[4].Barrier.CFrame.Z - 10, "Missing walls do not push back players")
+	tryGrab(drop)
+	expect(state.carrying and state.carrying.bobaId == "taro_pearl", "A cup from a zone with no Barrier is grabbable")
+	Runway.clearCarriedVisual(guest)
+	state.carrying = nil
+	state.cash = 80000
+	move(4, 5, walls[5].Barrier.CFrame.Z)
+	poll(0.25)
+	local fourth = walls[4].Barrier
+	expect(root.Position.Z == fourth.CFrame.Z - fourth.Size.Z / 2 - 2, "Push-back skips both absent and invalid walls")
+	buy(2)
+	buy(3)
+	buy(5)
+	expect(state.unlockedZone == 1 and state.cash == 80000, "Ungated zones and later gated zones cannot be purchased")
+	buy(4)
+	expect(state.unlockedZone == 4 and state.cash == 55000, "Buying the first gated zone skips both missing gates")
+
+	local fifth = walls[5].Barrier
+	fifth.CFrame *= CFrame.Angles(0, math.rad(30), 0)
+	local side = fifth.CFrame:PointToWorldSpace(Vector3.new(fifth.Size.X / 2 + 19, 0, 0))
+	move(side.X, side.Y, side.Z)
+	buy(5)
+	expect(state.unlockedZone == 5 and state.cash == 0, "Purchase distance follows the rotated barrier box")
+	State.freezePlayer(guest)
+	state.unlockedZone = 4
+	state.cash = 55000
+	buy(5)
+	expect(state.unlockedZone == 4 and state.cash == 55000, "Frozen players cannot purchase")
+	leave(guest)
+
+	-- The remaining gameplay scenarios use a map without coin walls.
+	for _, wall in walls do
+		wall:Destroy()
+	end
+	persistence.coinWallElapsed = nil
 end
 
 for index = 1, 7 do
@@ -4482,6 +4787,10 @@ function persistence.verify()
 		failedState.pendingCash = 4.75
 		remotes.CollectCash.OnServerEvent:Fire(failed)
 		expect(failedState.cash == 4 and failedState.pendingCash == 0.75, "Gameplay opens when a load fails")
+		expect(
+			failed:GetAttribute("UnlockedZone") == 1 and updates[failed].unlockedZone == 1,
+			"Save-disabled play mirrors the default unlock"
+		)
 		Base.removePlayer(failed, failedState)
 
 		persistence.store.beforeUpdate = nil

@@ -14,6 +14,7 @@ export type SaveData = {
 	pendingCash: number,
 	speedLevel: number,
 	rebirthLevel: number,
+	unlockedZone: number,
 	pedestals: { SavedPedestal },
 	discovered: { [string]: boolean },
 	tutorialDone: boolean,
@@ -84,6 +85,12 @@ local function validBoba(bobaId: unknown, mutation: unknown): boolean
 		and Catalog.getMutation(mutation) ~= nil
 end
 
+local function getBobaZoneIndex(bobaId: string): number
+	local boba = Catalog.getBoba(bobaId)
+	local zone = boba and Catalog.getZone(boba.zoneId)
+	return if zone then zone.index else 1
+end
+
 function DataService.migrate(raw: unknown): RawTable
 	if type(raw) ~= "table" then
 		return {}
@@ -97,6 +104,8 @@ end
 
 function DataService.sanitize(raw: unknown): SaveData
 	local record = DataService.migrate(raw)
+	local inferUnlock = record.unlockedZone == nil
+	local unlockedZone = integerInRange(record.unlockedZone, 1, #Catalog.Zones) or 1
 	local pedestals: { SavedPedestal } = {}
 	local occupied: { [number]: boolean } = {}
 	for _, value in asTable(record.pedestals) do
@@ -105,6 +114,9 @@ function DataService.sanitize(raw: unknown): SaveData
 		local bobaId, mutation = entry.bobaId, entry.mutation
 		if slot and not occupied[slot] and validBoba(bobaId, mutation) then
 			occupied[slot] = true
+			if inferUnlock then
+				unlockedZone = math.max(unlockedZone, getBobaZoneIndex(bobaId :: string))
+			end
 			local effect = Catalog.getEffect(entry.effect)
 			table.insert(pedestals, {
 				slot = slot,
@@ -124,6 +136,9 @@ function DataService.sanitize(raw: unknown): SaveData
 			local bobaId, mutation = string.match(key, "^([^:]+):([^:]+)$")
 			if validBoba(bobaId, mutation) then
 				discovered[key] = true
+				if inferUnlock and bobaId then
+					unlockedZone = math.max(unlockedZone, getBobaZoneIndex(bobaId))
+				end
 			end
 		end
 	end
@@ -152,6 +167,7 @@ function DataService.sanitize(raw: unknown): SaveData
 		pendingCash = nonnegative(record.pendingCash) or 0,
 		speedLevel = integerInRange(record.speedLevel, 1, #Catalog.SpeedLevels) or 1,
 		rebirthLevel = integerInRange(record.rebirthLevel, 0, #Catalog.RebirthTiers - 1) or 0,
+		unlockedZone = unlockedZone,
 		pedestals = pedestals,
 		discovered = discovered,
 		tutorialDone = record.tutorialDone == true,
@@ -175,6 +191,7 @@ local function applyProfile(state: PlayerState, profile: SaveData)
 	state.pendingCash = profile.pendingCash
 	state.speedLevel = profile.speedLevel
 	state.rebirthLevel = profile.rebirthLevel
+	state.unlockedZone = profile.unlockedZone
 	state.tutorialDone = profile.tutorialDone
 	state.discovered = table.clone(profile.discovered)
 	state.ownedGear = table.clone(profile.ownedGear)
