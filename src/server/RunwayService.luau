@@ -91,7 +91,8 @@ type CarriedVisual = {
 }
 
 local GRAB_DISTANCE = 12
-local HOLD_SLACK = 0.15
+local HOLD_SLACK = 0.25
+local HOLD_START_LEAD_TIME = 0.4
 local HOLD_GRACE = 0.5
 local HOLD_STALE_AFTER = 3
 local BONK_DISTANCE = 8
@@ -554,9 +555,11 @@ local function clearHold(player: Player, pickup: Pickup)
 	end
 end
 
-local function clearPlayerHolds(player: Player)
+local function clearPlayerHolds(player: Player, keep: Pickup?)
 	for _, pickup in pickups do
-		clearHold(player, pickup)
+		if pickup ~= keep then
+			clearHold(player, pickup)
+		end
 	end
 end
 
@@ -584,8 +587,16 @@ local function beginHold(player: Player, pickup: Pickup)
 		or not character
 		or not root
 		or not playerState.isReady(player)
-		or not canReachPickup(player, pickup, root, state.carrying ~= nil)
+		or state.carrying
+		or not isLivePickup(pickup)
 		or isPickupZoneLocked(state.unlockedZone, pickup)
+	then
+		return
+	end
+	local walkSpeed = state.walkSpeed * EventCatalog.getWalkSpeedMultiplier(playerState.getActiveEvent())
+	if
+		(root.Position - pickup.model:GetPivot().Position).Magnitude
+		> GRAB_DISTANCE + walkSpeed * HOLD_START_LEAD_TIME
 	then
 		return
 	end
@@ -595,6 +606,7 @@ local function beginHold(player: Player, pickup: Pickup)
 		return
 	end
 	pickup.holds[player] = { character = character, startedAt = now }
+	clearPlayerHolds(player, pickup)
 	updateWakingCue(pickup.zone)
 end
 
