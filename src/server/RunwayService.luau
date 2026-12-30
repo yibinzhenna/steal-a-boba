@@ -51,7 +51,20 @@ type Pickup = {
 	pad: BasePart?,
 }
 
-type CarriedVisual = { character: Model, tool: Tool, handle: BasePart, cup: Model, effect: Model? }
+type InHand = {
+	container: Model,
+	weld: WeldConstraint,
+	pose: AnimationTrack?,
+	connections: { RBXScriptConnection },
+}
+type CarriedVisual = {
+	character: Model,
+	handle: BasePart,
+	cup: Model,
+	inHand: InHand?,
+	tool: Tool?,
+	effect: Model?,
+}
 
 local GRAB_DISTANCE = 12
 local BONK_DISTANCE = 8
@@ -71,6 +84,7 @@ local activeBobas: Folder
 local assets: Instance
 local effectRevealed: RemoteEvent
 local effectWeld: WeldConstraint
+local carriedToolTemplate: Tool
 local rushHourSign: Instance?
 local swingAtBarista: ((Vector3, number, number) -> boolean)?
 local players: Players
@@ -541,6 +555,15 @@ local function weldEffectPart(part0: BasePart, part1: BasePart)
 	weld.Parent = part1
 end
 
+local function clearBobaAttributes(instance: Instance)
+	instance:SetAttribute("BobaId", nil)
+	instance:SetAttribute("Mutation", nil)
+end
+
+local function isCarryLabel(instance: Instance): boolean
+	return instance:IsA("BillboardGui") or instance:IsA("SurfaceGui") or instance:IsA("Humanoid")
+end
+
 function RunwayService.attachBobaEffect(target: Model | BasePart, effectId: string?, held: boolean?): Model?
 	local entry = catalog.getEffect(effectId)
 	if not entry then
@@ -570,7 +593,12 @@ function RunwayService.attachBobaEffect(target: Model | BasePart, effectId: stri
 	end
 	local parts: { BasePart } = {}
 	for _, instance in effect:GetDescendants() do
-		if instance:IsA("LuaSourceContainer") or instance:IsA("JointInstance") or instance:IsA("WeldConstraint") then
+		if
+			instance:IsA("LuaSourceContainer")
+			or instance:IsA("JointInstance")
+			or instance:IsA("WeldConstraint")
+			or (held and (isCarryLabel(instance) or instance:IsA("ProximityPrompt")))
+		then
 			instance:Destroy()
 		elseif instance:IsA("BasePart") then
 			instance.Anchored = false
@@ -583,6 +611,10 @@ function RunwayService.attachBobaEffect(target: Model | BasePart, effectId: stri
 	end
 	-- The held cup is already scaled. Match it before creating welds at the final offsets.
 	if held then
+		clearBobaAttributes(effect)
+		for _, instance in effect:GetDescendants() do
+			clearBobaAttributes(instance)
+		end
 		scaleCarriedBoba(effect)
 	end
 	effect:PivotTo(if target:IsA("Model") then target:GetPivot() else target.CFrame)
@@ -610,8 +642,12 @@ local function refreshCarriedEffect(player: Player, carrying: Carrying)
 		if visual.effect then
 			visual.effect:Destroy()
 		end
-		visual.effect = RunwayService.attachBobaEffect(visual.cup, carrying.effect, true)
-		visual.tool.Name = carriedToolName(carrying)
+		visual.effect = if carrying.revealed
+			then RunwayService.attachBobaEffect(visual.cup, carrying.effect, true)
+			else nil
+		if visual.tool then
+			visual.tool.Name = carriedToolName(carrying)
+		end
 	end
 end
 
@@ -643,15 +679,7 @@ function RunwayService.revealCarriedEffect(player: Player): boolean
 	return true
 end
 
-local function createCarriedVisual(model: Model, carrying: Carrying, character: Model, frame: CFrame): CarriedVisual
-	local tool = Instance.new("Tool")
-	tool.Name = carriedToolName(carrying)
-	tool.CanBeDropped = false
-	tool.RequiresHandle = true
-	tool:SetAttribute("CarriedBobaTool", true)
-	tool:SetAttribute("BobaId", carrying.bobaId)
-	tool:SetAttribute("Mutation", carrying.mutation)
-
+local function createCarriedVisual(model: Model, character: Model, frame: CFrame): CarriedVisual
 	local handle = Instance.new("Part")
 	handle.Name = "Handle"
 	handle.Size = Vector3.new(0.6, 0.6, 0.6)
@@ -662,8 +690,6 @@ local function createCarriedVisual(model: Model, carrying: Carrying, character: 
 	handle.Massless = true
 	handle.Anchored = false
 	handle.CFrame = frame
-	handle.Parent = tool
-
 	scaleCarriedBoba(model)
 	model:PivotTo(handle.CFrame)
 	for _, instance in model:GetDescendants() do
@@ -677,18 +703,148 @@ local function createCarriedVisual(model: Model, carrying: Carrying, character: 
 			weld.Part0 = handle
 			weld.Part1 = instance
 			weld.Parent = instance
-		elseif instance:IsA("ProximityPrompt") then
+		elseif instance:IsA("ProximityPrompt") or isCarryLabel(instance) then
 			instance:Destroy()
 		end
 	end
-	model.Parent = tool
-	return { character = character, tool = tool, handle = handle, cup = model }
+	return { character = character, handle = handle, cup = model }
 end
 
-local function clearCarriedTools(container: Instance?)
+local function loadHoldPose(character: Model): AnimationTrack?
+	local animate = character:FindFirstChild("Animate")
+	local toolnone = animate and animate:FindFirstChild("toolnone")
+	local animation = toolnone and toolnone:FindFirstChild("ToolNoneAnim")
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or not animation or not animation:IsA("Animation") then
+		return nil
+	end
+	local existingAnimator = humanoid:FindFirstChildOfClass("Animator")
+	local animator: Animator = existingAnimator or Instance.new("Animator")
+	if not existingAnimator then
+		animator.Parent = humanoid
+	end
+	local pose = animator:LoadAnimation(animation)
+	pose.Priority = Enum.AnimationPriority.Action
+	pose.Looped = true
+	return pose
+end
+
+local function holdInHand(visual: CarriedVisual, root: BasePart)
+	local character = visual.character
+	local container = Instance.new("Model")
+	container.Name = "HeldBoba"
+	visual.cup.Name = "Cup"
+	clearBobaAttributes(visual.cup)
+	for _, instance in visual.cup:GetDescendants() do
+		clearBobaAttributes(instance)
+	end
+	visual.handle.Parent = container
+	visual.cup.Parent = container
+	container.PrimaryPart = visual.handle
+	local weld = Instance.new("WeldConstraint")
+	weld.Part1 = visual.handle
+	weld.Parent = container
+	local held: InHand = { container = container, weld = weld, connections = {} }
+	visual.inHand = held
+
+	local function updateHand()
+		local hasTool = character:FindFirstChildOfClass("Tool") ~= nil
+		local hand = character:FindFirstChild(if hasTool then "LeftHand" else "RightHand")
+		if not hand or not hand:IsA("BasePart") then
+			hand = character:FindFirstChild(if hasTool then "Left Arm" else "Right Arm")
+		end
+		local mount = if hand and hand:IsA("BasePart") then hand else root
+		if weld.Part0 ~= mount then
+			local grip = mount:FindFirstChild(if hasTool then "LeftGripAttachment" else "RightGripAttachment")
+			local offset = if grip and grip:IsA("Attachment")
+				then grip.CFrame
+				elseif mount.Name == "Left Arm" or mount.Name == "Right Arm" then CFrame.new(
+					0,
+					-mount.Size.Y / 2,
+					0
+				)
+				else CFrame.identity
+			weld.Enabled = false
+			container:PivotTo(mount.CFrame * offset)
+			weld.Part0 = mount
+			weld.Enabled = true
+		end
+		if hasTool then
+			if held.pose then
+				held.pose:Stop()
+			end
+		else
+			pcall(function()
+				local pose = held.pose or loadHoldPose(character)
+				held.pose = pose
+				if pose and not pose.IsPlaying then
+					pose:Play()
+				end
+			end)
+		end
+	end
+
+	local function onToolChanged(child: Instance)
+		if child:IsA("Tool") and visual.inHand == held then
+			updateHand()
+		end
+	end
+	held.connections = { character.ChildAdded:Connect(onToolChanged), character.ChildRemoved:Connect(onToolChanged) }
+	updateHand()
+	container.Parent = character
+end
+
+local function stopHolding(visual: CarriedVisual, held: InHand)
+	visual.inHand = nil
+	for _, connection in held.connections do
+		connection:Disconnect()
+	end
+	if held.pose then
+		held.pose:Stop()
+		held.pose:Destroy()
+	end
+end
+
+local function equipCarriedTool(player: Player, visual: CarriedVisual, carrying: Carrying)
+	local tool = carriedToolTemplate:Clone()
+	tool.Name = carriedToolName(carrying)
+	tool:SetAttribute("BobaId", carrying.bobaId)
+	tool:SetAttribute("Mutation", carrying.mutation)
+	local held = visual.inHand
+	if held then
+		stopHolding(visual, held)
+		held.weld:Destroy()
+	end
+	visual.handle.Parent = tool
+	visual.cup.Parent = tool
+	if held then
+		held.container:Destroy()
+		visual.cup.Name = assert(catalog.getBoba(carrying.bobaId)).assetName
+		visual.cup:SetAttribute("BobaId", carrying.bobaId)
+		visual.cup:SetAttribute("Mutation", carrying.mutation)
+	end
+	visual.tool = tool
+	local character = visual.character
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	tool.Parent = backpack or character
+	if backpack and humanoid then
+		pcall(function()
+			humanoid:EquipTool(tool)
+		end)
+	end
+	if tool.Parent ~= character then
+		tool.Parent = character
+	end
+end
+
+local function clearCarryInstances(container: Instance?)
 	if container then
 		for _, child in container:GetChildren() do
-			if child:IsA("Tool") and child:GetAttribute("CarriedBobaTool") == true then
+			if
+				(child:IsA("Tool") and child:GetAttribute("CarriedBobaTool") == true)
+				or (child:IsA("Model") and child.Name == "HeldBoba")
+			then
 				child:Destroy()
 			end
 		end
@@ -700,13 +856,19 @@ function RunwayService.clearCarriedVisual(player: Player)
 	local visual = carriedVisuals[player]
 	carriedVisuals[player] = nil
 	if visual then
-		visual.tool:Destroy()
+		local held = visual.inHand
+		if held then
+			stopHolding(visual, held)
+			held.container:Destroy()
+		elseif visual.tool then
+			visual.tool:Destroy()
+		end
 		if visual.character ~= player.Character then
-			clearCarriedTools(visual.character)
+			clearCarryInstances(visual.character)
 		end
 	end
-	clearCarriedTools(player.Character)
-	clearCarriedTools(player:FindFirstChildOfClass("Backpack"))
+	clearCarryInstances(player.Character)
+	clearCarryInstances(player:FindFirstChildOfClass("Backpack"))
 end
 
 local function findPickup(payload: string | Instance): Pickup?
@@ -863,23 +1025,19 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 		chaseSeconds = 0,
 	}
 	removePickup(pickup)
-	local visual = createCarriedVisual(model, carrying, character, root.CFrame)
+	local visual = createCarriedVisual(model, character, root.CFrame)
 	carriedVisuals[player] = visual
 	state.carrying = carrying
-	local backpack = player:FindFirstChildOfClass("Backpack")
-	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	visual.tool.Parent = backpack or character
-	if backpack and humanoid then
-		pcall(function()
-			humanoid:EquipTool(visual.tool)
-		end)
-	end
-	if visual.tool.Parent ~= character then
-		visual.tool.Parent = character
-	end
 	playerState.recalcStats(state)
 	playerState.applyWalkSpeed(player)
-	if not RunwayService.revealCarriedEffect(player) then
+	local revealed = false
+	if playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
+		holdInHand(visual, root)
+	else
+		revealed = RunwayService.revealCarriedEffect(player)
+		equipCarriedTool(player, visual, carrying)
+	end
+	if not revealed then
 		playerState.syncPlayer(player)
 	end
 	playerState.sendToast(player, "Place your Boba on an empty pedestal at your cafe.", "success")
@@ -1138,7 +1296,9 @@ local function dropFromCharacter(player: Player, character: Model)
 	local visual = carriedVisuals[player]
 	if visual and visual.character == character then
 		local root = playerState.getCharacterRoot(character)
-		RunwayService.dropCarriedBoba(player, "death", if root then root.CFrame else nil)
+		if not RunwayService.dropCarriedBoba(player, "death", if root then root.CFrame else nil) then
+			RunwayService.clearCarriedVisual(player)
+		end
 	end
 end
 
@@ -1188,6 +1348,10 @@ function RunwayService.init(
 	effectRevealed = revealRemote
 	-- Reveals can run from the safe-zone poll. Clone welds from this template.
 	effectWeld = Instance.new("WeldConstraint")
+	carriedToolTemplate = Instance.new("Tool")
+	carriedToolTemplate.CanBeDropped = false
+	carriedToolTemplate.RequiresHandle = true
+	carriedToolTemplate:SetAttribute("CarriedBobaTool", true)
 	rushHourSign = nil
 	players = game:GetService("Players")
 
@@ -1255,8 +1419,20 @@ function RunwayService.init(
 		while true do
 			task.wait(REVEAL_INTERVAL)
 			weather.update()
-			for player in carriedVisuals do
+			for player, visual in carriedVisuals do
 				RunwayService.revealCarriedEffect(player)
+				if visual.inHand and visual.character == player.Character then
+					local state = playerState.getState(player)
+					local carrying = state and state.carrying
+					local root = playerState.getLivingRoot(player)
+					if
+						carrying
+						and root
+						and not playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map))
+					then
+						equipCarriedTool(player, visual, carrying)
+					end
+				end
 			end
 		end
 	end)
