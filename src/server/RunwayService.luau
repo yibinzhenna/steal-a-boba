@@ -492,8 +492,9 @@ local function spawnFreshPickup(zone: Zone, pad: BasePart, isRushHour: boolean, 
 	end
 	local eventId = weather.getState()
 	local mutation = RunwayService.pickMutation(isRushHour, math.random, eventId)
-	local pickup = spawnPickup(zone, boba.id, mutation.id, padTop(pad), pad, replacement)
-	if pickup and weather.rollFizzy() then
+	local effect = replacement and replacement.carrying.effect
+	local pickup = spawnPickup(zone, boba.id, mutation.id, padTop(pad), pad, replacement, effect)
+	if pickup and not effect and weather.rollFizzy() then
 		RunwayService.awardPickupEffect(pickup.carrying.pickupId, "Fizzy")
 	end
 	return pickup
@@ -1237,7 +1238,6 @@ function RunwayService.init(
 						and isUsablePad(zone, pad)
 						and isLivePickup(pickup)
 						and pickup.carrying.mutation == "Normal"
-						and not pickup.carrying.effect
 					then
 						spawnFreshPickup(zone, pad, false, pickup)
 					end

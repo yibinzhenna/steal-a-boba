@@ -11,7 +11,7 @@ export type Event = {
 	sellMultiplier: number?,
 	shakeBonus: number?,
 	mutationWeightMultiplier: number?,
-	fogGiveUpDistance: number?,
+	fogChaseSeconds: number?,
 }
 
 local Events: { Event } = {
@@ -48,10 +48,10 @@ local Events: { Event } = {
 	{
 		id = "FoggyMorning",
 		name = "Foggy Morning",
-		description = "It's foggy! Get far enough ahead and Bobaristas lose you.",
+		description = "It's foggy! Bobaristas lose you faster.",
 		color = Color3.fromRGB(198, 199, 224),
 		weight = 1,
-		fogGiveUpDistance = 70,
+		fogChaseSeconds = 6,
 	},
 	{
 		id = "SugarRush",
@@ -114,9 +114,9 @@ local function getMutationWeightMultiplier(eventId: unknown): number
 	return event and event.mutationWeightMultiplier or 1
 end
 
-local function getFogGiveUpDistance(eventId: unknown): number?
+local function getFogChaseSeconds(eventId: unknown): number?
 	local event = getEvent(eventId)
-	return event and event.fogGiveUpDistance
+	return event and event.fogChaseSeconds
 end
 
 return table.freeze({
@@ -127,5 +127,5 @@ return table.freeze({
 	getSellMultiplier = getSellMultiplier,
 	getShakeBonus = getShakeBonus,
 	getMutationWeightMultiplier = getMutationWeightMultiplier,
-	getFogGiveUpDistance = getFogGiveUpDistance,
+	getFogChaseSeconds = getFogChaseSeconds,
 })

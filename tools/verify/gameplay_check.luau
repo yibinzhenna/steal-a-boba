@@ -5010,8 +5010,12 @@ function persistence.verifyModifiers(previousId: string)
 	persistence.spawnRoll = 0.1
 	at(82)
 	local normal = pickupInZone(nil, catalog.Zones[1].id)
-	local protected = pickupInZone(nil, catalog.Zones[3].id)
-	Runway.setEffectOnPickup(protected, "Spicy")
+	local effected = pickupInZone(nil, catalog.Zones[3].id)
+	expect(Runway.setEffectOnPickup(effected, "Spicy"), "Set a hidden effect before Meteor")
+	local effectedPosition = effected:GetPivot().Position
+	local effectAssets = make("Folder", "BobaEffects", assets)
+	local spicy = make("Model", "Effect_Spicy", effectAssets)
+	spicy.PrimaryPart = part("Root", spicy, 0, 0, 0)
 	local dropped = spawnTestPickup(guest, catalog.getBobasByZone(catalog.Zones[2].id)[1].id, "Normal")
 	local mutationZone = catalog.Zones[4].id
 	grab(pickupInZone(nil, mutationZone))
@@ -5038,33 +5042,47 @@ function persistence.verifyModifiers(previousId: string)
 	tick(0)
 	checkIncome(2)
 	expect(
-		protected.Parent == activeBobas and dropped.Parent == activeBobas and mutated.Parent == activeBobas,
-		"Meteor preserves effect pickups, floor drops, and existing mutations"
+		not effected.Parent and dropped.Parent == activeBobas and mutated.Parent == activeBobas,
+		"Meteor replaces Normal pad pickups with effects and preserves floor drops and mutations"
 	)
-	local replacement
-	for _, cup in activeBobas:GetChildren() do
-		if not table.find(before, cup) and cup:GetPivot().Position == originalPosition then
-			replacement = cup
-		end
-	end
-	expect(replacement and replacement:GetAttribute("Mutation") == "Gold", "Meteor rerolls Normal at the same pad")
-	grab(replacement)
-	clearCarry()
-	tick(6)
-	local function atOriginalPad(): any
+	local function atPad(position: Vector3): any
 		for _, cup in activeBobas:GetChildren() do
-			if cup:GetPivot().Position == originalPosition then
+			if cup:GetPivot().Position == position then
 				return cup
 			end
 		end
-		error("Expected a pickup on the original pad")
+		error("Expected a pickup on the pad")
 	end
-	expect(atOriginalPad():GetAttribute("Mutation") == "Gold", "Meteor also boosts routine fresh spawns")
-	grab(atOriginalPad())
+	for _, sample in { { position = originalPosition }, { position = effectedPosition, effect = "Spicy" } } do
+		local replacement = atPad(sample.position)
+		expect(
+			not table.find(before, replacement) and replacement:GetAttribute("Mutation") == "Gold",
+			"Meteor rerolls Normal at the same pad"
+		)
+		local visible = replacement:GetDescendants()
+		table.insert(visible, replacement)
+		for _, instance in visible do
+			for name, value in instance:GetAttributes() do
+				reject(string.find(string.lower(name), "effect", 1, true), "Reroll has no effect attribute")
+				reject(catalog.getEffect(value), "Reroll has no effect ID in attributes")
+			end
+		end
+		reject(replacement:FindFirstChild("Effect_Spicy", true), "Reroll has no effect visuals")
+		grab(replacement)
+		expect(
+			state.carrying.effect == sample.effect and not state.carrying.revealed,
+			"Reroll carries effects secretly"
+		)
+		clearCarry()
+	end
+	effectAssets:Destroy()
+	tick(6)
+	expect(atPad(originalPosition):GetAttribute("Mutation") == "Gold", "Meteor also boosts routine fresh spawns")
+	grab(atPad(originalPosition))
 	clearCarry()
 	endEvent()
 	checkIncome(1)
-	expect(atOriginalPad():GetAttribute("Mutation") == "Normal", "Routine spawn weights revert after Meteor")
+	expect(atPad(originalPosition):GetAttribute("Mutation") == "Normal", "Routine spawn weights revert after Meteor")
 	persistence.spawnRoll = nil
 
 	local rivalGuest = makePlayer(404)
@@ -5076,47 +5094,106 @@ function persistence.verifyModifiers(previousId: string)
 		State.getState(who).carrying = { bobaId = boba.id, mutation = "Normal", pickupId = pickupId }
 		movePlayer(who, home.Position + offset)
 	end
-	local function stepAI()
-		tick(0.41)
-		heartbeat:Fire(0.21)
+	local function stepAI(seconds: number)
+		tick(seconds)
+		heartbeat:Fire(seconds)
 	end
+	stepAI(0.25)
 	startEvent("FoggyMorning")
 	setCarrier(guest, "fog-test", Vector3.new(0, 0, 71))
-	stepAI()
-	reject(alert.Enabled, "Fog doesn't start a chase beyond the cutoff")
-	setCarrier(guest, "fog-test", Vector3.new(0, 0, 16))
-	stepAI()
-	expect(alert.Enabled, "Fog starts a chase at ordinary pickup distance")
-	setCarrier(rivalGuest, "fog-rival", Vector3.new(0, 0, 12))
-	movePlayer(guest, home.Position + Vector3.new(0, 0, 70))
-	stepAI()
+	stepAI(0.25)
+	expect(alert.Enabled, "Fog starts a chase beyond 70 studs")
+	local moveTargetBeforeWake = barista.Humanoid:GetAttribute("MoveTarget")
+	stepAI(0.25)
+	expect(
+		barista.Humanoid:GetAttribute("MoveTarget") == moveTargetBeforeWake,
+		"Fog holds movement during the wake beat"
+	)
+	stepAI(0.25)
 	expect(
 		barista.Humanoid:GetAttribute("MoveTarget") == guest.Character:GetPivot().Position,
-		"Fog holds the same chase across zone boundaries at 70 studs even with a closer carrier"
+		"Fog pursues a carrier across zone boundaries"
 	)
-	rivalState.carrying = nil
+
+	stepAI(5.75)
+	expect(alert.Enabled, "After 5.85 active seconds in fog the wake beat has not used up the chase timer")
+	movePlayer(rivalGuest, home.Position + Vector3.new(1, 0, 0))
+	local batTool = rivalGuest.Backpack.BobaStrawBat
+	batTool.Parent = rivalGuest.Character
+	batTool.Activated:Fire()
+	stepAI(0.75)
+	expect(barista:FindFirstChild("StunAlert", true).Enabled, "A stun pauses the fog chase")
+	stepAI(0.25)
+	local trapTool = rivalGuest.Backpack.TapiocaTrap
+	trapTool.Parent = rivalGuest.Character
+	trapTool.Activated:Fire()
+	stepAI(0.25)
+	expect(barista:FindFirstChild("TrapAlert", true).Enabled, "A trap pauses the fog chase")
+	stepAI(3)
+	expect(alert.Enabled, "Stun and trap time have not used up the fog chase timer")
+
 	barista:PivotTo(home + Vector3.new(6, 0, 0))
-	movePlayer(guest, barista:GetPivot().Position + Vector3.new(0, 0, 71))
-	stepAI()
+	stepAI(0.25)
 	expect(
 		not alert.Enabled and barista.Humanoid:GetAttribute("MoveTarget") == home.Position,
-		"Beyond 70 studs the Bobarista heads home"
+		"After six active seconds in fog the Bobarista heads home"
 	)
 	movePlayer(guest, home.Position + Vector3.new(0, 0, 16))
-	stepAI()
+	stepAI(0.25)
 	reject(alert.Enabled, "Fog won't re-aggro the same carry after giving up")
-	setCarrier(guest, "fog-new-carry", Vector3.new(0, 0, 16))
-	stepAI()
-	expect(alert.Enabled, "A new pickup clears the previous carry's suppression")
-	movePlayer(guest, spot)
-	stepAI()
-	reject(alert.Enabled, "Fog chase stops at the safe zone")
+
 	endEvent()
-	setCarrier(guest, "clear-carry", Vector3.new(0, 0, 71))
-	stepAI()
-	expect(alert.Enabled, "Clear weather restores origin-based aggro without a fog cutoff")
+	stepAI(0.25)
+	reject(alert.Enabled, "The same carry stays suppressed after fog ends")
+	setCarrier(guest, "fog-new-carry", Vector3.new(0, 0, 16))
+	stepAI(0.25)
+	expect(alert.Enabled, "A new pickup clears the previous carry's suppression")
+
+	startEvent("HeatWave")
+	endEvent()
+	at(89)
+	setCarrier(guest, "carry-into-fog", Vector3.new(0, 0, 71))
+	stepAI(0.75)
+	expect(
+		alert.Enabled and barista.Humanoid:GetAttribute("MoveTarget") == guest.Character:GetPivot().Position,
+		"The Bobarista is already pursuing the carry before fog starts"
+	)
+	startEvent("FoggyMorning")
+	heartbeat:Fire(0.25)
+	stepAI(5.75)
+	expect(alert.Enabled, "A chase underway before fog starts gets a full fog timer")
+	setCarrier(rivalGuest, "fog-rival", Vector3.new(0, 0, 12))
+	stepAI(0.25)
+	expect(
+		barista.Humanoid:GetAttribute("MoveTarget") == rivalGuest.Character:GetPivot().Position,
+		"Fog still selects the nearest eligible carry"
+	)
+	rivalState.carrying = nil
+	stepAI(0.25)
+	stepAI(5.75)
+	expect(alert.Enabled, "Switching targets resets the fog timer")
+	movePlayer(guest, spot)
+	stepAI(0.25)
+	reject(alert.Enabled, "Fog chase stops at the safe zone")
+	movePlayer(guest, home.Position + Vector3.new(0, 0, 71))
+	stepAI(0.25)
+	stepAI(0.75)
+	expect(alert.Enabled, "Stopping the chase resets the fog timer for that carry")
+	stepAI(4.75)
+	endEvent()
+	stepAI(6)
+	expect(alert.Enabled, "The ongoing chase has no time limit after fog ends")
+	startEvent("HeatWave")
+	endEvent()
+	startEvent("FoggyMorning")
+	heartbeat:Fire(0.25)
+	stepAI(5.75)
+	expect(alert.Enabled, "Another fog event starts a new timer for the ongoing chase")
+	stepAI(0.25)
+	reject(alert.Enabled, "An ongoing chase gives up six seconds after fog starts")
+	endEvent()
 	setCarrier(rivalGuest, "clear-rival", Vector3.new(0, 0, 12))
-	stepAI()
+	stepAI(0.25)
 	expect(
 		barista.Humanoid:GetAttribute("MoveTarget") == rivalGuest.Character:GetPivot().Position,
 		"Clear weather restores nearest-target selection"

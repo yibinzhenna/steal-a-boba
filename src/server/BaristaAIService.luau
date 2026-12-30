@@ -46,6 +46,7 @@ type Barista = {
 	lastBonkAt: number?,
 	wakeUntil: number?,
 	target: Carrier?,
+	fogChaseTime: number?,
 	givenUp: { [Player]: string },
 	strideJoints: StrideJoints?,
 	stridePhase: number,
@@ -105,7 +106,6 @@ function BaristaAIService.decideTarget(
 	baristaZone: Zone,
 	carriers: { Carrier },
 	safeZoneZ: number,
-	giveUpDistance: number?,
 	givenUp: { [Player]: string }?
 ): (Carrier?, number)
 	local nearest: Carrier?
@@ -125,7 +125,7 @@ function BaristaAIService.decideTarget(
 			else minZ ~= nil and maxZ ~= nil and z > minZ and z <= maxZ
 		if inZone then
 			local distance = (carrier.position - baristaZone.position).Magnitude
-			if distance < minDistance and (not giveUpDistance or distance <= giveUpDistance) then
+			if distance < minDistance then
 				nearest, minDistance = carrier, distance
 			end
 		end
@@ -133,38 +133,18 @@ function BaristaAIService.decideTarget(
 	return nearest, minDistance
 end
 
-local function targetForBarista(
-	barista: Barista,
-	carriers: { Carrier },
-	carriersByPlayer: { [Player]: Carrier },
-	safeZoneZ: number,
-	giveUpDistance: number?
-): (Carrier?, number)
+local function clearEndedCarries(barista: Barista)
 	for player, pickupId in barista.givenUp do
-		local current = carriersByPlayer[player]
-		if not current or not current.carrying or current.pickupId ~= pickupId then
+		local state = playerState.getState(player)
+		local current = state and state.carrying
+		if not current or current.pickupId ~= pickupId then
 			barista.givenUp[player] = nil
 		end
 	end
+end
 
-	local previous = barista.target
-	if giveUpDistance and previous then
-		local current = carriersByPlayer[previous.player]
-		if
-			current
-			and current.carrying
-			and current.pickupId == previous.pickupId
-			and playerState.isOnRunway(current.position.Z, safeZoneZ)
-		then
-			local distance = (current.position - barista.zone.position).Magnitude
-			if distance <= giveUpDistance then
-				return current, distance
-			end
-			barista.givenUp[current.player] = current.pickupId
-			return nil, math.huge
-		end
-	end
-	return BaristaAIService.decideTarget(barista.zone, carriers, safeZoneZ, giveUpDistance, barista.givenUp)
+local function sameCarry(a: Carrier?, b: Carrier?): boolean
+	return a ~= nil and b ~= nil and b.carrying and a.player == b.player and a.pickupId == b.pickupId
 end
 
 function BaristaAIService.canContactBonk(distance: number, now: number, lastBonkAt: number?): boolean
@@ -603,7 +583,7 @@ function BaristaAIService.init(
 		local step = elapsed
 		elapsed = 0
 		local safeZoneZ = playerState.getSafeZoneZ(map)
-		local giveUpDistance = EventCatalog.getFogGiveUpDistance(playerState.getActiveEvent())
+		local fogChaseSeconds = EventCatalog.getFogChaseSeconds(playerState.getActiveEvent())
 		table.clear(carriers)
 		table.clear(carriersByPlayer)
 		table.clear(chaseTime)
@@ -628,6 +608,10 @@ function BaristaAIService.init(
 			if not isSpawned(barista.model) then
 				continue
 			end
+			clearEndedCarries(barista)
+			if not fogChaseSeconds then
+				barista.fogChaseTime = nil
+			end
 			barista.zone.position = barista.model:GetPivot().Position
 			if
 				consumeTrapAt
@@ -638,9 +622,34 @@ function BaristaAIService.init(
 				barista.trappedUntil = now + TRAP_SECONDS
 			end
 			if updateFreeze(barista, now) then
+				local previous = barista.target
+				local current = previous and carriersByPlayer[previous.player]
+				if
+					not current
+					or not sameCarry(previous, current)
+					or not playerState.isOnRunway(current.position.Z, safeZoneZ)
+				then
+					barista.fogChaseTime = nil
+				end
 				continue
 			end
-			local target, distance = targetForBarista(barista, carriers, carriersByPlayer, safeZoneZ, giveUpDistance)
+			local target, distance = BaristaAIService.decideTarget(barista.zone, carriers, safeZoneZ, barista.givenUp)
+			local wakeUntil = if barista.state == "sleeping" then now + WAKE_DELAY else barista.wakeUntil
+			-- Credit just the active portion of this AI step.
+			local chaseStart = math.max(wakeUntil or -math.huge, barista.stunnedUntil, barista.trappedUntil)
+			local credit = math.min(step, math.max(0, now - chaseStart))
+			if fogChaseSeconds and target then
+				local total = barista.fogChaseTime
+				-- Start at zero the first time this chase is observed in fog.
+				total = if total and sameCarry(barista.target, target) then total + credit else 0
+				barista.fogChaseTime = total
+				if total >= fogChaseSeconds then
+					barista.givenUp[target.player] = target.pickupId
+					-- The final active sample shares the same per-player max as other chases.
+					chaseTime[target.player] = math.max(chaseTime[target.player] or 0, credit)
+					target = nil
+				end
+			end
 			if target and BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt) then
 				if runway.dropCarriedBoba(target.player, "barista", CFrame.new(target.position), BONK_COOLDOWN) then
 					barista.lastBonkAt = now
@@ -652,12 +661,9 @@ function BaristaAIService.init(
 			barista.target = target
 			if target then
 				local speed = BaristaAIService.chaseSpeed(barista.walkSpeed)
-				if barista.state == "sleeping" then
-					barista.wakeUntil = now + WAKE_DELAY
-				end
 				setState(barista, "chasing", speed)
-				local wakeUntil = barista.wakeUntil
 				if wakeUntil and now < wakeUntil then
+					barista.wakeUntil = wakeUntil
 					local position = barista.zone.position
 					local offset = horizontalOffset(position, target.position)
 					if offset.Magnitude > 0 then
@@ -666,10 +672,7 @@ function BaristaAIService.init(
 				else
 					-- Fallback models only move for the portion of this step after the wake beat.
 					local chaseStep = if wakeUntil then math.min(step, now - wakeUntil) else step
-					-- Credit just the active portion of this AI step. A player chased by
-					-- multiple Bobaristas gets the longest overlapping sample once.
-					local chaseStart = math.max(wakeUntil or -math.huge, barista.stunnedUntil, barista.trappedUntil)
-					local credit = math.min(step, math.max(0, now - chaseStart))
+					-- Multiple Bobaristas share the longest overlapping sample.
 					chaseTime[target.player] = math.max(chaseTime[target.player] or 0, credit)
 					barista.wakeUntil = nil
 					moveBarista(barista, target.position, chaseStep, speed)
@@ -679,6 +682,9 @@ function BaristaAIService.init(
 				moveBarista(barista, barista.homePosition, step, barista.walkSpeed)
 			else
 				setState(barista, "sleeping", barista.walkSpeed)
+			end
+			if not target then
+				barista.fogChaseTime = nil
 			end
 			animateStride(barista, delta, now)
 		end

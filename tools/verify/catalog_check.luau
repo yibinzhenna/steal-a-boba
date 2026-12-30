@@ -266,7 +266,7 @@ local expectedEvents = {
 	SnowDay = { name = "Snow Day", weight = 2 },
 	HeatWave = { name = "Heat Wave", weight = 1, incomeMultiplier = 1.5 },
 	WindyDay = { name = "Windy Day", weight = 1, walkSpeedMultiplier = 1.2 },
-	FoggyMorning = { name = "Foggy Morning", weight = 1, fogGiveUpDistance = 70 },
+	FoggyMorning = { name = "Foggy Morning", weight = 1, fogChaseSeconds = 6 },
 	SugarRush = { name = "Sugar Rush", weight = 1, sellMultiplier = 2 },
 	LuckyRainbow = { name = "Lucky Rainbow", weight = 1, shakeBonus = 0.15 },
 	MeteorShower = { name = "Meteor Shower", weight = 0.5, incomeMultiplier = 2, mutationWeightMultiplier = 4 },
@@ -277,7 +277,7 @@ local modifiers = {
 	{ field = "sellMultiplier", helper = events.getSellMultiplier, neutral = 1 },
 	{ field = "shakeBonus", helper = events.getShakeBonus, neutral = 0 },
 	{ field = "mutationWeightMultiplier", helper = events.getMutationWeightMultiplier, neutral = 1 },
-	{ field = "fogGiveUpDistance", helper = events.getFogGiveUpDistance, neutral = nil },
+	{ field = "fogChaseSeconds", helper = events.getFogChaseSeconds, neutral = nil },
 }
 assert(table.isfrozen(events) and table.isfrozen(events.Events) and #events.Events == 8, "Expected eight frozen events")
 for _, event in events.Events do
@@ -299,6 +299,8 @@ assert(events.getEvent(nil) == nil and events.getEvent("unknown") == nil, "Inval
 for _, modifier in modifiers do
 	assert(modifier.helper(nil) == modifier.neutral and modifier.helper("unknown") == modifier.neutral, modifier.field)
 end
+assert(events.getEvent("FoggyMorning").description == "It's foggy! Bobaristas lose you faster.", "Fog description")
+assert(events.getFogChaseSeconds(123) == nil, "Invalid fog event ID has no chase limit")
 
 -- Exercise the floor with a low-income Boba fixture because every live price exceeds $10.
 local lowIncomeSource, replaced = string.gsub(catalogSource, "baseIncome = baseIncome,", "baseIncome = 0.5,", 1)
