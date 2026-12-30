@@ -115,6 +115,10 @@ roblox.implementProperty("Player", "CharacterAdded", instanceSignal)
 roblox.implementProperty("Player", "CharacterRemoving", newInstanceSignal())
 roblox.implementProperty("Player", "CharacterAppearanceLoaded", newInstanceSignal())
 roblox.implementProperty("RemoteEvent", "OnServerEvent", instanceSignal)
+persistence.kicks = {}
+roblox.implementMethod("Player", "Kick", function(player: any, message: string)
+	persistence.kicks[player] = message
+end)
 persistence.poseTracks = {}
 roblox.implementMethod("Animator", "LoadAnimation", function(animator: any, animation: any)
 	assert(not animation:GetAttribute("FailLoad"), "Unable to load pose")
@@ -484,11 +488,14 @@ function persistence.fakeStore(records: { [string]: any }?): any
 		UpdateAsync = function(self: any, key: string, transform: (any) -> any): any
 			self.calls += 1
 			if self.beforeUpdate then
-				self.beforeUpdate(key)
+				self.beforeUpdate(key, transform)
 			end
 			local result = transform(self.records[key])
 			if result ~= nil then
 				self.records[key] = result
+			end
+			if self.afterUpdate then
+				self.afterUpdate(key)
 			end
 			return result
 		end,
@@ -514,14 +521,13 @@ do
 			AssetFallback = { ensureAssets = function() end },
 			PlayerStateService = State,
 			DataService = {
-				new = function()
-					return persistence.module.new({
-						store = persistence.store,
-						clock = function()
-							return clock
-						end,
-						jobId = "bootstrap",
-					})
+				new = function(deps)
+					deps.store = persistence.store
+					deps.clock = function()
+						return clock
+					end
+					deps.jobId = "bootstrap"
+					return persistence.module.new(deps)
 				end,
 			},
 			BaseService = Base,
@@ -3131,9 +3137,10 @@ function persistence.checkWornShoes(character: any, pair: any, isR6: boolean?): 
 end
 
 function persistence.verify()
-	local function newPersistence(store: any, onSleep: ((number) -> ())?): (any, { number }, (number) -> ())
+	local function newPersistence(store: any, onSleep: ((number) -> ())?): (any, { number }, (number) -> (), { string })
 		local now = 5000
 		local delays: { number } = {}
+		local warnings: { string } = {}
 		local function advance(seconds: number)
 			now += seconds
 		end
@@ -3141,6 +3148,10 @@ function persistence.verify()
 			store = store,
 			jobId = "test",
 			autoStart = false,
+			freezePlayer = State.freezePlayer,
+			warn = function(message: string)
+				table.insert(warnings, message)
+			end,
 			clock = function()
 				return now
 			end,
@@ -3152,7 +3163,58 @@ function persistence.verify()
 				end
 			end,
 		})
-		return service, delays, advance
+		return service, delays, advance, warnings
+	end
+
+	local function seedEconomy(state: any)
+		state.cash = 10000
+		state.pendingCash = 19.25
+		for slot = 1, 3 do
+			table.insert(state.pedestals, { slot = slot, bobaId = boba.id, mutation = "Normal", incomePerSec = 0 })
+		end
+		State.recalcStats(state)
+	end
+
+	local function checkFrozenActions(guest: any, state: any)
+		local base = assert(bases:FindFirstChild(state.baseId))
+		local previousCarry = state.carrying
+		local carrying = { bobaId = boba.id, mutation = "Normal", pickupId = "frozen", effect = "Frosty" }
+		local cash, pending, speed, rebirth = state.cash, state.pendingCash, state.speedLevel, state.rebirthLevel
+		local pedestalCount = #state.pedestals
+		local toastCount = toastCounts[guest]
+		state.carrying = nil
+		local pickup = pickupInZone()
+		movePlayer(guest, pickup:GetPivot().Position)
+		Runway.grab(guest, pickup)
+		checkGrabPrompt(pickup).Triggered:Fire(guest)
+		reject(state.carrying or pickup.Parent ~= activeBobas, "A frozen player cannot grab from the runway")
+
+		state.carrying = carrying
+		movePlayer(guest, base.CollectZone.Position)
+		reject(Runway.revealCarriedEffect(guest) or carrying.revealed, "A frozen player cannot reveal a carried effect")
+		Base.deposit(guest, 4)
+		Base.sellBoba(guest, { mode = "carried" })
+		Base.shakeBobas(guest, { slotIndices = { 1, 2, 3 } }, function()
+			return 0
+		end)
+		Base.collectCash(guest)
+		base.CollectZone.Touched:Fire(guest.Character.PrimaryPart)
+		Base.upgradeSpeed(guest)
+		Base.rebirth(guest)
+		local anchor = base.Pedestals.Pedestal_4.SlotAnchor
+		movePlayer(guest, anchor.Position)
+		anchor.PlacePrompt.Triggered:Fire(guest)
+		expect(
+			state.carrying == carrying
+				and state.cash == cash
+				and state.pendingCash == pending
+				and state.speedLevel == speed
+				and state.rebirthLevel == rebirth
+				and #state.pedestals == pedestalCount
+				and toastCounts[guest] == toastCount,
+			"Frozen players cannot sell, deposit, shake, collect, upgrade, rebirth, or place"
+		)
+		state.carrying = previousCarry
 	end
 
 	do
@@ -3537,12 +3599,237 @@ function persistence.verify()
 		)
 		local own = newPersistence(store)
 		expect(own.loadPlayer(playerKey, State.createState()), "This JobId can load its own lock")
+	end
+
+	do
+		local guest = makePlayer(116)
+		local store = persistence.fakeStore()
+		local data, _, _, warnings = newPersistence(store)
+		local state = State.addPlayer(guest, true)
+		expect(data.loadPlayer(guest, state), "Stolen lease fixture loads")
+		State.finishLoading(guest)
+		Base.assignPlayer(guest, state)
+		seedEconomy(state)
+		expect(State.isReady(guest) and state.incomePerSec > 0, "The player is ready and earns income before takeover")
 		local takeover = { version = 1, cash = 999, lockedBy = "new server", lockedAt = 5000 }
-		store.records.player_104 = takeover
-		state.cash += 1
+		store.records.player_116 = takeover
 		data.autosave()
-		data.onPlayerRemoving(playerKey)
-		expect(store.records.player_104 == takeover, "Autosave and final save both abort after lock ownership changes")
+		expect(
+			data.getSession(guest).saveDisabled and not State.isReady(guest) and State.getState(guest) == state,
+			"Lost ownership disables saves and freezes the player while retaining state"
+		)
+		expect(
+			persistence.kicks[guest] == "Your save was opened on another server. Please rejoin."
+				and #warnings == 1
+				and string.find(warnings[1], "Autosave lost ownership", 1, true),
+			"Lost ownership requests a kick with the rejoin message and logs a warning"
+		)
+		State.finishLoading(guest)
+		reject(State.isReady(guest), "Finishing loading cannot thaw a frozen player")
+		checkFrozenActions(guest, state)
+		local pending = state.pendingCash
+		tick(2)
+		expect(state.pendingCash == pending, "A frozen player stops accruing income after lease loss")
+
+		data.autosave()
+		expect(store.calls == 2 and store.records.player_116 == takeover, "Autosave stops writing after lease loss")
+		takeover.lockedBy, takeover.lockedAt = nil, nil
+		local rejoin = { UserId = 116 }
+		expect(
+			data.loadPlayer(rejoin, State.createState()),
+			"Lease loss releases the local key before the player leaves"
+		)
+		local record = store.records.player_116
+		data.onPlayerRemoving(guest)
+		expect(
+			store.calls == 3 and store.records.player_116 == record,
+			"Frozen leave cannot overwrite a replacement session"
+		)
+		data.onPlayerRemoving(rejoin)
+		Base.removePlayer(guest, state)
+		State.removePlayer(guest)
+		State.addPlayer(guest)
+		expect(State.isReady(guest), "Player removal clears the frozen flag")
+		State.removePlayer(guest)
+		table.remove(players, assert(table.find(players, guest)))
+	end
+
+	do
+		local guest = { UserId = 117 }
+		local state = State.addPlayer(guest)
+		local store = persistence.fakeStore()
+		local data, _, _, warnings = newPersistence(store)
+		expect(data.loadPlayer(guest, state), "Transient autosave fixture loads")
+		state.cash = 42
+		store.beforeUpdate = function(key, transform)
+			transform(store.records[key])
+			error("temporary failure before commit")
+		end
+		local kicked = false
+		guest.Kick = function()
+			kicked = true
+		end
+		data.autosave()
+		expect(
+			State.isReady(guest) and not kicked and not data.getSession(guest).saveDisabled and #warnings == 0,
+			"A transient autosave error leaves the player ready and saving enabled"
+		)
+		expect(store.records.player_117.cash ~= 42, "A failed autosave leaves the previous save in place")
+		store.beforeUpdate = nil
+		data.autosave()
+		data.autosave()
+		expect(
+			store.calls == 3 and store.records.player_117.cash == 42 and store.records.player_117.lockedBy == "test",
+			"The next autosave retries after an error and a successful retry marks the profile clean"
+		)
+		data.onPlayerRemoving(guest)
+		State.removePlayer(guest)
+	end
+
+	for _, viaShutdown in { false, true } do
+		local guest = { UserId = 118 }
+		local kicked = false
+		guest.Kick = function()
+			kicked = true
+		end
+		local state = State.addPlayer(guest)
+		local store = persistence.fakeStore()
+		local data, _, _, warnings = newPersistence(store, function()
+			tick(0)
+		end)
+		expect(data.loadPlayer(guest, state), "Autosave and final save race fixture loads")
+		state.cash = 42
+		store.beforeUpdate = function()
+			store.beforeUpdate = nil
+			coroutine.yield()
+		end
+		env.task.spawn(data.autosave)
+		local newer = { cash = 101, lockedBy = "new server", lockedAt = 5000 }
+		store.records.player_118 = newer
+		if viaShutdown then
+			data.onBindToClose()
+		else
+			data.onPlayerRemoving(guest)
+			tick(0)
+		end
+		reject(kicked, "A lost autosave racing with its own final save cannot kick")
+		expect(State.isReady(guest) ~= viaShutdown, "Only shutdown freezes the leaving player in the race")
+		expect(
+			store.calls == 3
+				and store.records.player_118 == newer
+				and #warnings == 1
+				and string.find(warnings[1], "Final save lost ownership", 1, true),
+			"The queued final save handles lost ownership once and keeps the newer profile"
+		)
+		State.removePlayer(guest)
+	end
+
+	for _, owner in { "foreign", "empty" } do
+		local store = persistence.fakeStore()
+		local data, delays, _, warnings = newPersistence(store)
+		local guest, state = { UserId = 119 }, State.createState()
+		expect(data.loadPlayer(guest, state), "Rejected final save fixture loads")
+		state.cash = 42
+		local newer = { cash = 99, lockedBy = if owner == "foreign" then "new server" else "" }
+		store.records.player_119 = newer
+		data.onPlayerRemoving(guest)
+		expect(
+			store.calls == 2
+				and #delays == 0
+				and store.records.player_119 == newer
+				and #warnings == 1
+				and string.find(warnings[1], "Final save lost ownership", 1, true),
+			"A first final attempt rejects a foreign or empty lock, warns, and stops without retries"
+		)
+	end
+
+	for _, emptyLock in { false, true } do
+		local store = persistence.fakeStore()
+		local data, delays, _, warnings = newPersistence(store)
+		local guest, state = { UserId = 120 }, State.createState()
+		expect(data.loadPlayer(guest, state), "Ambiguous final save fixture loads")
+		state.cash = 52
+		local committed
+		store.afterUpdate = function(key)
+			store.afterUpdate = nil
+			committed = store.records[key]
+			if emptyLock then
+				committed.lockedBy = ""
+			end
+			error("final write committed but its response failed")
+		end
+		data.onPlayerRemoving(guest)
+		expect(
+			store.calls == 3
+				and #delays == 1
+				and delays[1] == 1
+				and #warnings == 0
+				and store.records.player_120 == committed
+				and committed.cash == 52
+				and committed.lockedBy == (if emptyLock then "" else nil)
+				and not committed.lockedAt,
+			"A final retry accepts the cleared lock from the same save's ambiguous commit without writing or warning"
+		)
+	end
+
+	for _, viaShutdown in { false, true } do
+		local store = persistence.fakeStore()
+		local data, delays, advance, warnings = newPersistence(store)
+		local guest, state = { UserId = 121 }, State.createState()
+		expect(data.loadPlayer(guest, state), "Final save failure fixture loads")
+		store.beforeUpdate = function()
+			if viaShutdown then
+				advance(24.5)
+			end
+			error("store offline")
+		end
+		if viaShutdown then
+			data.onBindToClose()
+			expect(store.calls == 2 and #delays == 1 and delays[1] == 0.5, "Shutdown stops retries at the deadline")
+		else
+			data.onPlayerRemoving(guest)
+			expect(
+				store.calls == 5 and #delays == 3 and delays[1] == 1 and delays[2] == 2 and delays[3] == 4,
+				"Final save errors use all attempts with the existing retry delays"
+			)
+		end
+		expect(
+			#warnings == 1 and string.find(warnings[1], "Final save failed", 1, true),
+			"An exhausted or deadline-limited final save logs a warning"
+		)
+		State.removePlayer(guest)
+	end
+
+	for _, ownLast in { false, true } do
+		local guest = { UserId = 122 }
+		local state = State.addPlayer(guest)
+		local store = persistence.fakeStore()
+		local data, _, _, warnings = newPersistence(store)
+		expect(data.loadPlayer(guest, state), "Retried transform fixture loads")
+		local own = store.records.player_122
+		local foreign = { cash = 999, lockedBy = "new server", lockedAt = 5000 }
+		state.cash = 65
+		local firstResult
+		store.beforeUpdate = function(key, transform)
+			store.beforeUpdate = nil
+			firstResult = transform(if ownLast then foreign else own)
+			store.records[key] = if ownLast then own else foreign
+		end
+		data.autosave()
+		expect(
+			store.calls == 2 and (firstResult == nil) == ownLast and State.isReady(guest) == ownLast,
+			"Autosave follows the last transform invocation when the owner changes during UpdateAsync"
+		)
+		if ownLast then
+			expect(store.records.player_122.cash == 65 and #warnings == 0, "A final transform with our lock commits")
+		else
+			expect(
+				store.records.player_122 == foreign and #warnings == 1,
+				"A final transform with a foreign lock aborts"
+			)
+		end
+		data.onPlayerRemoving(guest)
+		State.removePlayer(guest)
 	end
 
 	do
@@ -3930,11 +4217,99 @@ function persistence.verify()
 		failedState.pendingCash = 4.75
 		remotes.CollectCash.OnServerEvent:Fire(failed)
 		expect(failedState.cash == 4 and failedState.pendingCash == 0.75, "Gameplay opens when a load fails")
+		Base.removePlayer(failed, failedState)
+
+		persistence.store.beforeUpdate = nil
+		local closing, second, late = makePlayer(204), makePlayer(205), makePlayer(206)
+		playerService.PlayerAdded:Fire(closing)
+		playerService.PlayerAdded:Fire(second)
+		local closingState, secondState = State.getState(closing), State.getState(second)
+		expect(State.isReady(closing) and State.isReady(second), "Both shutdown fixtures load and become ready")
+		seedEconomy(closingState)
+		secondState.cash = 125
+		local pickup = pickupInZone()
+		movePlayer(closing, pickup:GetPivot().Position)
+		Runway.grab(closing, pickup)
+		local carry = assert(closingState.carrying)
+		Runway.awardCarriedEffect(closing, "Frosty")
+		persistence.elapseReturnTime(closing)
+		local lateProfile = { cash = 206, extension = "preserve late profile" }
+		persistence.store.records.player_206 = lateProfile
+		persistence.store.beforeUpdate = function()
+			persistence.store.beforeUpdate = nil
+			coroutine.yield()
+		end
+		playerService.PlayerAdded:Fire(late)
+		local lateState = State.getState(late)
+		reject(State.isReady(late), "The late player is still loading as shutdown begins")
+
+		local serialize = persistence.module.serialize
+		local snapshots = 0
+		persistence.module.serialize = function(state)
+			expect(
+				not State.isReady(closing)
+					and not State.isReady(second)
+					and not State.isReady(failed)
+					and not State.isReady(late),
+				"Shutdown freezes every session before serializing any profile"
+			)
+			snapshots += 1
+			return serialize(state)
+		end
+		persistence.store.beforeUpdate = function(key)
+			if key ~= "player_206" then
+				coroutine.yield()
+			end
+		end
 		local calls = persistence.store.calls
-		persistence.close()
-		playerService.PlayerRemoving:Fire(failed)
-		table.remove(players, assert(table.find(players, failed)))
-		expect(persistence.store.calls == calls, "Bootstrap shutdown and leave both skip failed sessions")
+		env.task.spawn(persistence.close)
+		persistence.module.serialize = serialize
+		expect(snapshots == 2, "Shutdown snapshots the loaded players and skips the failed and loading sessions")
+		checkFrozenActions(closing, closingState)
+		local rolls = persistence.weatherRandom.calls
+		Runway.recordChaseTime(closing, persistence.Events.Tuning.spicyChaseSeconds)
+		expect(persistence.weatherRandom.calls == rolls, "A frozen player's chase cannot roll for a carry effect")
+		tick(1.1)
+		expect(
+			closingState.pendingCash == 19.25 and closingState.incomePerSec > 0,
+			"Shutdown pauses the accrual loop while keeping the saved state"
+		)
+		expect(
+			closingState.carrying == carry and not carry.revealed and #carriedTools(closing) == 0,
+			"The reveal and equip loop skips a frozen carrier after they return to the plaza"
+		)
+		local lateRecord = persistence.store.records.player_206
+		expect(
+			not State.isReady(late)
+				and lateState.cash == 0
+				and lateRecord.cash == 206
+				and lateRecord.extension == lateProfile.extension
+				and not lateRecord.lockedBy
+				and not lateRecord.lockedAt,
+			"A load finishing during shutdown leaves gameplay disabled and releases its lock without saving defaults"
+		)
+		State.finishLoading(late)
+		reject(State.isReady(late), "A load finishing during shutdown leaves the player frozen")
+		local closingRecord, secondRecord = persistence.store.records.player_204, persistence.store.records.player_205
+		expect(
+			closingRecord.cash == 10000
+				and closingRecord.pendingCash == 19.25
+				and #closingRecord.pedestals == 3
+				and secondRecord.cash == 125
+				and not closingRecord.lockedBy
+				and not closingRecord.lockedAt
+				and not secondRecord.lockedBy
+				and not secondRecord.lockedAt,
+			"Bootstrap saves both shutdown snapshots and releases their locks"
+		)
+		for _, leaving in { closing, second, late, failed } do
+			playerService.PlayerRemoving:Fire(leaving)
+			table.remove(players, assert(table.find(players, leaving)))
+		end
+		expect(
+			persistence.store.calls == calls + 3,
+			"Shutdown writes each loaded snapshot and releases the late load once"
+		)
 		customer:Destroy()
 		gearAssets:Destroy()
 	end
@@ -5633,10 +6008,6 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 		)
 		expect(random.calls == calls and revealCount() == reveals, "Too-fast arrival never rolls or reveals an effect")
 	end
-	local kicks = 0
-	roblox.implementMethod("Player", "Kick", function()
-		kicks += 1
-	end)
 	persistence.spawnRoll = 0.1
 	grab(persistence.pickupAt(padFrame))
 	Runway.clearCarriedVisual(guest)
@@ -5718,7 +6089,7 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 			"The too-fast return restores the same cup to its original pad"
 		)
 	end
-	expect(kicks == 0 and State.isReady(guest), "Too-fast arrivals leave the player in the game")
+	expect(not persistence.kicks[guest] and State.isReady(guest), "Too-fast arrivals leave the player in the game")
 
 	-- The same cup still has both rolls available after a premature drop and the rejected arrivals.
 	assert(Runway.setEffectOnPickup(cup, nil))

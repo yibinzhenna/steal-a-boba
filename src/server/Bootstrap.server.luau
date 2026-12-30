@@ -55,7 +55,7 @@ Base.init(Catalog, PlayerState, Runway, map, placedBobas)
 Runway.init(Catalog, PlayerState, map, assets, activeBobas, getRemote("EffectRevealed"))
 Gear.init(PlayerState, map, assets, activeTraps, Runway.getTrapFloor)
 Runway.setBaristaSwing(Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas, Gear.consumeTrapAt))
-local data = DataService.new()
+local data = DataService.new({ freezePlayer = PlayerState.freezePlayer })
 if game.BindToClose then
 	game:BindToClose(data.onBindToClose)
 end
@@ -100,7 +100,7 @@ local function addPlayer(player: Player)
 			return
 		end
 		local loaded = data.loadPlayer(player, state)
-		if PlayerState.getState(player) ~= state then
+		if PlayerState.getState(player) ~= state or data.isShuttingDown() then
 			return
 		end
 		if loaded then

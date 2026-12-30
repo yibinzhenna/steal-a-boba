@@ -442,7 +442,7 @@ end
 local function getPlazaBase(player: Player): (PlayerState?, Base?)
 	local state = playerState.getState(player)
 	local root = playerState.getLivingRoot(player)
-	if not state or not root then
+	if not state or not playerState.isReady(player) or not root then
 		return nil, nil
 	end
 	if playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
@@ -628,7 +628,7 @@ end
 function BaseService.deposit(player: Player, slotIndex: number?)
 	local state = playerState.getState(player)
 	local root = playerState.getLivingRoot(player)
-	if not state or not root then
+	if not state or not playerState.isReady(player) or not root then
 		return
 	end
 	local base = getOwnedBase(player, state.baseId)
@@ -660,7 +660,7 @@ end
 
 function BaseService.upgradeSpeed(player: Player)
 	local state = playerState.getState(player)
-	if not state then
+	if not state or not playerState.isReady(player) then
 		return
 	end
 	local upgraded, message = BaseService.upgradeState(state)
@@ -673,7 +673,7 @@ end
 
 function BaseService.rebirth(player: Player)
 	local state = playerState.getState(player)
-	if not state then
+	if not state or not playerState.isReady(player) then
 		return
 	end
 	local reborn, message = BaseService.rebirthState(state)
