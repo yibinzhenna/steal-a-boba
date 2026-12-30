@@ -11,6 +11,7 @@ local services = {
 	"DataService",
 	"BaseService",
 	"RunwayService",
+	"EventService",
 	"BaristaAIService",
 	"GearService",
 	"ShoeVisuals",
@@ -54,6 +55,15 @@ local compiled = compileSources("src")
 local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), {
 	environment = { Color3 = roblox.Color3 },
 })()
+
+local persistence: any = { weatherRandom = { value = 0.99, calls = 0 } }
+persistence.eventCatalog = luau.load(fs.readFile("src/shared/EventCatalog.luau"), {
+	environment = { Color3 = roblox.Color3 },
+})()
+function persistence.weatherRng(): number
+	persistence.weatherRandom.calls += 1
+	return persistence.weatherRandom.value
+end
 
 -- Lune supplies the Instance hierarchy and Roblox value types. Mock engine signals,
 -- scheduling, and pivots to run the real service entry points without physics.
@@ -198,7 +208,12 @@ local env = {
 	require = (function()
 		local gear = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 		return function(module: any): any
-			return if module.Name == "GearCatalog" then gear else catalog
+			if module.Name == "GearCatalog" then
+				return gear
+			elseif module.Name == "EventCatalog" then
+				return persistence.eventCatalog
+			end
+			return catalog
 		end
 	end)(),
 	game = {
@@ -293,9 +308,19 @@ end
 engine.Workspace = make("Folder", "Workspace")
 engine.ReplicatedStorage = make("Folder", "ReplicatedStorage")
 make("ModuleScript", "GearCatalog", make("Folder", "Shared", engine.ReplicatedStorage))
+make("ModuleScript", "EventCatalog", engine.ReplicatedStorage.Shared)
+persistence.Events = loadService("EventService")
 local State = loadService("PlayerStateService")
 local Base = loadService("BaseService")
-local Runway = loadService("RunwayService")
+local Runway: any
+do
+	local runwayEnv: any = table.clone(env)
+	runwayEnv.script = { Parent = { EventService = persistence.Events } }
+	runwayEnv.require = function(module: any)
+		return if module == persistence.Events then persistence.Events else env.require(module)
+	end
+	Runway = loadService("RunwayService", runwayEnv)
+end
 local Barista = loadService("BaristaAIService")
 local map = make("Folder", "Map", engine.Workspace)
 local runtime = make("Folder", "Runtime", engine.Workspace)
@@ -380,6 +405,9 @@ local effectReveals: { [any]: { any } } = {}
 roblox.implementMethod("RemoteEvent", "FireClient", function(remote: any, player: any, payload: any, ...: any)
 	if remote.Name == "StateSync" then
 		updates[player] = payload
+		if persistence.observeSync then
+			persistence.observeSync(player, payload)
+		end
 	elseif remote.Name == "Toast" then
 		assert(not string.find(payload, "Barista", 1, true), "Player-facing text must use Bobarista")
 		toasts[player] = payload
@@ -392,8 +420,6 @@ roblox.implementMethod("RemoteEvent", "FireClient", function(remote: any, player
 		table.insert(reveals, { payload = payload, carrying = updates[player].carrying })
 	end
 end)
-
-local persistence: any = {}
 
 function persistence.loadModule(dataGame: any?, log: ((string) -> ())?): any
 	local dataEnv: any = table.clone(env)
@@ -453,7 +479,14 @@ do
 				end,
 			},
 			BaseService = Base,
-			RunwayService = Runway,
+			RunwayService = setmetatable({
+				init = function(bobaCatalog, state, worldMap, assetRoot, pickups, reveal)
+					Runway.init(bobaCatalog, state, worldMap, assetRoot, pickups, reveal, {
+						clock = env.os.clock,
+						rng = persistence.weatherRng,
+					})
+				end,
+			}, { __index = Runway }),
 			BaristaAIService = Barista,
 		},
 	}
@@ -2677,7 +2710,25 @@ do
 			return targetRoot
 		end,
 	}, { __index = State })
-	local swing = loadService("BaristaAIService").init(catalog, state, Runway, strideMap, strideAssets, spawned)
+	local chaseSamples: { number } = {}
+	local trapAll = false
+	local chaseRunway = setmetatable({
+		recordChaseTime = function(who: any, seconds: number)
+			expect(who == player, "Chase credit goes to the selected carrier")
+			table.insert(chaseSamples, seconds)
+		end,
+	}, { __index = Runway })
+	local swing = loadService("BaristaAIService").init(
+		catalog,
+		state,
+		chaseRunway,
+		strideMap,
+		strideAssets,
+		spawned,
+		function()
+			return trapAll
+		end
+	)
 	engine.RunService, engine.Players = mainRunService, mainPlayers
 
 	local r15 = spawned[catalog.Zones[1].id]
@@ -2689,6 +2740,7 @@ do
 	local home = r15:GetPivot()
 	strideHeartbeat:Fire(0.2)
 	expect(root.LeftHip.C0 == rest and neck.C0 == rest, "The wake beat holds limbs and head at rest")
+	expect(#chaseSamples == 0, "Wake time earns no Spicy chase credit")
 	expect(root.Waist.C0.UpVector.Z < 0, "The wake beat tips the torso toward the front")
 	expect(r15.Humanoid:GetAttribute("MoveTarget") == nil, "The wake beat holds the rig in place")
 
@@ -2712,6 +2764,27 @@ do
 	for _, name in r15Limbs do
 		reject(cframesMatch(root[name].C0, rest), name .. " swings while chasing")
 	end
+
+	strideHeartbeat:Fire(0.2)
+	expect(
+		#chaseSamples == 1 and math.abs(chaseSamples[1] - 0.01) < 1e-8,
+		"Overlapping Bobaristas share one active chase sample"
+	)
+	tick(0.2)
+	strideHeartbeat:Fire(0.2)
+	expect(#chaseSamples == 2 and chaseSamples[2] == 0.2, "An active step credits time once")
+	for _ = 1, 3 do
+		assert(swing(home.Position, 10, clock), "Expected a Bobarista in stun range")
+	end
+	tick(0.2)
+	strideHeartbeat:Fire(0.2)
+	expect(#chaseSamples == 2, "Stunned Bobaristas provide no Spicy credit")
+	tick(1.1)
+	trapAll = true
+	strideHeartbeat:Fire(0.2)
+	trapAll = false
+	expect(#chaseSamples == 2, "Trapped Bobaristas provide no Spicy credit")
+	tick(3.1)
 
 	r15:PivotTo(home * CFrame.new(6, 0, 0))
 	strideState.carrying = nil
@@ -4405,8 +4478,370 @@ function persistence.verifyEffects()
 	effectAssets:Destroy()
 end
 
+function persistence.verifyRotation()
+	local elapsed = 0
+	local roll = 0.3
+	local syncs = 0
+	local function makeRotation(entries: { any })
+		return persistence.Events.new(function()
+			return math.floor(elapsed / 300), elapsed % 300, select(2, Runway.rushHourAt(elapsed))
+		end, function()
+			syncs += 1
+		end, function()
+			return roll
+		end, entries)
+	end
+	local entries = {
+		{ id = "Light", weight = 1 },
+		{ id = "Heavy", weight = 3 },
+	}
+	local rotation = makeRotation(entries)
+	local starts, ends = 0, 0
+	rotation.registerHooks("Heavy", {
+		onStart = function()
+			starts += 1
+		end,
+		onEnd = function()
+			ends += 1
+		end,
+	})
+	local function check(at: number, id: string?, remaining: number)
+		elapsed = at
+		rotation.update()
+		local actual, seconds = rotation.getState()
+		expect(actual == id and seconds == remaining, "Weather state at cycle time " .. at)
+	end
+	check(89.99, nil, 0)
+	check(90, "Heavy", 60)
+	check(149.5, "Heavy", 1)
+	check(150, nil, 0)
+	for at = 240, 299 do
+		check(at, nil, 0)
+	end
+	check(389.99, nil, 0)
+	check(390, "Light", 60)
+	check(690, "Heavy", 60)
+	expect(starts == 2 and ends == 1 and syncs == 4, "Start and end hooks and sync run once per transition")
+	elapsed, roll = 90, 0.24
+	local lightRotation = makeRotation(entries)
+	lightRotation.update()
+	expect(lightRotation.getState() == "Light", "Weighted choice uses the first quarter for weight 1 of 4")
+	local one = makeRotation({ entries[1] })
+	local empty = makeRotation({})
+	for _, at in { 90, 150, 390 } do
+		elapsed = at
+		one.update()
+		empty.update()
+		expect(one.getState() == (if at == 150 then nil else "Light"), "A single event can repeat")
+		local id, seconds = empty.getState()
+		expect(id == nil and seconds == 0, "An empty catalog stays inactive")
+	end
+end
+
+function persistence.verifyWeather()
+	local random = persistence.weatherRandom
+	local cycle = math.floor((clock - 100) / 300) + 1
+	local function at(phase: number)
+		tick(100 + cycle * 300 + phase - clock)
+	end
+	local function join(index: number): (any, any)
+		local guest = makePlayer(index)
+		playerService.PlayerAdded:Fire(guest)
+		return guest, State.getState(guest)
+	end
+
+	local guest, state = join(401)
+	local spot = bases[assert(state.baseId)].CollectZone.Position
+	local function grab(cup: any): any
+		movePlayer(guest, cup:GetPivot().Position + Vector3.new(0, 2, 0))
+		assert(State.isReady(guest), "Expected ready weather guest")
+		assert(cup.Parent == activeBobas, "Expected live weather pickup")
+		assert(State.getLivingRoot(guest), "Expected living weather guest")
+		Runway.grab(guest, cup)
+		return assert(state.carrying, "Expected weather test Boba")
+	end
+	local function sell()
+		movePlayer(guest, spot)
+		Base.sellBoba(guest, { mode = "carried" })
+		assert(not state.carrying, "Expected carried sale")
+	end
+	local function leave(who: any)
+		playerService.PlayerRemoving:Fire(who)
+		table.remove(players, assert(table.find(players, who)))
+	end
+	local function checkHiddenCarrying()
+		local tool = assert(carriedTools(guest)[1])
+		for _, effect in catalog.Effects do
+			reject(string.find(tool.Name, effect.id, 1, true), "Weather effect stays out of the tool name")
+			reject(tool:FindFirstChild(effect.vfxName, true), "Weather effect stays out of tool visuals")
+			reject(string.find(toasts[guest], effect.id, 1, true), "Weather unlock stays out of pickup toasts")
+		end
+		for key in updates[guest].carrying do
+			expect(key == "bobaId" or key == "mutation" or key == "pickupId", "Weather carry state stays private")
+		end
+	end
+	local function checkReveal(effect: string, count: number)
+		local history = effectReveals[guest]
+		expect(
+			history
+				and #history == count
+				and history[count].payload.effect == effect
+				and history[count].carrying.effect == effect,
+			"The reveal and its snapshot report the final " .. effect .. " effect once"
+		)
+	end
+	local function nextPickup(previous: { any }): any
+		for _, pickup in activeBobas:GetChildren() do
+			if not table.find(previous, pickup) then
+				return pickup
+			end
+		end
+		error("Expected a new pickup")
+	end
+	local function setUpSoda(): (any, any)
+		at(89.9)
+		expect(
+			updates[guest].activeEvent == nil and updates[guest].eventRemaining == 0,
+			"Clear weather before second 90"
+		)
+		for _, cup in activeBobas:GetChildren() do
+			Runway.setEffectOnPickup(cup, nil)
+		end
+		local sample = pickupInZone(nil, catalog.Zones[2].id)
+		local protected = pickupInZone(nil, catalog.Zones[3].id)
+		expect(Runway.awardPickupEffect(protected, "Spicy"), "Earn an effect on a live pickup")
+		reject(Runway.awardPickupEffect(protected, "Spicy"), "Equal pickup award keeps existing effect")
+		reject(Runway.awardPickupEffect(protected, "Frosty"), "Weaker pickup award keeps existing effect")
+		random.value = 0
+		local calls = random.calls
+		at(90)
+		if updates[guest].activeEvent == "SodaShower" then
+			expect(
+				random.calls - calls == #activeBobas:GetChildren(),
+				"Soda start rolls only for effectless live pickups"
+			)
+		end
+		return sample, protected
+	end
+
+	local sample, protected = setUpSoda()
+	if updates[guest].activeEvent ~= "SodaShower" then
+		cycle += 1
+		sample, protected = setUpSoda()
+	end
+	expect(updates[guest].activeEvent == "SodaShower" and updates[guest].eventRemaining == 60, "Soda start sync")
+	local firstSnapshot: any
+	persistence.observeSync = function(who: any, snapshot: any)
+		if who.UserId == 402 and not firstSnapshot then
+			firstSnapshot = snapshot
+		end
+	end
+	local late = join(402)
+	persistence.observeSync = nil
+	expect(
+		firstSnapshot.activeEvent == "SodaShower" and firstSnapshot.eventRemaining == 60,
+		"Late join first StateSync"
+	)
+	leave(late)
+
+	expect(grab(protected).effect == "Spicy", "Soda start preserves an existing effect")
+	sell()
+	expect(grab(sample).effect == "Fizzy", "Soda start secretly awards Fizzy")
+	checkHiddenCarrying()
+	local before = activeBobas:GetChildren()
+	tick(6)
+	local fresh = nextPickup(before)
+	sell()
+	expect(grab(fresh).effect == "Fizzy", "Soda awards fresh fillZones pickups")
+	Runway.setEffectOnCarried(guest, nil)
+	for _, reason in { "manual", "barista" } do
+		before = activeBobas:GetChildren()
+		local calls = random.calls
+		expect(Runway.dropCarriedBoba(guest, reason), "Drop or return during Soda Shower")
+		expect(
+			random.calls == calls and grab(nextPickup(before)).effect == nil,
+			"Drops and returns skip the fresh roll"
+		)
+	end
+	sell()
+	-- A failed fresh roll uses the same threshold as the start roll.
+	sample = pickupInZone(nil, catalog.Zones[2].id)
+	grab(sample)
+	before = activeBobas:GetChildren()
+	random.value = 0.25
+	tick(6)
+	fresh = nextPickup(before)
+	sell()
+	expect(grab(fresh).effect == nil, "Soda roll at 25 percent fails")
+	sell()
+
+	at(149.9)
+	expect(updates[guest].activeEvent == "SodaShower" and updates[guest].eventRemaining == 1, "Soda final second")
+	at(150)
+	expect(
+		updates[guest].activeEvent == nil and updates[guest].eventRemaining == 0,
+		"Event end sync without income tick"
+	)
+	random.value = 0.35
+	at(240)
+	expect(updates[guest].isRushHour and not updates[guest].activeEvent, "Rush Hour and weather are exclusive")
+	expect(toasts[guest] == "Rush Hour has started!", "Storm roll at 35 percent fails")
+	cycle += 1
+
+	at(89.9)
+	sample = spawnTestPickup(guest, boba.id, "Gold")
+	grab(sample)
+	random.value = 0
+	at(90)
+	expect(updates[guest].activeEvent == "SnowDay", "Next cycle rotates to Snow Day")
+	local calls = random.calls
+	local revealCount = #(effectReveals[guest] or {})
+	sell()
+	expect(random.calls == calls and #effectReveals[guest] == revealCount, "Snow eligibility begins at grab")
+
+	sample = spawnTestPickup(guest, boba.id, "Gold")
+	grab(sample)
+	before = activeBobas:GetChildren()
+	Runway.dropCarriedBoba(guest, "manual")
+	local dropped = nextPickup(before)
+	at(149.9)
+	sample = spawnTestPickup(guest, boba.id, "Gold")
+	grab(sample)
+	checkHiddenCarrying()
+	local cash = state.cash
+	at(150)
+	sell()
+	revealCount += 1
+	checkReveal("Frosty", revealCount)
+	expect(
+		state.cash == cash + catalog.getSellPrice(boba.id, "Gold", "Frosty"),
+		"Late Snow arrival boosts fallback sale"
+	)
+
+	grab(dropped)
+	calls = random.calls
+	sell()
+	expect(random.calls == calls and #effectReveals[guest] == revealCount, "Drop clears Snow eligibility")
+
+	cycle += 2
+	at(90)
+	-- This cycle sees Soda again. Skip to the next Snow event for deposit and competing rolls.
+	cycle += 1
+	at(90)
+	expect(updates[guest].activeEvent == "SnowDay", "Snow returns after Soda")
+	sample = spawnTestPickup(guest, boba.id, "Gold")
+	grab(sample)
+	random.value = 0.35
+	calls = random.calls
+	movePlayer(guest, spot)
+	reject(Runway.revealCarriedEffect(guest), "Snow roll at 35 percent fails")
+	random.value = 0
+	reject(Runway.revealCarriedEffect(guest), "Snow roll does not retry after failure")
+	expect(random.calls == calls + 1, "One Snow roll per carry")
+	sell()
+
+	sample = spawnTestPickup(guest, boba.id, "Gold")
+	grab(sample)
+	reject(Runway.awardCarriedEffect(guest, "Unknown"), "Unknown carried award fails")
+	expect(Runway.awardCarriedEffect(guest, "Fizzy"), "Weaker effect available before Snow roll")
+	reject(Runway.awardCarriedEffect(guest, "Fizzy"), "Equal carried award keeps existing effect")
+	movePlayer(guest, spot)
+	Base.deposit(guest)
+	revealCount += 1
+	checkReveal("Frosty", revealCount)
+	expect(state.pedestals[1].effect == "Frosty", "Fallback deposit uses the stronger Snow effect")
+
+	sample = spawnTestPickup(guest, boba.id, "Gold")
+	grab(sample)
+	Runway.recordChaseTime(guest, 9.9)
+	reject(state.carrying.effect, "Less than ten seconds of chase earns no effect")
+	Runway.recordChaseTime(guest, 0.1)
+	expect(state.carrying.effect == "Spicy", "Ten total chase seconds earns Spicy")
+	checkHiddenCarrying()
+	calls = random.calls
+	Runway.recordChaseTime(guest, 20)
+	expect(random.calls == calls, "Spicy rolls once on a successful carry")
+	sell()
+	revealCount += 1
+	checkReveal("Spicy", revealCount)
+	expect(random.calls == calls + 1, "Snow resolves before reveal and keeps the stronger Spicy effect")
+
+	at(150)
+	sample = spawnTestPickup(guest, boba.id, "Gold")
+	grab(sample)
+	Runway.recordChaseTime(guest, 9)
+	before = activeBobas:GetChildren()
+	Runway.dropCarriedBoba(guest, "manual")
+	grab(nextPickup(before))
+	calls = random.calls
+	Runway.recordChaseTime(guest, 1)
+	expect(random.calls == calls, "Drop resets chase time")
+	random.value = 0.5
+	Runway.recordChaseTime(guest, 9)
+	random.value = 0
+	Runway.recordChaseTime(guest, 10)
+	expect(random.calls == calls + 1 and not state.carrying.effect, "Spicy roll at 50 percent fails once per carry")
+	sell()
+
+	-- Clear the runway without advancing the spawn loop, then let Rush Hour fill it.
+	local function emptyRunway()
+		for _, pickup in activeBobas:GetChildren() do
+			grab(pickup)
+			Runway.clearCarriedVisual(guest)
+			state.carrying = nil
+		end
+	end
+	at(239)
+	emptyRunway()
+	calls = random.calls
+	at(240)
+	local stormToast = "A storm zapped a Boba somewhere on the runway!"
+	expect(
+		toasts[guest] == stormToast and random.calls == calls + 2,
+		"Rush starts with a storm roll and one target draw"
+	)
+	expect(#activeBobas:GetChildren() > 1, "Rush Hour fills the runway before choosing a storm target")
+	local zaps = 0
+	for _, pickup in activeBobas:GetChildren() do
+		reject(pickup:FindFirstChild("Effect_Stormy", true) or pickup:GetAttribute("Effect"), "Storm pickup is hidden")
+		if grab(pickup).effect == "Stormy" then
+			zaps += 1
+			checkHiddenCarrying()
+		end
+		Runway.clearCarriedVisual(guest)
+		state.carrying = nil
+	end
+	expect(zaps == 1, "Exactly one fresh Rush Hour pickup gets Stormy")
+	calls = random.calls
+	tick(1)
+	expect(random.calls == calls, "Storm rolls once per Rush Hour")
+
+	cycle += 1
+	at(239)
+	emptyRunway()
+	local detachedPads = {}
+	for _, zone in runwayMap:GetChildren() do
+		local pads = zone:FindFirstChild("SpawnPads")
+		if pads then
+			detachedPads[zone] = pads
+			pads.Parent = nil
+		end
+	end
+	calls = random.calls
+	at(240)
+	expect(random.calls == calls + 1 and #activeBobas:GetChildren() == 0, "Storm rolls with an empty runway")
+	expect(toasts[guest] == "Rush Hour has started!", "Empty storm has no zap toast")
+	for zone, pads in detachedPads do
+		pads.Parent = zone
+	end
+	leave(guest)
+	tick(6)
+end
+
 persistence.verifyGear()
 persistence.verifyEffects()
+persistence.verifyRotation()
+persistence.verifyWeather()
 persistence.verify()
 
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
