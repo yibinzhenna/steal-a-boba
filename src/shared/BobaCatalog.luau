@@ -199,6 +199,31 @@ local function getMutation(id: string): Mutation?
 	return mutationsById[id]
 end
 
+local carrySpeedPercentByRarity: { [Rarity]: number } = {
+	Common = 80,
+	Rare = 77,
+	Epic = 74,
+	Legendary = 71,
+	Mythic = 68,
+	Secret = 65,
+}
+local carryPenaltyPercentByMutation: { [string]: number } = {
+	Normal = 0,
+	Gold = 1,
+	Diamond = 2,
+	Rainbow = 3,
+	Galaxy = 5,
+}
+
+local function getCarryMultiplier(bobaId: unknown, mutation: unknown): number
+	local boba = if type(bobaId) == "string" then getBoba(bobaId) else nil
+	local penalty = if type(mutation) == "string" then carryPenaltyPercentByMutation[mutation] else nil
+	if not boba or penalty == nil then
+		return 0.75
+	end
+	return math.max(60, carrySpeedPercentByRarity[boba.rarity] - penalty) / 100
+end
+
 local function getEffect(id: unknown): Effect?
 	return if type(id) == "string" then effectsById[id] else nil
 end
@@ -279,6 +304,7 @@ return table.freeze({
 	getBobasByZone = getBobasByZone,
 	getBobasByRarity = getBobasByRarity,
 	getMutation = getMutation,
+	getCarryMultiplier = getCarryMultiplier,
 	getEffect = getEffect,
 	getSellPrice = getSellPrice,
 	getMutationIndex = getMutationIndex,

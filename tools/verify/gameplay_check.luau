@@ -917,7 +917,16 @@ state.cash = catalog.getSpeedLevel(3).cost - 1
 reject(Base.upgradeState(state), "speed upgrade with insufficient cash")
 state.cash += 1
 expect(Base.upgradeState(state) and state.cash == 0 and state.speedLevel == 3, "Upgrade spends server cash")
-expect(state.walkSpeed == catalog.getSpeedLevel(3).walkSpeed * 0.75, "Carry slows upgraded speed")
+do
+	local carrySpeed = catalog.getSpeedLevel(3).walkSpeed * 0.79
+	expect(state.walkSpeed == carrySpeed, "A Common Gold carry slows upgraded speed")
+	state.carrying = table.clone(sample)
+	for _, effect in catalog.Effects do
+		state.carrying.effect = effect.id
+		State.recalcStats(state)
+		expect(state.walkSpeed == carrySpeed, effect.id .. " does not affect carry speed")
+	end
+end
 state.carrying = nil
 State.recalcStats(state)
 expect(state.walkSpeed == catalog.getSpeedLevel(3).walkSpeed, "Releasing the cup restores upgraded speed")
@@ -4578,7 +4587,8 @@ function persistence.verifyGear()
 	local leveledSpeed = catalog.getSpeedLevel(2).walkSpeed
 	checkSpeed(leveledSpeed * 1.1, "Shoe multiplier stacks with speed level")
 	grabFromRunway(shopper, zoneId)
-	checkSpeed(leveledSpeed * 1.1 * 0.75, "Carry slowdown applies after the shoe multiplier")
+	local carryMultiplier = catalog.getCarryMultiplier(state.carrying.bobaId, state.carrying.mutation)
+	checkSpeed(leveledSpeed * 1.1 * carryMultiplier, "Carry slowdown applies after the shoe multiplier")
 	do
 		local held = persistence.checkHeldBoba(shopper)
 		local heldBat = shopper.Backpack.BobaStrawBat
@@ -4598,7 +4608,7 @@ function persistence.verifyGear()
 			state.carrying == carrying and held.Parent == character and heldBat.Parent == character,
 			"Hiding shoes preserves the carried Boba and held gear"
 		)
-		checkSpeed(leveledSpeed * 1.1 * 0.75, "Hiding gear preserves speed while carrying")
+		checkSpeed(leveledSpeed * 1.1 * carryMultiplier, "Hiding gear preserves speed while carrying")
 		set:Fire(shopper, { key = "gearVisible", value = true })
 		reject(state.settings.gearVisible, "Consecutive setting requests are rate-limited")
 		request(set, { key = "cameraShake", value = false })
@@ -5768,7 +5778,7 @@ function persistence.verifyModifiers(previousId: string)
 	state.ownedGear.Sneakers = true
 	state.equippedShoe = "Sneakers"
 	grab(spawnTestPickup(guest, boba.id, "Normal"))
-	local carrySpeed = catalog.SpeedLevels[1].walkSpeed * 1.1 * 0.75
+	local carrySpeed = catalog.SpeedLevels[1].walkSpeed * 1.1 * 0.80
 	local npcSpeed = barista.Humanoid.WalkSpeed
 	local function checkSpeed(multiplier: number)
 		expect(
@@ -6489,7 +6499,8 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 		originalZ = carriedFrom.Z
 		movePlayer(guest, outside)
 		cup = manualDrop()
-		local secondSpeed = catalog.getSpeedLevel(secondState.speedLevel).walkSpeed * 0.75
+		local secondSpeed = catalog.getSpeedLevel(secondState.speedLevel).walkSpeed
+			* catalog.getCarryMultiplier(bobaId, "Normal")
 		clock += Runway.minReturnSeconds(originalZ, boundary, math.max(firstSpeed, secondSpeed)) + 0.001
 		movePlayer(batUser, inside)
 		Runway.grab(batUser, cup)
@@ -6511,7 +6522,7 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 	expect(secondState.carrying and not cup.Parent, "The middle carrier picked up the dropped cup")
 	local fastSpeed = secondState.walkSpeed
 	expect(
-		fastSpeed > catalog.getSpeedLevel(1).walkSpeed * 0.75,
+		fastSpeed > catalog.getSpeedLevel(1).walkSpeed * catalog.getCarryMultiplier(bobaId, "Normal"),
 		"The middle carrier is faster than either other carrier"
 	)
 	cup = persistence.dropResult(function()
@@ -6542,11 +6553,11 @@ function persistence.verifyRunwayCarries(previousEvent: string)
 	state.speedLevel = 2
 	state.ownedGear.Sneakers = true
 	state.equippedShoe = "Sneakers"
-	local baseCarrySpeed = catalog.getSpeedLevel(2).walkSpeed * 1.1 * 0.75
+	local baseCarrySpeed = catalog.getSpeedLevel(2).walkSpeed * 1.1 * 0.63
 	expect(Runway.minReturnSeconds(boundary, boundary, baseCarrySpeed) == 0, "The safe-zone line has no minimum")
 	expect(Runway.minReturnSeconds(boundary + 30, boundary, 0) == math.huge, "Zero speed cannot verify a deep return")
 	local function windCarry(): number
-		local sample = spawnTestPickup(guest, bobaId, "Normal")
+		local sample = spawnTestPickup(guest, bobaId, "Galaxy")
 		grab(sample, 8)
 		expect(
 			state.walkSpeed == baseCarrySpeed

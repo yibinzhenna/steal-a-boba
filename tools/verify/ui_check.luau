@@ -5094,7 +5094,7 @@ local function checkWeatherModals(clientSources: Sources)
 		hud.update(normalize({
 			activeEvent = event,
 			carrying = { bobaId = id, mutation = "Gold" },
-			walkSpeed = if event == "WindyDay" then 15.84 else 13.2,
+			walkSpeed = if event == "WindyDay" then 16.6848 else 13.904,
 			equippedShoe = "Sneakers",
 			pedestals = pedestals,
 		}))
@@ -5165,13 +5165,13 @@ local function checkWeatherModals(clientSources: Sources)
 
 	hud.openModal("SpeedShop")
 	local speed = query(content("SPEED SHOP"), "Name", "SpeedUpgrade")
-	local preview = query(speed, "Text", "Speed 13.2 → 14.85")
+	local preview = query(speed, "Text", "Speed 13.9 → 15.64")
 	update("SugarRush")
-	assert(preview.Text == "Speed 13.2 → 14.85", "unrelated weather must leave speed preview alone")
+	assert(preview.Text == "Speed 13.9 → 15.64", "unrelated weather must leave speed preview alone")
 	update("WindyDay")
-	assert(preview.Text == "Speed 15.84 → 17.82", "Windy Day must boost the next speed with shoes and carrying")
+	assert(preview.Text == "Speed 16.68 → 18.77", "Windy Day must boost the next speed with shoes and carrying")
 	update(nil)
-	assert(preview.Text == "Speed 13.2 → 14.85", "speed preview must reset on weather end")
+	assert(preview.Text == "Speed 13.9 → 15.64", "speed preview must reset on weather end")
 	hud.destroy()
 end
 

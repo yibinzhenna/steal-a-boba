@@ -39,7 +39,6 @@ export type Snapshot = PlayerProgress & {
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type RushHourProvider = () -> (number, boolean)
 
-local CARRY_SLOW = 0.75
 local states: { [Player]: PlayerState } = {}
 local loading: { [Player]: boolean } = {}
 local frozen: { [Player]: boolean } = {}
@@ -137,9 +136,10 @@ function PlayerStateService.recalcStats(state: PlayerState)
 	local rebirth = catalog.getRebirthTier(state.rebirthLevel) or catalog.RebirthTiers[1]
 	state.rebirthMulti = rebirth.cashMultiplier
 	local speed = catalog.getSpeedLevel(state.speedLevel) or catalog.SpeedLevels[1]
+	local carried = state.carrying
 	state.walkSpeed = speed.walkSpeed
 		* GearCatalog.getSpeedMultiplier(state.equippedShoe)
-		* (if state.carrying then CARRY_SLOW else 1)
+		* (if carried then catalog.getCarryMultiplier(carried.bobaId, carried.mutation) else 1)
 end
 
 function PlayerStateService.setRushHourProvider(provider: RushHourProvider)
