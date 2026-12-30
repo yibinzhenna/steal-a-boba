@@ -273,6 +273,28 @@ local catalog = luau.load(catalogSource, catalogEnv)()
 validateCatalog(catalog)
 validateHelpers(catalog)
 
+local levels = luau.load(fs.readFile("src/shared/BobaLevels.luau"))()
+assert(levels.MaxLevel == 25 and levels.XpPerSecond == 1 and levels.MaxTotalXp == 9000)
+for level = 1, levels.MaxLevel do
+	local total = 15 * level * (level - 1)
+	local cost = if level == levels.MaxLevel then 0 else 30 * level
+	assert(levels.totalXpForLevel(level) == total and levels.xpCost(level) == cost, "Incorrect level curve")
+	assert(levels.levelFromTotalXp(total) == level, "Exact threshold must advance level")
+	assert(levels.incomeMultiplier(level) == 1 + 0.04 * (level - 1), "Incorrect level multiplier")
+	local current, progress, remaining = levels.progress(total)
+	assert(current == level and progress == 0 and remaining == cost, "Incorrect progress at threshold")
+	if cost > 0 then
+		current, progress, remaining = levels.progress(total + cost - 1)
+		assert(current == level and progress == cost - 1 and remaining == 1, "Incorrect progress before level-up")
+	end
+end
+assert(levels.levelFromTotalXp(1e10) == levels.MaxLevel, "XP must respect the level cap")
+assert(
+	catalog.computeIncome(starterIds[1], "Gold", 1, "Stormy", levels.incomeMultiplier(6))
+		== catalog.getBoba(starterIds[1]).baseIncome * 5 * 1.2 * 1.5,
+	"Level multiplier must stack with mutation, effect and rebirth"
+)
+
 local effects = catalog.Effects
 local expectedEffects = {
 	{ id = "Fizzy", multiplier = 1.25 },
@@ -472,6 +494,9 @@ assert(gear.getSpeedMultiplier(bat.id) == 1 and gear.getSpeedMultiplier(trap.id)
 
 local remotes = luau.load(fs.readFile(REMOTES_PATH))()
 assert(remotes.Definitions.SellBoba == "RemoteEvent", "Missing SellBoba RemoteEvent")
+for _, name in { "StoreBoba", "EquipBoba", "SwapBoba", "EquipBest", "SellStoredBoba" } do
+	assert(remotes.Definitions[name] == "RemoteEvent", "Missing inventory RemoteEvent " .. name)
+end
 assert(remotes.Definitions.ShakeBobas == "RemoteEvent", "Missing ShakeBobas RemoteEvent")
 assert(remotes.Definitions.BuyGear == "RemoteEvent", "Missing BuyGear RemoteEvent")
 assert(remotes.Definitions.EquipGear == "RemoteEvent", "Missing EquipGear RemoteEvent")

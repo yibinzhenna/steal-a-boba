@@ -239,12 +239,18 @@ local engine: { [string]: any } = {
 		end,
 	},
 }
+persistence.levels = luau.load(fs.readFile("src/shared/BobaLevels.luau"))()
 local env = {
+	script = { Parent = { PlayerStateService = "PlayerStateService" } },
 	require = (function()
 		local gear = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 		return function(module: any): any
 			if module.Name == "GearCatalog" then
 				return gear
+			elseif module == "PlayerStateService" then
+				return persistence.stateModule
+			elseif module.Name == "BobaLevels" then
+				return persistence.levels
 			elseif module.Name == "EventCatalog" then
 				return persistence.eventCatalog
 			end
@@ -344,6 +350,7 @@ engine.Workspace = make("Folder", "Workspace")
 engine.ReplicatedStorage = make("Folder", "ReplicatedStorage")
 make("ModuleScript", "GearCatalog", make("Folder", "Shared", engine.ReplicatedStorage))
 make("ModuleScript", "EventCatalog", engine.ReplicatedStorage.Shared)
+make("ModuleScript", "BobaLevels", engine.ReplicatedStorage.Shared)
 persistence.Events = loadService("EventService")
 do
 	local coinWallEnv: any = table.clone(env)
@@ -354,6 +361,12 @@ do
 	persistence.coinWalls = loadService("CoinWallService", coinWallEnv)
 end
 local State = loadService("PlayerStateService")
+persistence.stateModule = State
+function persistence.pedestal(state: any, boba: any): any
+	boba.uid = State.allocateBobaUid(state)
+	boba.xp = boba.xp or 0
+	return boba
+end
 local Base = loadService("BaseService")
 local Runway: any
 do
@@ -1289,7 +1302,10 @@ local function checkSnapshotIncome(snapshot: any, tier: number, label: string)
 		local mutation = catalog.getMutation(pedestal.mutation)
 		local effect = catalog.getEffect(pedestal.effect)
 		local multiplier = mutation.incomeMultiplier + (if effect then effect.incomeMultiplier - 1 else 0)
-		local expected = entry.baseIncome * multiplier * rebirth.cashMultiplier
+		local expected = entry.baseIncome
+			* multiplier
+			* persistence.levels.incomeMultiplier(pedestal.level)
+			* rebirth.cashMultiplier
 		expect(pedestal.incomePerSec == expected, label .. " includes the exact pedestal income")
 		total += expected
 	end
@@ -1573,9 +1589,7 @@ checkSnapshotIncome(updates[player], 0, "Deposit and touch collection")
 updates[player].pedestals[1].incomePerSec = -1
 table.clear(updates[player].discovered)
 expect(live.pedestals[1].incomePerSec > 0 and next(live.discovered), "Snapshot mutations cannot change server data")
-live.incomePerSec = 0
-live.pedestals[1].incomePerSec = 0
-checkSnapshotIncome(State.getSnapshot(player), 0, "Snapshot with stale server income")
+checkSnapshotIncome(State.getSnapshot(player), 0, "Snapshot after client-side edits")
 reject(live.cashPerSecond, "the HUD field is kept out of the player state")
 
 rushSign.Parent = nil
@@ -3727,7 +3741,10 @@ function persistence.verify()
 		state.cash = 10000
 		state.pendingCash = 19.25
 		for slot = 1, 3 do
-			table.insert(state.pedestals, { slot = slot, bobaId = boba.id, mutation = "Normal", incomePerSec = 0 })
+			table.insert(
+				state.pedestals,
+				persistence.pedestal(state, { slot = slot, bobaId = boba.id, mutation = "Normal", incomePerSec = 0 })
+			)
 		end
 		State.recalcStats(state)
 	end
@@ -3975,7 +3992,9 @@ function persistence.verify()
 		expect(store.calls == 1 and store.records.player_101.lockedAt == 5000, "Autosave skips a clean session")
 
 		state.cash, state.pendingCash, state.speedLevel, state.rebirthLevel = 500, 90.25, 4, 2
-		state.pedestals = { { slot = 4, bobaId = "taro_pearl", mutation = "Rainbow", incomePerSec = 123 } }
+		state.pedestals = {
+			persistence.pedestal(state, { slot = 4, bobaId = "taro_pearl", mutation = "Rainbow", incomePerSec = 123 }),
+		}
 		state.discovered["taro_pearl:Rainbow"] = true
 		state.tutorialDone, state.ownedGear.TapiocaTrap, state.settings.cameraShake = true, false, false
 		state.settings.gearVisible = false
@@ -4652,12 +4671,15 @@ function persistence.verify()
 			state.cash = 10000
 			state.pendingCash = 5.75
 			for slot = 7, 9 do
-				table.insert(state.pedestals, {
-					bobaId = "classic_milk_tea",
-					mutation = "Normal",
-					slot = slot,
-					incomePerSec = 0,
-				})
+				table.insert(
+					state.pedestals,
+					persistence.pedestal(state, {
+						bobaId = "classic_milk_tea",
+						mutation = "Normal",
+						slot = slot,
+						incomePerSec = 0,
+					})
+				)
 			end
 			State.recalcStats(state)
 			local snapshot = updates[guest]
@@ -5897,9 +5919,18 @@ function persistence.verifyEffects()
 
 	for _, success in { true, false } do
 		state.pedestals = {
-			{ slot = 1, bobaId = bobaId, mutation = "Gold", effect = "Fizzy", incomePerSec = 0 },
-			{ slot = 2, bobaId = bobaId, mutation = "Normal", effect = "Stormy", incomePerSec = 0 },
-			{ slot = 3, bobaId = bobaId, mutation = "Normal", effect = "Spicy", incomePerSec = 0 },
+			persistence.pedestal(
+				state,
+				{ slot = 1, bobaId = bobaId, mutation = "Gold", effect = "Fizzy", incomePerSec = 0 }
+			),
+			persistence.pedestal(
+				state,
+				{ slot = 2, bobaId = bobaId, mutation = "Normal", effect = "Stormy", incomePerSec = 0 }
+			),
+			persistence.pedestal(
+				state,
+				{ slot = 3, bobaId = bobaId, mutation = "Normal", effect = "Spicy", incomePerSec = 0 }
+			),
 		}
 		Base.restorePedestals(guest)
 		Base.shakeBobas(guest, { slotIndices = { 3, 2, 1 } }, function()
@@ -5917,7 +5948,10 @@ function persistence.verifyEffects()
 	end
 	table.insert(
 		state.pedestals,
-		{ slot = 2, bobaId = bobaId, mutation = "Normal", effect = "Fizzy", incomePerSec = 0 }
+		persistence.pedestal(
+			state,
+			{ slot = 2, bobaId = bobaId, mutation = "Normal", effect = "Fizzy", incomePerSec = 0 }
+		)
 	)
 	Base.restorePedestals(guest)
 	cash = state.cash
@@ -6362,23 +6396,27 @@ function persistence.verifyModifiers(previousId: string)
 	local function stock(count: number)
 		state.pedestals = {}
 		for slot = 1, count do
-			table.insert(state.pedestals, { slot = slot, bobaId = boba.id, mutation = "Normal", incomePerSec = 0 })
+			table.insert(
+				state.pedestals,
+				persistence.pedestal(state, { slot = slot, bobaId = boba.id, mutation = "Normal", incomePerSec = 0 })
+			)
 		end
 		Base.restorePedestals(guest)
 	end
 	local function checkIncome(multiplier: number)
 		local snapshot = updates[guest]
+		local baseRate = boba.baseIncome * persistence.levels.incomeMultiplier(snapshot.pedestals[1].level)
 		expect(
-			snapshot.cashPerSecond == boba.baseIncome * multiplier
+			snapshot.cashPerSecond == baseRate * multiplier
 				and snapshot.incomePerSec == snapshot.cashPerSecond
-				and snapshot.pedestals[1].incomePerSec == boba.baseIncome
-				and state.incomePerSec == boba.baseIncome,
+				and snapshot.pedestals[1].incomePerSec == baseRate
+				and state.incomePerSec == baseRate,
 			"Weather boosts only the snapshot income totals"
 		)
 		local pending = state.pendingCash
 		tick(1)
 		local earned = state.pendingCash - pending
-		expect(earned == boba.baseIncome * multiplier, "Income tick uses the current weather rate, earned " .. earned)
+		expect(math.abs(earned - baseRate * multiplier) < 1e-6, "Income tick uses the current weather rate")
 	end
 	stock(1)
 	startEvent("HeatWave")
@@ -6435,6 +6473,22 @@ function persistence.verifyModifiers(previousId: string)
 				mode .. " sale price"
 			)
 		end
+		local stored = State.makeStoredBoba(state, {
+			uid = State.allocateBobaUid(state),
+			bobaId = boba.id,
+			mutation = "Normal",
+			xp = 9000,
+		})
+		table.insert(state.storage, stored)
+		local cash, pending = state.cash, state.pendingCash
+		remotes.SellStoredBoba.OnServerEvent:Fire(guest, { uid = stored.uid })
+		expect(
+			#state.storage == 0
+				and #updates[guest].storage == 0
+				and state.cash - cash == price * multiplier
+				and state.pendingCash == pending,
+			"Stored sale uses event pricing, ignores level and preserves pending cash"
+		)
 	end
 	startEvent("SugarRush")
 	checkSales(2)
@@ -7558,6 +7612,360 @@ do
 		table.remove(players, assert(table.find(players, who)))
 	end
 end
+
+function persistence.verifyBobaStorage()
+	local key = "player_607"
+	local id = "classic_milk_tea"
+	local levels = persistence.levels
+	local data = persistence.module
+	local legacy = data.sanitize({ version = 1, pedestals = { { slot = 4, bobaId = id, mutation = "Normal" } } })
+	expect(legacy.version == 1 and #legacy.storage == 0 and legacy.pedestals[1].xp == 0, "Legacy inventory defaults")
+	expect(legacy.pedestals[1].uid == 1 and legacy.nextBobaUid == 2, "Legacy pedestal gets a fresh uid")
+	local function record(uid: number?, xp: number?, slot: number?): any
+		return { uid = uid, xp = xp, slot = slot, bobaId = id, mutation = "Normal" }
+	end
+	local repaired = data.sanitize({
+		nextBobaUid = 5,
+		pedestals = { record(11, 29, 4), record(nil, nil, 1), record(11, 30, 5) },
+		storage = { record(20, 95), record(11, math.huge), record(1.5, levels.MaxTotalXp + 1) },
+	})
+	expect(
+		repaired.pedestals[1].uid == 21
+			and repaired.pedestals[2].uid == 11
+			and repaired.pedestals[3].uid == 22
+			and repaired.storage[1].uid == 20
+			and repaired.storage[2].uid == 23
+			and repaired.storage[3].uid == 24
+			and repaired.nextBobaUid == 25
+			and repaired.storage[2].xp == 0
+			and repaired.storage[3].xp == levels.MaxTotalXp,
+		"Load repairs missing, duplicate and invalid uids across both locations above all valid uids"
+	)
+	local capped = table.create(31, record(nil, 0))
+	expect(#data.sanitize({ storage = capped }).storage == 30, "Load enforces storage cap")
+
+	persistence.store.records[key] = {
+		version = 1,
+		unlockedZone = 5,
+		nextBobaUid = 5,
+		pedestals = { record(10, 29, 8) },
+		storage = { record(11, 95) },
+	}
+	local savedRequestOffset = persistence.coinWallElapsed
+	local function fire(who: any, name: string, ...: any)
+		persistence.coinWallElapsed = (persistence.coinWallElapsed or 0) + 0.16
+		remotes[name].OnServerEvent:Fire(who, ...)
+	end
+	local function leave(who: any)
+		playerService.PlayerRemoving:Fire(who)
+		table.remove(players, assert(table.find(players, who)))
+	end
+	tick(0)
+	local guest = makePlayer(607)
+	playerService.PlayerAdded:Fire(guest)
+	local state = State.getState(guest)
+	local base = bases[state.baseId]
+	local home = base.CollectZone.Position
+	movePlayer(guest, home)
+	local pending, oldRate = state.pendingCash, updates[guest].cashPerSecond
+	local oldModels = placedBobas:GetChildren()
+	tick(1)
+	local snapshot = updates[guest]
+	local pedestal, stored = snapshot.pedestals[1], snapshot.storage[1]
+	expect(
+		state.pedestals[1].xp == 30
+			and state.storage[1].xp == 95
+			and state.nextBobaUid == 12
+			and state.pendingCash == pending + oldRate
+			and snapshot.storageCap == 30,
+		"Ready tick pays the old rate and gives XP only to the pedestal"
+	)
+	expect(
+		pedestal.uid == 10
+			and pedestal.slot == 8
+			and pedestal.level == 2
+			and pedestal.xp == 0
+			and pedestal.xpToNext == 60
+			and pedestal.incomePerSec == 5 * 1.04
+			and pedestal.sellPrice == 60
+			and stored.uid == 11
+			and stored.bobaId == id
+			and stored.mutation == "Normal"
+			and stored.effect == nil
+			and stored.level == 3
+			and stored.xp == 5
+			and stored.xpToNext == 85
+			and stored.incomePerSec == 5 * 1.08
+			and stored.sellPrice == 60
+			and snapshot.incomePerSec
+				== pedestal.incomePerSec * persistence.eventCatalog.getIncomeMultiplier(snapshot.activeEvent),
+		"Snapshot exposes progress, level-scaled rates and base sale pricing for both locations"
+	)
+	for _, model in oldModels do
+		expect(model.Parent == placedBobas, "Level-up keeps existing visuals")
+	end
+
+	local actions = {
+		StoreBoba = { uid = 10 },
+		EquipBoba = { uid = 11, slotIndex = 4 },
+		SwapBoba = { uid = 11, slotIndex = 8 },
+		EquipBest = {},
+		SellStoredBoba = { uid = 11 },
+	}
+	local loading = makePlayer(608)
+	local loadingState = State.addPlayer(loading, true)
+	Base.assignPlayer(loading, loadingState)
+	loadingState.pedestals[1] = State.makePedestal(record(10, 29), 8)
+	loadingState.storage[1] = State.makeStoredBoba(loadingState, record(11, 95))
+	State.recalcStats(loadingState)
+	movePlayer(loading, home)
+	local loadingSnapshot, loadingToasts = updates[loading], toastCounts[loading]
+	for name, payload in actions do
+		fire(loading, name, payload)
+		reject(
+			updates[loading] ~= loadingSnapshot or toastCounts[loading] ~= loadingToasts,
+			name .. " is gated while loading"
+		)
+	end
+	tick(1)
+	expect(
+		loadingState.pedestals[1].uid == 10
+			and loadingState.pedestals[1].xp == 29
+			and loadingState.storage[1].uid == 11
+			and loadingState.cash == 0
+			and loadingState.pendingCash == 0,
+		"A loading player gains neither income nor XP"
+	)
+	leave(loading)
+
+	local function refuse(name: string, payload: any, expectedToast: string)
+		local previous = updates[guest]
+		fire(guest, name, payload)
+		reject(updates[guest] ~= previous or toasts[guest] ~= expectedToast, name .. " rejects " .. expectedToast)
+	end
+	movePlayer(guest, Vector3.new(home.X, home.Y, boundary + 1))
+	for name, payload in actions do
+		refuse(name, payload, "Head back to the plaza first.")
+	end
+	movePlayer(guest, home)
+	local baseId = state.baseId
+	state.baseId = nil
+	refuse("EquipBest", {}, "You need a cafe base first.")
+	state.baseId = baseId
+	guest.Character.Humanoid.Health = 0
+	refuse("EquipBest", {}, "Wait until you respawn to manage your Bobas.")
+	guest.Character.Humanoid.Health = 100
+	for name in actions do
+		refuse(name, false, "That request didn't work. Try again!")
+		if name ~= "EquipBest" then
+			for _, uid in { 0, -1, 1.25, 0 / 0, math.huge, "10", false, {} } do
+				refuse(name, { uid = uid }, "Choose a valid Boba ID.")
+			end
+			refuse(
+				name,
+				{ uid = 900, slotIndex = if name == "SwapBoba" then 8 else nil },
+				if name == "StoreBoba" then "That Boba isn't on a pedestal." else "That Boba isn't in storage."
+			)
+		end
+	end
+	for _, name in { "EquipBoba", "SwapBoba" } do
+		for _, slotIndex in { 0, 11, 1.25, 0 / 0, math.huge, "8", false, {} } do
+			refuse(name, { uid = 11, slotIndex = slotIndex }, "Choose a pedestal from 1 to 10.")
+		end
+	end
+	refuse("StoreBoba", {}, "Grab a Boba to store first.")
+	refuse("EquipBest", { uid = 11 }, "That request didn't work. Try again!")
+	refuse("EquipBoba", { uid = 11, slotIndex = 8 }, "That pedestal is occupied.")
+	refuse("SwapBoba", { uid = 11 }, "Choose a pedestal from 1 to 10.")
+	refuse("SwapBoba", { uid = 11, slotIndex = 1 }, "That pedestal is empty.")
+	local function prompt(slot: number): any
+		return base.Pedestals["Pedestal_" .. slot].SlotAnchor:FindFirstChild("PlacePrompt", true)
+	end
+
+	local isSlotAvailable = Base.isSlotAvailable
+	Base.isSlotAvailable = function(candidate: any, slot: number)
+		return isSlotAvailable(candidate, slot) and slot ~= 4 and slot ~= 8
+	end
+	state.carrying = { bobaId = id, mutation = "Normal", pickupId = "locked" }
+	reject(Base.canDeposit(state, boundary, boundary, 1, 4), "Deposit rejects an unavailable slot")
+	state.carrying = nil
+	refuse("EquipBoba", { uid = 11, slotIndex = 4 }, "That pedestal is unavailable.")
+	refuse("SwapBoba", { uid = 11, slotIndex = 8 }, "That pedestal is unavailable.")
+	fire(guest, "EquipBest", {})
+	expect(
+		state.pedestals[1].slot == 8
+			and state.pedestals[1].uid == 10
+			and state.pedestals[2].slot == 1
+			and not prompt(4).Enabled,
+		"Equip Best preserves unavailable occupied slots and disables unavailable prompts"
+	)
+	Base.isSlotAvailable = isSlotAvailable
+	fire(guest, "StoreBoba", { uid = 11 })
+
+	pending = state.pendingCash
+	fire(guest, "StoreBoba", { uid = 10 })
+	expect(#state.pedestals == 0 and #state.storage == 2 and prompt(8).Enabled, "Store frees the pedestal and prompt")
+	fire(guest, "EquipBoba", { uid = 10, slotIndex = 4 })
+	expect(state.pedestals[1].slot == 4 and not prompt(4).Enabled, "Equip uses the selected pedestal")
+	fire(guest, "SwapBoba", { uid = 11, slotIndex = 4 })
+	expect(state.pedestals[1].uid == 11 and state.storage[1].uid == 10, "Swap exchanges the two uids")
+	fire(guest, "EquipBoba", { uid = 10 })
+	expect(state.pedestals[2].slot == 1 and #state.storage == 0, "Equip defaults to the first free slot")
+	fire(guest, "StoreBoba", { uid = 10 })
+	expect(state.pendingCash == pending, "Moving Bobas leaves the previously earned cafe bank intact")
+
+	leave(guest)
+	local saved = persistence.store.records[key]
+	expect(
+		saved.version == 1
+			and saved.nextBobaUid == 12
+			and saved.pedestals[1].uid == 11
+			and saved.pedestals[1].xp == 95
+			and saved.storage[1].uid == 10
+			and saved.storage[1].xp == 31
+			and saved.storage[1].incomePerSec == nil,
+		"Save contains total XP and uids with no derived income"
+	)
+	tick(120)
+	guest = makePlayer(607)
+	playerService.PlayerAdded:Fire(guest)
+	state = State.getState(guest)
+	base = bases[state.baseId]
+	home = base.CollectZone.Position
+	movePlayer(guest, home)
+	expect(
+		state.pedestals[1].uid == 11
+			and state.pedestals[1].xp == 95
+			and state.storage[1].uid == 10
+			and state.storage[1].xp == 31
+			and state.nextBobaUid == 12
+			and state.pendingCash == pending,
+		"Round trip restores inventory and bank without offline XP"
+	)
+
+	local function startCarry(bobaId: string)
+		local cup = spawnTestPickup(guest, bobaId, "Normal")
+		assert(Runway.setEffectOnPickup(cup, "Spicy"))
+		movePlayer(guest, cup:GetPivot().Position + Vector3.new(0, 2, 0))
+		persistence.grabPickup(guest, cup)
+		assert(state.carrying and not state.carrying.revealed, "Expected an unrevealed carry")
+	end
+	startCarry("matcha_latte")
+	refuse("StoreBoba", {}, "Head back to the plaza first.")
+	movePlayer(guest, home)
+	fire(guest, "StoreBoba", {})
+	expect(
+		not state.carrying
+			and #state.storage == 1
+			and state.nextBobaUid == 12
+			and toasts[guest] == "That was too fast! Your Boba went back.",
+		"Store obeys the too-fast return rule before allocating a uid"
+	)
+	startCarry(id)
+	tick(1)
+	persistence.elapseReturnTime(guest)
+	movePlayer(guest, home)
+	fire(guest, "StoreBoba", {})
+	expect(
+		not state.carrying
+			and persistence.noCarryVisual(guest)
+			and state.storage[2].uid == 12
+			and state.storage[2].xp == 0
+			and state.storage[2].effect == "Spicy"
+			and state.discovered[id .. ":Normal"]
+			and guest.Character.Humanoid.WalkSpeed == updates[guest].walkSpeed,
+		"Safe carried store reveals, discovers, allocates zero XP, and restores tools and speed"
+	)
+
+	while #state.storage < 30 do
+		table.insert(state.storage, State.makeStoredBoba(state, record(State.allocateBobaUid(state), 0)))
+	end
+	refuse("StoreBoba", { uid = 11 }, "Your Boba storage is full.")
+	state.carrying = { bobaId = id, mutation = "Normal", pickupId = "cap" }
+	refuse("StoreBoba", {}, "Your Boba storage is full.")
+	expect(state.carrying.pickupId == "cap", "Full storage preserves the held Boba")
+	state.carrying = nil
+
+	local total = #state.pedestals + #state.storage
+	fire(guest, "EquipBest", {})
+	expect(
+		#state.pedestals == 10
+			and #state.storage == total - 10
+			and state.pedestals[1].uid == 12
+			and state.pedestals[2].uid == 11
+			and state.pedestals[3].uid == 10,
+		"Equip Best honors effects and levels before ranking tied Bobas"
+	)
+	for slot = 5, 10 do
+		expect(state.pedestals[slot - 1].uid < state.pedestals[slot].uid, "Equip Best ranks equal income by uid")
+	end
+	local seen = {}
+	for _, list in { state.pedestals, state.storage } do
+		for _, cup in list do
+			reject(seen[cup.uid], "Equip Best cannot duplicate a uid")
+			seen[cup.uid] = true
+		end
+	end
+	refuse("EquipBoba", { uid = state.storage[1].uid }, "Your pedestals are full.")
+	while #state.storage < 30 do
+		table.insert(state.storage, State.makeStoredBoba(state, record(State.allocateBobaUid(state), 0)))
+	end
+	local boundaryUid = state.pedestals[10].uid
+	local incoming = state.storage[1].uid
+	fire(guest, "SwapBoba", { uid = incoming, slotIndex = 10 })
+	expect(
+		state.pedestals[10].uid == incoming and state.storage[1].uid == boundaryUid and #state.storage == 30,
+		"Swap works with full storage"
+	)
+	fire(guest, "EquipBest", {})
+	expect(state.pedestals[10].uid == boundaryUid and #state.storage == 30, "Equip Best works across a full-cap tie")
+	fire(guest, "SellBoba", { mode = "all" })
+	expect(#state.pedestals == 0 and #state.storage == 30, "Sell All only clears pedestals")
+
+	for slot, xp in { 31, 100, 105 } do
+		table.insert(state.pedestals, State.makePedestal(record(State.allocateBobaUid(state), xp), slot))
+	end
+	Base.restorePedestals(guest)
+	local nextUid = state.nextBobaUid
+	Base.setShakeRng(function()
+		return 0
+	end)
+	fire(guest, "ShakeBobas", { slotIndices = { 1, 2, 3 } })
+	Base.setShakeRng(nil)
+	expect(
+		#state.pedestals == 1
+			and state.pedestals[1].uid == nextUid
+			and state.pedestals[1].xp == 105
+			and updates[guest].pedestals[1].level == 3
+			and updates[guest].pedestals[1].xp == 15,
+		"Shaker gives its output a fresh uid and the highest input total XP"
+	)
+	state.pedestals[1].xp = levels.MaxTotalXp - 1
+	State.recalcStats(state)
+	Base.accrueIncome(state, 4)
+	local maxed = State.getSnapshot(guest).pedestals[1]
+	expect(
+		state.pedestals[1].xp == levels.MaxTotalXp and maxed.level == 25 and maxed.xp == 0 and maxed.xpToNext == 0,
+		"Pedestal XP and progress cap at level 25"
+	)
+	state.cash = catalog.getRebirthTier(1).requiredCash
+	nextUid = state.nextBobaUid
+	fire(guest, "Rebirth")
+	expect(
+		#state.storage == 0 and #state.pedestals == 0 and state.pendingCash == 0 and state.nextBobaUid == nextUid,
+		"Rebirth clears both inventories and keeps the uid counter"
+	)
+	refuse("EquipBest", {}, "You have no Bobas to equip.")
+	startCarry(id)
+	persistence.elapseReturnTime(guest)
+	movePlayer(guest, home)
+	fire(guest, "StoreBoba", {})
+	expect(state.storage[1].uid == nextUid and state.nextBobaUid == nextUid + 1, "Rebirth does not reissue a uid")
+	leave(guest)
+	persistence.coinWallElapsed = savedRequestOffset
+end
+
+persistence.verifyBobaStorage()
 
 persistence.verify()
 

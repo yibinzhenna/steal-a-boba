@@ -1,11 +1,17 @@
 --!strict
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local BobaLevels = require(ReplicatedStorage.Shared.BobaLevels)
 local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 
+local PlayerStates = require(script.Parent.PlayerStateService)
+
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
-type StateService = typeof(require(script.Parent.PlayerStateService))
-type PlayerState = typeof(require(script.Parent.PlayerStateService).createState())
+type StateService = typeof(PlayerStates)
+type PlayerState = PlayerStates.PlayerState
+type OwnedBoba = PlayerStates.OwnedBoba
+type Pedestal = PlayerStates.Pedestal
+type StoredBoba = PlayerStates.StoredBoba
 type Effect = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog).Effects[1])
 type BobaVisuals = {
 	cloneBoba: (string, string) -> Model?,
@@ -28,6 +34,7 @@ type ShakeSelection = {
 	count: number,
 	targetSlot: number,
 	highestMutationIndex: number,
+	xp: number,
 	bobaId: string,
 	effect: string?,
 }
@@ -89,9 +96,22 @@ local function getSlotIndex(slot: unknown): number?
 	return nil
 end
 
+function BaseService.isSlotAvailable(_state: PlayerState, slot: number): boolean
+	return getSlotIndex(slot) ~= nil
+end
+
+local function findFreeSlot(state: PlayerState): number?
+	for slot = 1, SLOT_COUNT do
+		if BaseService.isSlotAvailable(state, slot) and not isOccupied(state, slot) then
+			return slot
+		end
+	end
+	return nil
+end
+
 local function refreshPlacePrompts(base: Base, state: PlayerState?)
 	for slot, prompt in base.placePrompts do
-		prompt.Enabled = state ~= nil and not isOccupied(state, slot)
+		prompt.Enabled = state ~= nil and BaseService.isSlotAvailable(state, slot) and not isOccupied(state, slot)
 	end
 end
 
@@ -106,6 +126,9 @@ function BaseService.canDeposit(
 		if not getSlotIndex(slotIndex) then
 			return nil, "Choose a pedestal from 1 to 10."
 		end
+		if not BaseService.isSlotAvailable(state, slotIndex) then
+			return nil, "That pedestal is unavailable."
+		end
 		if isOccupied(state, slotIndex) then
 			return nil, "That pedestal is occupied."
 		end
@@ -119,35 +142,46 @@ function BaseService.canDeposit(
 	if playerState.isOnRunway(playerZ, safeZoneZ) or not (distance <= DEPOSIT_DISTANCE) then
 		return nil, "Bring your Boba back to your own cafe and place it on a pedestal."
 	end
-	if slotIndex then
-		return slotIndex, nil
-	end
-	for slot = 1, SLOT_COUNT do
-		if not isOccupied(state, slot) then
-			return slot, nil
-		end
-	end
-	return nil, "Your pedestals are full."
+	local slot = slotIndex or findFreeSlot(state)
+	return slot, if slot then nil else "Your pedestals are full."
 end
 
-function BaseService.depositState(state: PlayerState, slot: number)
-	local carrying = assert(state.carrying, "Deposit requires a carried Boba")
-	table.insert(state.pedestals, {
-		slot = slot,
+local function takeCarriedBoba(state: PlayerState): OwnedBoba
+	local carrying = assert(state.carrying, "Expected a carried Boba")
+	local boba = {
+		uid = playerState.allocateBobaUid(state),
 		bobaId = carrying.bobaId,
 		mutation = carrying.mutation,
 		effect = carrying.effect,
-		incomePerSec = 0,
-	})
-	state.discovered[carrying.bobaId .. ":" .. carrying.mutation] = true
-	state.tutorialDone = true
+		xp = 0,
+	}
+	state.discovered[boba.bobaId .. ":" .. boba.mutation] = true
 	state.carrying = nil
+	return boba
+end
+
+function BaseService.depositState(state: PlayerState, slot: number): Pedestal
+	local pedestal = playerState.makePedestal(takeCarriedBoba(state), slot)
+	table.insert(state.pedestals, pedestal)
+	state.tutorialDone = true
 	playerState.recalcStats(state)
+	return pedestal
 end
 
 function BaseService.accrueIncome(state: PlayerState, seconds: number, eventId: string?)
-	-- Earnings accumulate in a pending bank until the player collects whole cash.
+	-- Pay the elapsed interval at its existing rate, then advance pedestal XP.
 	state.pendingCash += state.incomePerSec * EventCatalog.getIncomeMultiplier(eventId) * seconds
+	local leveledUp = false
+	for _, pedestal in state.pedestals do
+		if pedestal.xp < BobaLevels.MaxTotalXp then
+			local previousLevel = BobaLevels.levelFromTotalXp(pedestal.xp)
+			pedestal.xp = math.min(BobaLevels.MaxTotalXp, pedestal.xp + seconds * BobaLevels.XpPerSecond)
+			leveledUp = leveledUp or BobaLevels.levelFromTotalXp(pedestal.xp) > previousLevel
+		end
+	end
+	if leveledUp then
+		playerState.recalcStats(state)
+	end
 end
 
 function BaseService.formatPendingCash(pendingCash: number): (string, boolean)
@@ -195,6 +229,7 @@ function BaseService.rebirthState(state: PlayerState): (boolean, string)
 	state.cash = 0
 	state.pendingCash = 0
 	table.clear(state.pedestals)
+	table.clear(state.storage)
 	state.rebirthLevel = tier.tier
 	playerState.recalcStats(state)
 	return true, "Rebirth complete! Your income multiplier is " .. tier.cashMultiplier .. "x."
@@ -361,14 +396,8 @@ local function cloneCustomer(slot: number, anchor: BasePart): Model?
 	return customer
 end
 
-local function spawnPlacedBoba(
-	player: Player,
-	base: Base,
-	slot: number,
-	bobaId: string,
-	mutation: string,
-	effect: string?
-)
+local function spawnPlacedBoba(player: Player, base: Base, pedestal: Pedestal)
+	local slot = pedestal.slot
 	local anchor = base.anchors[slot]
 	if not anchor then
 		return
@@ -377,9 +406,9 @@ local function spawnPlacedBoba(
 	placed[player] = slots
 	local visuals: { Model } = {}
 	slots[slot] = visuals
-	local model = bobaVisuals.cloneBoba(bobaId, mutation)
+	local model = bobaVisuals.cloneBoba(pedestal.bobaId, pedestal.mutation)
 	if not model then
-		local visual = bobaVisuals.attachBobaEffect(anchor, effect)
+		local visual = bobaVisuals.attachBobaEffect(anchor, pedestal.effect)
 		if visual then
 			table.insert(visuals, visual)
 		end
@@ -394,7 +423,7 @@ local function spawnPlacedBoba(
 	end
 	model:PivotTo(if cupAnchor and cupAnchor:IsA("BasePart") then cupAnchor.CFrame else anchor.CFrame)
 	model:SetAttribute("PedestalSlot", slot)
-	bobaVisuals.attachBobaEffect(model, effect)
+	bobaVisuals.attachBobaEffect(model, pedestal.effect)
 	model.Parent = placedBobas
 	table.insert(visuals, model)
 end
@@ -409,24 +438,32 @@ function BaseService.restorePedestals(player: Player)
 	if base then
 		clearPlaced(player)
 		for _, pedestal in state.pedestals do
-			spawnPlacedBoba(player, base, pedestal.slot, pedestal.bobaId, pedestal.mutation, pedestal.effect)
+			spawnPlacedBoba(player, base, pedestal)
 		end
 		refreshPlacePrompts(base, state)
 		updatePendingCashSign(base, state.pendingCash)
 	end
 end
 
+local function canAllocateBobaUid(player: Player, state: PlayerState): boolean
+	if state.nextBobaUid > playerState.MaxBobaUid then
+		playerState.sendToast(player, "Your cafe can't assign another Boba ID.", "warning")
+		return false
+	end
+	return true
+end
+
 local function placeBoba(player: Player, state: PlayerState, base: Base, slot: number)
 	local carrying = state.carrying
-	if not carrying then
+	if not carrying or not canAllocateBobaUid(player, state) then
 		return
 	end
 	bobaVisuals.revealCarriedEffect(player)
 	if not state.carrying then
 		return
 	end
-	spawnPlacedBoba(player, base, slot, carrying.bobaId, carrying.mutation, carrying.effect)
-	BaseService.depositState(state, slot)
+	local pedestal = BaseService.depositState(state, slot)
+	spawnPlacedBoba(player, base, pedestal)
 	bobaVisuals.clearCarriedVisual(player)
 	refreshPlacePrompts(base, state)
 	local effectAnchor = base.anchors[slot] or base.collectZone
@@ -441,8 +478,12 @@ end
 
 local function getPlazaBase(player: Player): (PlayerState?, Base?)
 	local state = playerState.getState(player)
+	if not state or not playerState.isReady(player) then
+		return nil, nil
+	end
 	local root = playerState.getLivingRoot(player)
-	if not state or not playerState.isReady(player) or not root then
+	if not root then
+		playerState.sendToast(player, "Wait until you respawn to manage your Bobas.", "warning")
 		return nil, nil
 	end
 	if playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
@@ -454,6 +495,13 @@ local function getPlazaBase(player: Player): (PlayerState?, Base?)
 		playerState.sendToast(player, "You need a cafe base first.", "warning")
 	end
 	return state, base
+end
+
+local function creditSale(player: Player, state: PlayerState, price: number)
+	price *= EventCatalog.getSellMultiplier(playerState.getActiveEvent())
+	state.cash += price
+	playerState.sendToast(player, "Sold for $" .. price .. "!", "success")
+	playerState.syncPlayer(player)
 end
 
 function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
@@ -505,16 +553,227 @@ function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
 		playerState.sendToast(player, "Choose which Boba to sell.", "warning")
 		return
 	end
-	price *= EventCatalog.getSellMultiplier(playerState.getActiveEvent())
-	state.cash += price
 	playerState.recalcStats(state)
 	if mode == "carried" then
 		playerState.applyWalkSpeed(player)
 	else
 		refreshPlacePrompts(base, state)
 	end
-	playerState.sendToast(player, "Sold for $" .. price .. "!", "success")
+	creditSale(player, state, price)
+end
+
+local function getInventoryUid(player: Player, payload: { [string]: unknown }, allowSlot: boolean): number?
+	for key in payload do
+		if key ~= "uid" and not (allowSlot and key == "slotIndex") then
+			playerState.sendToast(player, "That request didn't work. Try again!", "warning")
+			return nil
+		end
+	end
+	local uid = playerState.getBobaUid(payload.uid)
+	if not uid then
+		playerState.sendToast(player, "Choose a valid Boba ID.", "warning")
+	end
+	return uid
+end
+
+local function findBobaByUid(bobas: { StoredBoba } | { Pedestal }, uid: number): number?
+	for index = 1, #bobas do
+		if bobas[index].uid == uid then
+			return index
+		end
+	end
+	return nil
+end
+
+local function finishInventoryChange(player: Player, state: PlayerState, base: Base, message: string)
+	playerState.recalcStats(state)
+	refreshPlacePrompts(base, state)
+	playerState.applyWalkSpeed(player)
+	playerState.sendToast(player, message, "success")
 	playerState.syncPlayer(player)
+end
+
+function BaseService.storeBoba(player: Player, payload: { [string]: unknown })
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	if #state.storage >= playerState.StorageCap then
+		playerState.sendToast(player, "Your Boba storage is full.", "warning")
+		return
+	end
+	if next(payload) == nil then
+		if not state.carrying then
+			playerState.sendToast(player, "Grab a Boba to store first.", "warning")
+			return
+		end
+		if not canAllocateBobaUid(player, state) then
+			return
+		end
+		bobaVisuals.revealCarriedEffect(player)
+		if not state.carrying then
+			return
+		end
+		table.insert(state.storage, playerState.makeStoredBoba(state, takeCarriedBoba(state)))
+		bobaVisuals.clearCarriedVisual(player)
+	else
+		local uid = getInventoryUid(player, payload, false)
+		if not uid then
+			return
+		end
+		local index = findBobaByUid(state.pedestals, uid)
+		if not index then
+			playerState.sendToast(player, "That Boba isn't on a pedestal.", "warning")
+			return
+		end
+		local pedestal = state.pedestals[index]
+		table.remove(state.pedestals, index)
+		table.insert(state.storage, playerState.makeStoredBoba(state, pedestal))
+		clearPlacedSlot(player, pedestal.slot)
+	end
+	finishInventoryChange(player, state, base, "Boba stored!")
+end
+
+local function equipStoredBoba(player: Player, payload: { [string]: unknown }, swap: boolean)
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	local uid = getInventoryUid(player, payload, true)
+	if not uid then
+		return
+	end
+	local explicitSlot = payload.slotIndex ~= nil or swap
+	local slot = if explicitSlot then getSlotIndex(payload.slotIndex) else findFreeSlot(state)
+	if not slot then
+		local message = if explicitSlot then "Choose a pedestal from 1 to 10." else "Your pedestals are full."
+		playerState.sendToast(player, message, "warning")
+		return
+	end
+	if not BaseService.isSlotAvailable(state, slot) then
+		playerState.sendToast(player, "That pedestal is unavailable.", "warning")
+		return
+	end
+	local storageIndex = findBobaByUid(state.storage, uid)
+	if not storageIndex then
+		playerState.sendToast(player, "That Boba isn't in storage.", "warning")
+		return
+	end
+	local pedestalIndex = findPedestalIndex(state, slot)
+	local boba = state.storage[storageIndex]
+	local pedestal = playerState.makePedestal(boba, slot)
+	if swap then
+		if not pedestalIndex then
+			playerState.sendToast(player, "That pedestal is empty.", "warning")
+			return
+		end
+		state.storage[storageIndex] = playerState.makeStoredBoba(state, state.pedestals[pedestalIndex])
+		state.pedestals[pedestalIndex] = pedestal
+		clearPlacedSlot(player, slot)
+	else
+		if pedestalIndex then
+			playerState.sendToast(player, "That pedestal is occupied.", "warning")
+			return
+		end
+		table.remove(state.storage, storageIndex)
+		table.insert(state.pedestals, pedestal)
+	end
+	spawnPlacedBoba(player, base, pedestal)
+	finishInventoryChange(player, state, base, if swap then "Bobas swapped!" else "Boba equipped!")
+end
+
+function BaseService.equipBoba(player: Player, payload: { [string]: unknown })
+	equipStoredBoba(player, payload, false)
+end
+
+function BaseService.swapBoba(player: Player, payload: { [string]: unknown })
+	equipStoredBoba(player, payload, true)
+end
+
+function BaseService.equipBest(player: Player, payload: { [string]: unknown })
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	if next(payload) ~= nil then
+		playerState.sendToast(player, "That request didn't work. Try again!", "warning")
+		return
+	end
+	local availableSlots = {}
+	for slot = 1, SLOT_COUNT do
+		if BaseService.isSlotAvailable(state, slot) then
+			table.insert(availableSlots, slot)
+		end
+	end
+	if #availableSlots == 0 then
+		playerState.sendToast(player, "You have no available pedestals.", "warning")
+		return
+	end
+	local previous = {}
+	local pedestals = {}
+	local candidates: { StoredBoba } = {}
+	for _, pedestal in state.pedestals do
+		if BaseService.isSlotAvailable(state, pedestal.slot) then
+			previous[pedestal.slot] = pedestal
+			table.insert(candidates, pedestal)
+		else
+			table.insert(pedestals, pedestal)
+		end
+	end
+	for _, boba in state.storage do
+		table.insert(candidates, boba)
+	end
+	if #candidates == 0 then
+		playerState.sendToast(player, "You have no Bobas to equip.", "warning")
+		return
+	end
+	table.sort(candidates, function(a, b)
+		if a.incomePerSec == b.incomePerSec then
+			return a.uid < b.uid
+		end
+		return a.incomePerSec > b.incomePerSec
+	end)
+	local storage = {}
+	for index, boba in candidates do
+		local slot = availableSlots[index]
+		if slot then
+			table.insert(pedestals, playerState.makePedestal(boba, slot))
+		else
+			table.insert(storage, playerState.makeStoredBoba(state, boba))
+		end
+	end
+	state.pedestals, state.storage = pedestals, storage
+	for _, slot in availableSlots do
+		local index = findPedestalIndex(state, slot)
+		local boba = index and state.pedestals[index]
+		local old = previous[slot]
+		if (boba and boba.uid) ~= (old and old.uid) then
+			clearPlacedSlot(player, slot)
+			if boba then
+				spawnPlacedBoba(player, base, boba)
+			end
+		end
+	end
+	finishInventoryChange(player, state, base, "Best Bobas equipped!")
+end
+
+function BaseService.sellStoredBoba(player: Player, payload: { [string]: unknown })
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	local uid = getInventoryUid(player, payload, false)
+	if not uid then
+		return
+	end
+	local index = findBobaByUid(state.storage, uid)
+	if not index then
+		playerState.sendToast(player, "That Boba isn't in storage.", "warning")
+		return
+	end
+	local boba = state.storage[index]
+	table.remove(state.storage, index)
+	creditSale(player, state, catalog.getSellPrice(boba.bobaId, boba.mutation, boba.effect))
 end
 
 function BaseService.setShakeRng(rng: (() -> number)?)
@@ -531,7 +790,7 @@ local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSe
 		return nil, "Choose 3 to 10 pedestals."
 	end
 	local selected: { [number]: boolean } = {}
-	local count, targetSlot, highestMutationIndex = 0, SLOT_COUNT, 0
+	local count, targetSlot, highestMutationIndex, highestXp = 0, SLOT_COUNT, 0, 0
 	local bobaId: string?
 	local highestEffect: Effect?
 	for key, value in list do
@@ -553,6 +812,7 @@ local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSe
 		count += 1
 		targetSlot = math.min(targetSlot, slot)
 		highestMutationIndex = math.max(highestMutationIndex, catalog.getMutationIndex(pedestal.mutation) or 0)
+		highestXp = math.max(highestXp, pedestal.xp)
 		local effect = catalog.getEffect(pedestal.effect)
 		if effect and (not highestEffect or effect.incomeMultiplier > highestEffect.incomeMultiplier) then
 			highestEffect = effect
@@ -566,6 +826,7 @@ local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSe
 		count = count,
 		targetSlot = targetSlot,
 		highestMutationIndex = highestMutationIndex,
+		xp = highestXp,
 		bobaId = bobaId,
 		effect = if highestEffect then highestEffect.id else nil,
 	},
@@ -591,6 +852,9 @@ function BaseService.shakeBobas(player: Player, payload: { [string]: unknown }, 
 		return
 	end
 
+	if not canAllocateBobaUid(player, state) then
+		return
+	end
 	local roll = if rng then rng() elseif shakeRng then shakeRng() else math.random()
 	local bonus = EventCatalog.getShakeBonus(playerState.getActiveEvent())
 	local success = roll < math.min(1, catalog.getShakeSuccessChance(selection.count) + bonus)
@@ -602,14 +866,15 @@ function BaseService.shakeBobas(player: Player, payload: { [string]: unknown }, 
 			clearPlacedSlot(player, slot)
 		end
 	end
-	table.insert(state.pedestals, {
-		slot = targetSlot,
+	local pedestal = playerState.makePedestal({
+		uid = playerState.allocateBobaUid(state),
+		xp = selection.xp,
 		bobaId = bobaId,
 		mutation = result,
 		effect = selection.effect,
-		incomePerSec = 0,
-	})
-	spawnPlacedBoba(player, base, targetSlot, bobaId, result, selection.effect)
+	}, targetSlot)
+	table.insert(state.pedestals, pedestal)
+	spawnPlacedBoba(player, base, pedestal)
 	refreshPlacePrompts(base, state)
 	playerState.recalcStats(state)
 	if success then
@@ -733,6 +998,7 @@ local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): P
 			or not playerState.isReady(player)
 			or state.baseId ~= id
 			or not state.carrying
+			or not BaseService.isSlotAvailable(state, slot)
 			or isOccupied(state, slot)
 		then
 			return

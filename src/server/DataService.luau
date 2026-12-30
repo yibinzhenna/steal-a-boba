@@ -1,11 +1,15 @@
 --!strict
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local BobaLevels = require(ReplicatedStorage.Shared.BobaLevels)
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 
-type PlayerState = typeof(require(script.Parent.PlayerStateService).createState())
-type SavedPedestal = { slot: number, bobaId: string, mutation: string, effect: string? }
+local PlayerStates = require(script.Parent.PlayerStateService)
+
+type PlayerState = PlayerStates.PlayerState
+type SavedBoba = PlayerStates.OwnedBoba
+type SavedPedestal = SavedBoba & { slot: number }
 type RawTable = { [any]: unknown }
 
 export type SaveData = {
@@ -16,6 +20,8 @@ export type SaveData = {
 	rebirthLevel: number,
 	unlockedZone: number,
 	pedestals: { SavedPedestal },
+	storage: { SavedBoba },
+	nextBobaUid: number,
 	discovered: { [string]: boolean },
 	tutorialDone: boolean,
 	trapCharges: number,
@@ -103,33 +109,100 @@ function DataService.migrate(raw: unknown): RawTable
 	return record
 end
 
+local function sanitizeBoba(entry: RawTable): SavedBoba?
+	local bobaId, mutation = entry.bobaId, entry.mutation
+	if not validBoba(bobaId, mutation) then
+		return nil
+	end
+	local effect = Catalog.getEffect(entry.effect)
+	local xp = nonnegative(entry.xp) or 0
+	return {
+		uid = PlayerStates.getBobaUid(entry.uid) or 0,
+		bobaId = bobaId :: string,
+		mutation = mutation :: string,
+		effect = if effect then effect.id else nil,
+		xp = math.min(math.floor(xp), BobaLevels.MaxTotalXp),
+	}
+end
+
+local function repairBobaUids(bobas: { SavedBoba }, savedCounter: unknown): number
+	local maxUid = PlayerStates.MaxBobaUid
+	local nextUid = integerInRange(savedCounter, 1, maxUid + 1) or 1
+	local used: { [number]: boolean } = {}
+	for _, boba in bobas do
+		local uid = boba.uid
+		if uid == 0 or used[uid] then
+			boba.uid = 0
+		else
+			used[uid] = true
+			nextUid = math.max(nextUid, uid + 1)
+		end
+	end
+	local unused = 1
+	for _, boba in bobas do
+		if boba.uid == 0 then
+			if nextUid <= maxUid then
+				boba.uid = nextUid
+				nextUid += 1
+			else
+				-- A corrupted profile can already have exhausted the exact integer range.
+				while used[unused] do
+					unused += 1
+				end
+				boba.uid = unused
+				unused += 1
+			end
+			used[boba.uid] = true
+		end
+	end
+	return nextUid
+end
+
 function DataService.sanitize(raw: unknown): SaveData
 	local record = DataService.migrate(raw)
 	local inferUnlock = record.unlockedZone == nil
 	local unlockedZone = integerInRange(record.unlockedZone, 1, #Catalog.Zones) or 1
 	local pedestals: { SavedPedestal } = {}
+	local bobas: { SavedBoba } = {}
 	local occupied: { [number]: boolean } = {}
 	for _, value in asTable(record.pedestals) do
 		local entry = asTable(value)
 		local slot = integerInRange(entry.slot, 1, 10)
-		local bobaId, mutation = entry.bobaId, entry.mutation
-		if slot and not occupied[slot] and validBoba(bobaId, mutation) then
+		if not slot or occupied[slot] then
+			continue
+		end
+		local boba = sanitizeBoba(entry)
+		if boba then
 			occupied[slot] = true
-			if inferUnlock then
-				unlockedZone = math.max(unlockedZone, getBobaZoneIndex(bobaId :: string))
-			end
-			local effect = Catalog.getEffect(entry.effect)
-			table.insert(pedestals, {
-				slot = slot,
-				bobaId = bobaId :: string,
-				mutation = mutation :: string,
-				effect = if effect then effect.id else nil,
-			})
+			local pedestal = boba :: SavedPedestal
+			pedestal.slot = slot
+			table.insert(pedestals, pedestal)
 		end
 	end
 	table.sort(pedestals, function(a, b)
 		return a.slot < b.slot
 	end)
+	for _, pedestal in pedestals do
+		table.insert(bobas, pedestal)
+	end
+
+	local storage: { SavedBoba } = {}
+	for _, value in asTable(record.storage) do
+		local boba = sanitizeBoba(asTable(value))
+		if boba then
+			table.insert(storage, boba)
+			table.insert(bobas, boba)
+			if #storage == PlayerStates.StorageCap then
+				break
+			end
+		end
+	end
+	local nextBobaUid = repairBobaUids(bobas, record.nextBobaUid)
+	if inferUnlock then
+		for _, boba in bobas do
+			unlockedZone = math.max(unlockedZone, getBobaZoneIndex(boba.bobaId))
+		end
+	end
 
 	local discovered: { [string]: boolean } = {}
 	for key, value in asTable(record.discovered) do
@@ -170,6 +243,8 @@ function DataService.sanitize(raw: unknown): SaveData
 		rebirthLevel = integerInRange(record.rebirthLevel, 0, #Catalog.RebirthTiers - 1) or 0,
 		unlockedZone = unlockedZone,
 		pedestals = pedestals,
+		storage = storage,
+		nextBobaUid = nextBobaUid,
 		discovered = discovered,
 		tutorialDone = record.tutorialDone == true,
 		trapCharges = if record.trapCharges == nil
@@ -204,14 +279,13 @@ local function applyProfile(state: PlayerState, profile: SaveData)
 	state.settings = table.clone(profile.settings)
 	state.pedestals = {}
 	for _, entry in profile.pedestals do
-		table.insert(state.pedestals, {
-			slot = entry.slot,
-			bobaId = entry.bobaId,
-			mutation = entry.mutation,
-			effect = entry.effect,
-			incomePerSec = 0,
-		})
+		table.insert(state.pedestals, PlayerStates.makePedestal(entry, entry.slot))
 	end
+	state.storage = {}
+	for _, boba in profile.storage do
+		table.insert(state.storage, PlayerStates.makeStoredBoba(state, boba))
+	end
+	state.nextBobaUid = profile.nextBobaUid
 end
 
 local function equal(a: unknown, b: unknown): boolean
