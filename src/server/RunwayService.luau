@@ -46,13 +46,14 @@ type Pickup = {
 	pad: BasePart?,
 }
 
-type CarriedVisual = { character: Model, tool: Tool, handle: BasePart }
+type CarriedVisual = { character: Model, tool: Tool, handle: BasePart, cup: Model, effect: Model? }
 
 local GRAB_DISTANCE = 12
 local BONK_DISTANCE = 8
 local BONK_COOLDOWN = 1.5
 local BONK_LOCKOUT = 1.5
 local SPAWN_INTERVAL = 6
+local REVEAL_INTERVAL = 0.1
 local NORMAL_SECONDS = 240
 local RUSH_SECONDS = 60
 local MAX_ZONE_PICKUPS = 3
@@ -63,6 +64,8 @@ local playerState: StateService
 local map: Instance
 local activeBobas: Folder
 local assets: Instance
+local effectRevealed: RemoteEvent
+local effectWeld: WeldConstraint
 local rushHourSign: Instance?
 local swingAtBarista: ((Vector3, number, number) -> boolean)?
 local players: Players
@@ -378,7 +381,8 @@ local function spawnPickup(
 	mutation: string,
 	frame: CFrame,
 	pad: BasePart?,
-	replacement: Pickup?
+	replacement: Pickup?,
+	effect: string?
 ): boolean
 	local model = RunwayService.cloneBoba(bobaId, mutation)
 	if not model then
@@ -394,7 +398,7 @@ local function spawnPickup(
 	model:PivotTo(frame)
 	addRarityBeam(model, bobaId)
 	pickups[id] = {
-		carrying = { bobaId = bobaId, mutation = mutation, pickupId = id },
+		carrying = { bobaId = bobaId, mutation = mutation, pickupId = id, effect = effect },
 		model = model,
 		zone = zone,
 		claimed = false,
@@ -503,12 +507,108 @@ local function scaleCarriedBoba(model: Model)
 	end
 end
 
-local function createCarriedVisual(model: Model, carrying: Carrying, character: Model, frame: CFrame): CarriedVisual
+local function weldEffectPart(part0: BasePart, part1: BasePart)
+	local weld = effectWeld:Clone()
+	weld.Part0 = part0
+	weld.Part1 = part1
+	weld.Parent = part1
+end
+
+function RunwayService.attachBobaEffect(target: Model | BasePart, effectId: string?, held: boolean?): Model?
+	local entry = catalog.getEffect(effectId)
+	if not entry then
+		return nil
+	end
+	local folder = assets:FindFirstChild("BobaEffects")
+	local template = folder and folder:FindFirstChild(entry.vfxName)
+	if not template or not template:IsA("Model") or not template.Archivable then
+		return nil
+	end
+	local mount: BasePart?
+	if target:IsA("Model") then
+		local shell = target:FindFirstChild("CupShell", true)
+		mount = if shell and shell:IsA("BasePart") then shell else target.PrimaryPart
+	else
+		mount = target
+	end
+	if not mount then
+		return nil
+	end
+
+	local effect = template:Clone()
+	local root = effect:FindFirstChild("Root", true)
+	if not root or not root:IsA("BasePart") then
+		effect:Destroy()
+		return nil
+	end
+	local parts: { BasePart } = {}
+	for _, instance in effect:GetDescendants() do
+		if instance:IsA("LuaSourceContainer") or instance:IsA("JointInstance") or instance:IsA("WeldConstraint") then
+			instance:Destroy()
+		elseif instance:IsA("BasePart") then
+			instance.Anchored = false
+			instance.CanCollide = false
+			instance.CanTouch = false
+			instance.CanQuery = false
+			instance.Massless = true
+			table.insert(parts, instance)
+		end
+	end
+	-- The held cup is already scaled. Match it before creating welds at the final offsets.
+	if held then
+		scaleCarriedBoba(effect)
+	end
+	effect:PivotTo(if target:IsA("Model") then target:GetPivot() else target.CFrame)
+	for _, part in parts do
+		if part ~= root then
+			weldEffectPart(root, part)
+		end
+	end
+	weldEffectPart(mount, root)
+	effect.Parent = target
+	return effect
+end
+
+local function carriedToolName(carrying: Carrying): string
 	local boba = assert(catalog.getBoba(carrying.bobaId))
-	local tool = Instance.new("Tool")
-	tool.Name = if carrying.mutation == "Normal"
+	local name = if carrying.mutation == "Normal"
 		then boba.name
 		else string.format("[%s] %s", carrying.mutation, boba.name)
+	return if carrying.revealed and carrying.effect then carrying.effect .. " " .. name else name
+end
+
+local function refreshCarriedEffect(player: Player, carrying: Carrying)
+	local visual = carriedVisuals[player]
+	if visual then
+		if visual.effect then
+			visual.effect:Destroy()
+		end
+		visual.effect = RunwayService.attachBobaEffect(visual.cup, carrying.effect, true)
+		visual.tool.Name = carriedToolName(carrying)
+	end
+end
+
+function RunwayService.revealCarriedEffect(player: Player): boolean
+	local state = playerState.getState(player)
+	local carrying = state and state.carrying
+	local effect = carrying and carrying.effect
+	if not carrying or not effect or carrying.revealed then
+		return false
+	end
+	local root = playerState.getLivingRoot(player)
+	if not root or playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
+		return false
+	end
+	carrying.revealed = true
+	refreshCarriedEffect(player, carrying)
+	playerState.syncPlayer(player)
+	effectRevealed:FireClient(player, { bobaId = carrying.bobaId, mutation = carrying.mutation, effect = effect })
+	return true
+end
+
+local function createCarriedVisual(model: Model, carrying: Carrying, character: Model, frame: CFrame): CarriedVisual
+	local tool = Instance.new("Tool")
+	tool.Name = carriedToolName(carrying)
 	tool.CanBeDropped = false
 	tool.RequiresHandle = true
 	tool:SetAttribute("CarriedBobaTool", true)
@@ -545,7 +645,7 @@ local function createCarriedVisual(model: Model, carrying: Carrying, character: 
 		end
 	end
 	model.Parent = tool
-	return { character = character, tool = tool, handle = handle }
+	return { character = character, tool = tool, handle = handle, cup = model }
 end
 
 local function clearCarriedTools(container: Instance?)
@@ -588,6 +688,37 @@ local function findPickup(payload: string | Instance): Pickup?
 		end
 	end
 	return nil
+end
+
+function RunwayService.setEffectOnPickup(pickupIdOrModel: string | Instance, effectId: string?): boolean
+	if effectId ~= nil and not catalog.getEffect(effectId) then
+		return false
+	end
+	local pickup = findPickup(pickupIdOrModel)
+	if not pickup or pickup.claimed or pickup.model.Parent ~= activeBobas then
+		return false
+	end
+	pickup.carrying.effect = effectId
+	return true
+end
+
+function RunwayService.setEffectOnCarried(player: Player, effectId: string?): boolean
+	if effectId ~= nil and not catalog.getEffect(effectId) then
+		return false
+	end
+	local state = playerState.getState(player)
+	local carrying = state and state.carrying
+	if not carrying then
+		return false
+	end
+	carrying.effect = effectId
+	if carrying.revealed then
+		refreshCarriedEffect(player, carrying)
+	end
+	if not RunwayService.revealCarriedEffect(player) then
+		playerState.syncPlayer(player)
+	end
+	return true
 end
 
 function RunwayService.grab(player: Player, payload: string | Instance)
@@ -638,7 +769,9 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	end
 	playerState.recalcStats(state)
 	playerState.applyWalkSpeed(player)
-	playerState.syncPlayer(player)
+	if not RunwayService.revealCarriedEffect(player) then
+		playerState.syncPlayer(player)
+	end
 	playerState.sendToast(player, "Place your Boba on an empty pedestal at your cafe.", "success")
 end
 
@@ -744,14 +877,15 @@ function RunwayService.dropCarriedBoba(
 		local cap = math.clamp(#zone.pads, 1, MAX_ZONE_PICKUPS)
 		local replacement = occupant or (if count >= cap then oldestDropped or oldest else nil)
 		local frame = if pad then padTop(pad) else origin.cframe
-		spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, pad, replacement)
+		spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, pad, replacement, carrying.effect)
 	else
 		local zone, frame = dropSpot(position)
 		if zone and frame then
 			local count, oldest = zonePopulation(zone)
 			local cap = math.clamp(#zone.pads, 1, MAX_ZONE_PICKUPS)
 			-- When full, free space for the drop by recycling a pad pickup first.
-			spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, if count >= cap then oldest else nil)
+			local replacement = if count >= cap then oldest else nil
+			spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, replacement, carrying.effect)
 		end
 	end
 
@@ -932,13 +1066,17 @@ function RunwayService.init(
 	stateService: StateService,
 	worldMap: Instance,
 	assetRoot: Instance,
-	pickupFolder: Folder
+	pickupFolder: Folder,
+	revealRemote: RemoteEvent
 )
 	catalog = bobaCatalog
 	playerState = stateService
 	map = worldMap
 	assets = assetRoot
 	activeBobas = pickupFolder
+	effectRevealed = revealRemote
+	-- Reveals can run from the safe-zone poll. Clone welds from this template.
+	effectWeld = Instance.new("WeldConstraint")
 	rushHourSign = nil
 	players = game:GetService("Players")
 
@@ -967,6 +1105,14 @@ function RunwayService.init(
 	end)
 	updateRushHourSign(NORMAL_SECONDS, false)
 	fillZones(false)
+	task.spawn(function()
+		while true do
+			task.wait(REVEAL_INTERVAL)
+			for player in carriedVisuals do
+				RunwayService.revealCarriedEffect(player)
+			end
+		end
+	end)
 	task.spawn(function()
 		local lastSpawn = cycleStartedAt
 		local wasRushHour = false

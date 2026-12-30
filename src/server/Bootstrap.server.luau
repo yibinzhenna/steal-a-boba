@@ -52,7 +52,7 @@ local assets = assert(ReplicatedStorage:FindFirstChild("Assets"))
 
 PlayerState.init(Catalog, getRemote("StateSync"), getRemote("Toast"))
 Base.init(Catalog, PlayerState, Runway, map, placedBobas)
-Runway.init(Catalog, PlayerState, map, assets, activeBobas)
+Runway.init(Catalog, PlayerState, map, assets, activeBobas, getRemote("EffectRevealed"))
 Gear.init(PlayerState, map, assets, activeTraps, Runway.getTrapFloor)
 Runway.setBaristaSwing(Baristas.init(Catalog, PlayerState, Runway, map, assets, activeBaristas, Gear.consumeTrapAt))
 local data = DataService.new()

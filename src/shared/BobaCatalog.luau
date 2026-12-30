@@ -22,6 +22,7 @@ export type Boba = {
 }
 
 export type Mutation = { id: string, incomeMultiplier: number, color: Color3, vfxName: string? }
+export type Effect = { id: string, incomeMultiplier: number, color: Color3, vfxName: string }
 export type SpeedLevel = { level: number, cost: number, walkSpeed: number }
 export type RebirthTier = { tier: number, requiredCash: number, cashMultiplier: number }
 
@@ -112,6 +113,13 @@ local Mutations: { Mutation } = {
 	{ id = "Galaxy", incomeMultiplier = 5, color = rgb(134, 107, 235), vfxName = "Mutation_Galaxy" },
 }
 
+local Effects: { Effect } = {
+	{ id = "Fizzy", incomeMultiplier = 1.25, color = rgb(134, 225, 79), vfxName = "Effect_Fizzy" },
+	{ id = "Frosty", incomeMultiplier = 2, color = rgb(167, 227, 255), vfxName = "Effect_Frosty" },
+	{ id = "Spicy", incomeMultiplier = 3, color = rgb(235, 66, 54), vfxName = "Effect_Spicy" },
+	{ id = "Stormy", incomeMultiplier = 4.5, color = rgb(255, 214, 71), vfxName = "Effect_Stormy" },
+}
+
 local SpeedLevels: { SpeedLevel } = {
 	{ level = 1, cost = 0, walkSpeed = 16 },
 	{ level = 2, cost = 100, walkSpeed = 18 },
@@ -132,6 +140,7 @@ local bobasById: { [string]: Boba } = {}
 local bobasByZone: { [string]: { Boba } } = {}
 local bobasByRarity: { [string]: { Boba } } = {}
 local mutationsById: { [string]: Mutation } = {}
+local effectsById: { [string]: Effect } = {}
 local emptyBobas: { Boba } = table.freeze({})
 
 for _, zone in Zones do
@@ -153,6 +162,10 @@ end
 for _, mutation in Mutations do
 	table.freeze(mutation)
 	mutationsById[mutation.id] = mutation
+end
+for _, effect in Effects do
+	table.freeze(effect)
+	effectsById[effect.id] = effect
 end
 for _, speedLevel in SpeedLevels do
 	table.freeze(speedLevel)
@@ -186,13 +199,22 @@ local function getMutation(id: string): Mutation?
 	return mutationsById[id]
 end
 
-local function getSellPrice(bobaId: unknown, mutationId: unknown): number
+local function getEffect(id: unknown): Effect?
+	return if type(id) == "string" then effectsById[id] else nil
+end
+
+local function combinedMultiplier(mutation: Mutation?, effectId: string?): number
+	local effect = getEffect(effectId)
+	return (if mutation then mutation.incomeMultiplier else 1) + (if effect then effect.incomeMultiplier - 1 else 0)
+end
+
+local function getSellPrice(bobaId: unknown, mutationId: unknown, effectId: string?): number
 	local boba = if type(bobaId) == "string" then getBoba(bobaId) else nil
 	if not boba then
 		return 0
 	end
 	local mutation = if type(mutationId) == "string" then getMutation(mutationId) else nil
-	local multiplier = if mutation then mutation.incomeMultiplier else 1
+	local multiplier = combinedMultiplier(mutation, effectId)
 	return math.max(10, math.floor(boba.baseIncome * multiplier * 12))
 end
 
@@ -234,12 +256,12 @@ local function getRebirthTier(tier: number): RebirthTier?
 	return RebirthTiers[tier + 1]
 end
 
-local function computeIncome(bobaId: string, mutationId: string, rebirthTier: number): number?
+local function computeIncome(bobaId: string, mutationId: string, rebirthTier: number, effectId: string?): number?
 	local boba = getBoba(bobaId)
 	local mutation = getMutation(mutationId)
 	local rebirth = getRebirthTier(rebirthTier)
 	if boba and mutation and rebirth then
-		return boba.baseIncome * mutation.incomeMultiplier * rebirth.cashMultiplier
+		return boba.baseIncome * combinedMultiplier(mutation, effectId) * rebirth.cashMultiplier
 	end
 	return nil
 end
@@ -249,6 +271,7 @@ return table.freeze({
 	Bobas = table.freeze(Bobas),
 	Rarities = table.freeze(Rarities),
 	Mutations = table.freeze(Mutations),
+	Effects = table.freeze(Effects),
 	SpeedLevels = table.freeze(SpeedLevels),
 	RebirthTiers = table.freeze(RebirthTiers),
 	getBoba = getBoba,
@@ -256,6 +279,7 @@ return table.freeze({
 	getBobasByZone = getBobasByZone,
 	getBobasByRarity = getBobasByRarity,
 	getMutation = getMutation,
+	getEffect = getEffect,
 	getSellPrice = getSellPrice,
 	getMutationIndex = getMutationIndex,
 	getNextMutation = getNextMutation,

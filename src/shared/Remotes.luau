@@ -15,6 +15,7 @@ local Definitions: { [string]: RemoteClass } = {
 	UpdateSetting = "RemoteEvent",
 	Rebirth = "RemoteEvent",
 	StateSync = "RemoteEvent",
+	EffectRevealed = "RemoteEvent",
 	Toast = "RemoteEvent",
 }
 table.freeze(Definitions)
