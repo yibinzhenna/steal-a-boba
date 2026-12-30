@@ -2061,7 +2061,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			and gearContent.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
 		"GearShop must scroll vertically to fit its cards"
 	)
-	hud.update(normalize({ cash = 500000, ownedGear = { BobaStrawBat = true, TapiocaTrap = true } }))
+	hud.update(normalize({ cash = 500000, trapCharges = 2, ownedGear = { BobaStrawBat = true, TapiocaTrap = false } }))
 	local batCard = query(gearContent, "Name", "BobaStrawBat")
 	local trapCard = query(gearContent, "Name", "TapiocaTrap")
 	for _, hit in
@@ -2072,8 +2072,12 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	do
 		checkReadable(query(hit[1], "Text", hit[2]))
 		checkReadable(query(hit[1], "Text", hit[3]))
-		query(hit[1], "Text", "Owned")
 	end
+	query(batCard, "Text", "Owned")
+	local trapCount = query(trapCard, "Text", "2/3")
+	local trapButton = query(trapCard, "Text", "Buy $250")
+	checkReadable(trapCount)
+	checkReadable(trapButton)
 	local shoes = gearCatalog.getShoes()
 	local shoeNames = { "Sneakers", "Running Shoes", "Rocket Boots", "Galaxy Kicks", "Comet Kicks", "Boba Blitz" }
 	local prices = { "Buy $1.5K", "Buy $15K", "Buy $30K", "Buy $60K", "Buy $120K", "Buy $500K" }
@@ -2094,7 +2098,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			buttonCount += 1
 		end
 	end
-	assert(buttonCount == #shoes + 1, "GearShop must have one button per shoe and the X")
+	assert(buttonCount == #shoes + 2, "GearShop must have one button per shoe, the trap buy button, and the X")
 	local padding = query(gearContent, "ClassName", "UIPadding")
 	local canvas = {
 		x = gearWindow.x + padding.PaddingLeft.Offset,
@@ -2105,6 +2109,17 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			- gearContent.ScrollBarThickness,
 		height = gearWindow.height,
 	}
+	local trapBounds = rect(trapCard, canvas)
+	local trapButtonBounds = rect(trapButton, trapBounds)
+	checkTouchTarget(trapButtonBounds)
+	assert(contains(trapBounds, trapButtonBounds), "Trap buy button must fit its card")
+	for _, caption in { "Tapioca Trap", "2/3", "Slows for 1.2-2s, once per chase" } do
+		local labelBounds = rect(query(trapCard, "Text", caption), trapBounds)
+		assert(
+			contains(trapBounds, labelBounds) and separate(labelBounds, trapButtonBounds) and labelBounds.width >= 120,
+			"Trap text must have room beside the buy button"
+		)
+	end
 	for index, shoe in shoes do
 		local card = query(gearContent, "Name", shoe.id)
 		cards[index] = card
@@ -2152,13 +2167,36 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 				and request.remote == remote
 				and type(request.payload) == "table"
 				and request.payload.gearId == gearId,
-			"shoe button must send the exact " .. remote .. " payload"
+			"gear button must send the exact " .. remote .. " payload"
 		)
 		for key, value in request.payload do
-			assert(expectedPayload[key] == value, "shoe button must send the exact " .. remote .. " payload")
+			assert(expectedPayload[key] == value, "gear button must send the exact " .. remote .. " payload")
 		end
-		assert(button.Text == caption and button.BackgroundColor3 == color, "shoe button must wait for StateSync")
+		assert(button.Text == caption and button.BackgroundColor3 == color, "gear button must wait for StateSync")
 	end
+	assert(
+		trapButton.Size == sneakerButton.Size and trapButton.Position == sneakerButton.Position,
+		"Trap and shoe buy buttons share their size and placement"
+	)
+	clickGear(trapButton, "BuyGear", "TapiocaTrap")
+	for zone, caption in { "Buy $250", "Buy $1K", "Buy $2.5K", "Buy $5K", "Buy $10K" } do
+		hud.update(normalize({ cash = 500000, unlockedZone = zone, trapCharges = 1 }))
+		assert(
+			trapButton.Text == caption and trapButton.BackgroundColor3 == theme.Palette.shop and trapCount.Text == "1/3",
+			"Trap prices follow the unlocked zone"
+		)
+	end
+	hud.update(normalize({ cash = 249, trapCharges = 0 }))
+	assert(
+		trapButton.Text == "Buy $250" and trapButton.BackgroundColor3 == theme.Palette.muted and trapCount.Text == "0/3",
+		"Unaffordable trap charges retain their price and look dimmed"
+	)
+	hud.update(normalize({ cash = 500000, trapCharges = 3 }))
+	assert(trapButton.Text == "FULL" and trapCount.Text == "3/3", "Trap card shows FULL at the cap")
+	local beforeFullClick = #requests.gear
+	trapButton.Activated:Fire()
+	assert(#requests.gear == beforeFullClick, "FULL must not request a purchase")
+
 	for index, shoe in shoes do
 		local button = buttons[index]
 		assert(button.BackgroundColor3 == theme.Palette.shop, "affordable shoes must use the shop color")
@@ -2172,7 +2210,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	)
 	clickGear(sneakerButton, "BuyGear", sneakers)
 	query(batCard, "Text", "Locked")
-	query(trapCard, "Text", "Locked")
+	assert(trapCount.Text == "0/3", "Trap count uses the snapshot charge balance")
 	hud.update(normalize({ ownedGear = { [sneakers] = true } }))
 	assert(sneakerButton.Text == "Equip", "owned shoe must show Equip")
 	clickGear(sneakerButton, "EquipGear", sneakers)
@@ -6691,33 +6729,33 @@ reject(
 )
 reject(
 	"GearModal.luau",
-	'section("Speed Gears", 178)',
-	'Theme.panel(content, "SpeedUpgrade", palette.tile, 12, 3)\n\tsection("Speed Gears", 178)',
+	'section("Speed Gears", 178 + trapExtraHeight)',
+	'Theme.panel(content, "SpeedUpgrade", palette.tile, 12, 3)\n\tsection("Speed Gears", 178 + trapExtraHeight)',
 	"GearShop must contain no Speed Upgrade content"
 )
 reject(
 	"GearModal.luau",
-	'section("Speed Gears", 178)',
-	'Theme.label(content, "Coming Soon!", 22)\n\tsection("Speed Gears", 178)',
+	'section("Speed Gears", 178 + trapExtraHeight)',
+	'Theme.label(content, "Coming Soon!", 22)\n\tsection("Speed Gears", 178 + trapExtraHeight)',
 	"GearShop must contain no Coming Soon"
 )
 reject(
 	"GearModal.luau",
-	'section("Speed Gears", 178)',
-	'game:GetService("MarketplaceService")\n\tsection("Speed Gears", 178)',
+	'section("Speed Gears", 178 + trapExtraHeight)',
+	'game:GetService("MarketplaceService")\n\tsection("Speed Gears", 178 + trapExtraHeight)',
 	"banned text marketplaceservice"
 )
 reject(
 	"GearModal.luau",
 	"requestBuy({ gearId = id })",
 	'button.Text = "Equip"\n\t\t\t\trequestBuy({ gearId = id })',
-	"shoe button must wait for StateSync"
+	"gear button must wait for StateSync"
 )
 reject(
 	"GearModal.luau",
 	"requestEquip({})",
 	"requestEquip({ gearId = id })",
-	"shoe button must send the exact EquipGear payload"
+	"gear button must send the exact EquipGear payload"
 )
 reject(
 	"GearModal.luau",

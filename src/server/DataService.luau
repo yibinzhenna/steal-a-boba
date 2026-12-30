@@ -18,6 +18,7 @@ export type SaveData = {
 	pedestals: { SavedPedestal },
 	discovered: { [string]: boolean },
 	tutorialDone: boolean,
+	trapCharges: number,
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
 	settings: { cameraShake: boolean, gearVisible: boolean },
@@ -171,6 +172,9 @@ function DataService.sanitize(raw: unknown): SaveData
 		pedestals = pedestals,
 		discovered = discovered,
 		tutorialDone = record.tutorialDone == true,
+		trapCharges = if record.trapCharges == nil
+			then GearCatalog.StartingTrapCharges
+			else integerInRange(record.trapCharges, 0, GearCatalog.TrapChargeCap) or 0,
 		ownedGear = ownedGear,
 		equippedShoe = equippedShoe,
 		settings = {
@@ -194,6 +198,7 @@ local function applyProfile(state: PlayerState, profile: SaveData)
 	state.unlockedZone = profile.unlockedZone
 	state.tutorialDone = profile.tutorialDone
 	state.discovered = table.clone(profile.discovered)
+	state.trapCharges = profile.trapCharges
 	state.ownedGear = table.clone(profile.ownedGear)
 	state.equippedShoe = profile.equippedShoe
 	state.settings = table.clone(profile.settings)

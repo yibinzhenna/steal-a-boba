@@ -25,6 +25,8 @@ export type Snapshot = {
 	baseIndex: number?,
 	pedestals: { [number]: boolean },
 	pedestalBobas: { PedestalBoba },
+	unlockedZone: number,
+	trapCharges: number,
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
 	settings: Settings,

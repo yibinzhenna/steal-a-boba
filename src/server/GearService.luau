@@ -47,29 +47,6 @@ local function getShoe(id: unknown)
 	return if gear and gear.kind == "speed" then gear else nil
 end
 
-function GearService.buyGear(player: Player, payload: { [string]: unknown })
-	local state = playerState.getState(player)
-	local root = playerState.getLivingRoot(player)
-	if not state or not playerState.isReady(player) or not root then
-		return
-	end
-	local shoe = getShoe(payload.gearId)
-	if not shoe then
-		playerState.sendToast(player, "Choose a pair of shoes to buy.", "warning")
-	elseif state.ownedGear[shoe.id] then
-		playerState.sendToast(player, "You already own those shoes.", "warning")
-	elseif playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
-		playerState.sendToast(player, "Return to the plaza to buy shoes.", "warning")
-	elseif state.cash < shoe.price then
-		playerState.sendToast(player, "You need " .. shoe.price .. " cash to buy those shoes.", "warning")
-	else
-		state.cash -= shoe.price
-		state.ownedGear[shoe.id] = true
-		playerState.sendToast(player, "Shoes purchased!", "success")
-		playerState.syncPlayer(player)
-	end
-end
-
 function GearService.equipGear(player: Player, payload: { [string]: unknown })
 	local state = playerState.getState(player)
 	if not state or not playerState.isReady(player) then
@@ -162,11 +139,20 @@ local function warnTrapPlacement(player: Player, now: number, message: string)
 	playerState.sendToast(player, message, "warning")
 end
 
+local function updateTrapTool(player: Player, equipped: EquippedTool, charges: number)
+	if charges == 0 then
+		tools[player] = nil
+		equipped.tool:Destroy()
+	else
+		equipped.tool.Name = "Tapioca Trap x" .. charges
+	end
+end
+
 local function placeTrap(player: Player, tool: Tool)
 	local state = playerState.getState(player)
 	local root = playerState.getLivingRoot(player)
 	local equipped = tools[player]
-	if not state or not state.ownedGear[TRAP_ID] or not root or not playerState.isReady(player) then
+	if not state or state.trapCharges <= 0 or not root or not playerState.isReady(player) then
 		return
 	end
 	if not equipped or equipped.tool ~= tool or tool.Parent ~= player.Character then
@@ -208,6 +194,9 @@ local function placeTrap(player: Player, tool: Tool)
 	}
 	traps[player] = trap
 	lastPlaced[player] = now
+	state.trapCharges -= 1
+	updateTrapTool(player, equipped, state.trapCharges)
+	playerState.syncPlayer(player)
 	task.delay(TRAP_LIFETIME, function()
 		if traps[player] == trap then
 			removeTrap(player, trap)
@@ -246,12 +235,13 @@ function GearService.giveTrap(player: Player, character: Model)
 	end
 	local backpack = player:FindFirstChildOfClass("Backpack") or player:WaitForChild("Backpack", 5)
 	local state = playerState.getState(player)
-	if not backpack or player.Character ~= character or not state or not state.ownedGear[TRAP_ID] then
+	if not backpack or player.Character ~= character or not state or state.trapCharges <= 0 then
 		return
 	end
 	local equipped = tools[player]
 	if equipped then
 		if equipped.character == character then
+			updateTrapTool(player, equipped, state.trapCharges)
 			return
 		end
 		GearService.onCharacterRemoving(player, equipped.character)
@@ -274,8 +264,52 @@ function GearService.giveTrap(player: Player, character: Model)
 	tool.Activated:Connect(function()
 		placeTrap(player, tool)
 	end)
+	tool.Name = "Tapioca Trap x" .. state.trapCharges
 	tools[player] = { character = character, tool = tool }
 	tool.Parent = backpack
+end
+
+function GearService.buyGear(player: Player, payload: { [string]: unknown })
+	local state = playerState.getState(player)
+	local root = playerState.getLivingRoot(player)
+	if not state or not playerState.isReady(player) or not root then
+		return
+	end
+	local gearId = payload.gearId
+	if gearId == TRAP_ID then
+		local price = GearCatalog.getTrapChargePrice(state.unlockedZone)
+		if playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
+			playerState.sendToast(player, "Return to the plaza to buy trap charges.", "warning")
+		elseif state.trapCharges >= GearCatalog.TrapChargeCap then
+			playerState.sendToast(player, "Your Tapioca Trap charges are full.", "warning")
+		elseif state.cash < price then
+			playerState.sendToast(player, "You need " .. price .. " cash to buy a trap charge.", "warning")
+		else
+			state.cash, state.trapCharges = state.cash - price, state.trapCharges + 1
+			playerState.sendToast(player, "Trap charge purchased!", "success")
+			playerState.syncPlayer(player)
+			local character = player.Character
+			if character then
+				GearService.giveTrap(player, character)
+			end
+		end
+		return
+	end
+	local shoe = getShoe(gearId)
+	if not shoe then
+		playerState.sendToast(player, "Choose gear to buy.", "warning")
+	elseif state.ownedGear[shoe.id] then
+		playerState.sendToast(player, "You already own those shoes.", "warning")
+	elseif playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
+		playerState.sendToast(player, "Return to the plaza to buy shoes.", "warning")
+	elseif state.cash < shoe.price then
+		playerState.sendToast(player, "You need " .. shoe.price .. " cash to buy those shoes.", "warning")
+	else
+		state.cash -= shoe.price
+		state.ownedGear[shoe.id] = true
+		playerState.sendToast(player, "Shoes purchased!", "success")
+		playerState.syncPlayer(player)
+	end
 end
 
 function GearService.removePlayer(player: Player)

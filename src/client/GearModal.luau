@@ -4,6 +4,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local Theme = require(script.Parent.UITheme)
 local palette = Theme.Palette
+local TRAP_ID = "TapiocaTrap"
 
 export type Payload = { gearId: string? }
 
@@ -37,7 +38,19 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 		return card
 	end
 
+	local function actionButton(card: Frame): TextButton
+		local button = Theme.button(card, "", palette.shop, 19)
+		button.AnchorPoint = Vector2.new(1, 0.5)
+		button.Position = UDim2.new(1, -10, 0.5, 0)
+		button.Size = UDim2.fromOffset(112, math.max(48, Theme.MinTouchTarget))
+		Theme.fitText(button, 19)
+		return button
+	end
+
 	section("Hit Gears", 4)
+	local trapCount: TextLabel
+	local trapButton: TextButton
+	local trapExtraHeight = 30
 	local statuses: { [string]: TextLabel } = {}
 	for index, gear in Theme.Gear do
 		local card = cardAt(gear.id, 38 + (index - 1) * 70)
@@ -56,6 +69,23 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 				)
 			end
 		end
+		if gear.id == TRAP_ID then
+			card.Size += UDim2.fromOffset(0, trapExtraHeight)
+			trapCount = cardLabel(card, "", 30, 20, 18)
+			trapCount.TextColor3 = palette.cash
+			if effect then
+				local effectLabel = cardLabel(card, effect, 50, 36, 16)
+				effectLabel.TextWrapped = true
+			end
+			trapButton = actionButton(card)
+			trapButton.Activated:Connect(function()
+				local snapshot = latest
+				if root.Visible and snapshot and snapshot.trapCharges < GearCatalog.TrapChargeCap then
+					requestBuy({ gearId = TRAP_ID })
+				end
+			end)
+			continue
+		end
 		if effect then
 			local effectLabel = cardLabel(card, effect, 32, 22, 16)
 			effectLabel.Size = UDim2.new(1, -24, 0, 22)
@@ -72,9 +102,9 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 		statuses[gear.id] = status
 	end
 
-	section("Speed Gears", 178)
+	section("Speed Gears", 178 + trapExtraHeight)
 	local shoes = GearCatalog.getShoes()
-	local firstShoeY, cardStep = 212, 70
+	local firstShoeY, cardStep = 212 + trapExtraHeight, 70
 	-- Reserve space through the last offset-positioned card, including the modal's vertical padding.
 	content.CanvasSize = UDim2.fromOffset(0, firstShoeY + #shoes * cardStep + 8)
 	local buttons: { [string]: TextButton } = {}
@@ -84,11 +114,7 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 		cardLabel(card, shoe.name, 6, 25, 22)
 		cardLabel(card, string.format("%gx Speed", shoe.speedMultiplier), 32, 22, 17)
 
-		local button = Theme.button(card, "", palette.shop, 19)
-		button.AnchorPoint = Vector2.new(1, 0.5)
-		button.Position = UDim2.new(1, -10, 0.5, 0)
-		button.Size = UDim2.fromOffset(112, math.max(48, Theme.MinTouchTarget))
-		Theme.fitText(button, 19)
+		local button = actionButton(card)
 		buttons[id] = button
 		button.Activated:Connect(function()
 			local snapshot = latest
@@ -107,6 +133,11 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 
 	local function update(snapshot: Theme.Snapshot)
 		latest = snapshot
+		local full = snapshot.trapCharges >= GearCatalog.TrapChargeCap
+		local price = GearCatalog.getTrapChargePrice(snapshot.unlockedZone)
+		trapCount.Text = string.format("%d/%d", snapshot.trapCharges, GearCatalog.TrapChargeCap)
+		trapButton.Text = if full then "FULL" else "Buy " .. Theme.money(price)
+		trapButton.BackgroundColor3 = if full or snapshot.cash < price then palette.muted else palette.shop
 		for id, status in statuses do
 			local owned = snapshot.ownedGear[id] == true
 			status.Text = if owned then "Owned" else "Locked"
