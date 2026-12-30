@@ -37,11 +37,14 @@ function ShopModal.create(parent: Instance, requestUpgrade: () -> ())
 		title.Text = "Speed Level " .. snapshot.speedLevel
 		local speedText = "Speed " .. Theme.formatSpeed(snapshot.walkSpeed)
 		if nextLevel then
-			local nextSpeed = nextLevel.walkSpeed
-				* GearCatalog.getSpeedMultiplier(snapshot.equippedShoe)
-				* (if snapshot.carrying then 0.75 else 1)
-				* EventCatalog.getWalkSpeedMultiplier(snapshot.activeEvent)
-			speedText ..= " → " .. Theme.formatSpeed(nextSpeed)
+			local gearedSpeed = nextLevel.walkSpeed * GearCatalog.getSpeedMultiplier(snapshot.equippedShoe)
+			local carried = snapshot.carriedBoba
+			local nextSpeed = if snapshot.carrying and carried
+				then gearedSpeed * Catalog.getCarryMultiplier(carried.bobaId, carried.mutation)
+				else gearedSpeed * (if snapshot.carrying then 0.75 else 1)
+			speedText ..= " → " .. Theme.formatSpeed(
+				nextSpeed * EventCatalog.getWalkSpeedMultiplier(snapshot.activeEvent)
+			)
 		end
 		comparison.Text = speedText
 		button.Text = if nextLevel then "Upgrade " .. Theme.money(nextLevel.cost) else "MAX"

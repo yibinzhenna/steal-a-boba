@@ -119,6 +119,26 @@ local function validateCatalog(catalog: any)
 		lastIncome = band.maximum
 	end
 
+	local raritySpeed = { 0.80, 0.77, 0.74, 0.71, 0.68, 0.65 }
+	local mutationPenalty = { 0, 0.01, 0.02, 0.03, 0.05 }
+	for _, boba in bobas do
+		local rarityIndex = assert(table.find(rarityIds, boba.rarity))
+		for index, mutation in mutationIds do
+			local expected = raritySpeed[rarityIndex] - mutationPenalty[index]
+			assert(
+				math.abs(catalog.getCarryMultiplier(boba.id, mutation) - expected) < 1e-9,
+				"Wrong carry multiplier for " .. boba.id .. " with " .. mutation
+			)
+		end
+	end
+	assert(catalog.getCarryMultiplier("midnight_galaxy", "Galaxy") == 0.60, "Secret Galaxy is at the carry floor")
+	for _, invalid in { "unknown", 0 / 0, false, {} } do
+		assert(catalog.getCarryMultiplier(invalid, "Normal") == 0.75, "Invalid Boba ID uses carry fallback")
+		assert(catalog.getCarryMultiplier(starterIds[1], invalid) == 0.75, "Invalid mutation uses carry fallback")
+	end
+	assert(catalog.getCarryMultiplier(nil, "Normal") == 0.75, "Missing Boba ID uses carry fallback")
+	assert(catalog.getCarryMultiplier(starterIds[1], nil) == 0.75, "Missing mutation uses carry fallback")
+
 	local lastMutation = 0
 	for index, id in mutationIds do
 		local mutation = mutations[index]
