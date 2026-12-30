@@ -260,6 +260,18 @@ for index, expected in expectedEffects do
 end
 assert(catalog.getEffect("unknown") == nil and catalog.getEffect(nil) == nil, "Invalid effect lookup")
 
+local events = luau.load(fs.readFile("src/shared/EventCatalog.luau"), catalogEnv)()
+local expectedEvents = { SodaShower = "Soda Shower", SnowDay = "Snow Day" }
+assert(table.isfrozen(events) and table.isfrozen(events.Events) and #events.Events == 2, "Expected two frozen events")
+for _, event in events.Events do
+	assert(table.isfrozen(event) and event == events.getEvent(event.id), "Frozen event lookup")
+	assert(expectedEvents[event.id] == event.name, "Unexpected weather event")
+	expectedEvents[event.id] = nil
+	assert(type(event.description) == "string" and #event.description > 0, "Missing event description")
+	assert(typeof(event.color) == "Color3" and event.weight > 0 and event.weight < math.huge, "Invalid event data")
+end
+assert(events.getEvent(nil) == nil and events.getEvent("unknown") == nil, "Invalid event lookup")
+
 -- Exercise the floor with a low-income Boba fixture because every live price exceeds $10.
 local lowIncomeSource, replaced = string.gsub(catalogSource, "baseIncome = baseIncome,", "baseIncome = 0.5,", 1)
 assert(replaced == 1, "Missing sell price fixture")

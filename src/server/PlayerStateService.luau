@@ -29,6 +29,8 @@ export type Snapshot = PlayerProgress & {
 	carrying: CarryingSnapshot?,
 	rushHourRemaining: number,
 	isRushHour: boolean,
+	activeEvent: string?,
+	eventRemaining: number,
 	cashPerSecond: number,
 }
 
@@ -43,6 +45,10 @@ local stateSync: RemoteEvent
 local toast: RemoteEvent
 local rushHourProvider: RushHourProvider = function()
 	return 0, false
+end
+
+local eventProvider: () -> (string?, number) = function()
+	return nil, 0
 end
 
 local PlayerStateService = {}
@@ -132,6 +138,10 @@ function PlayerStateService.setRushHourProvider(provider: RushHourProvider)
 	rushHourProvider = provider
 end
 
+function PlayerStateService.setEventProvider(provider: () -> (string?, number))
+	eventProvider = provider
+end
+
 function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	local state = states[player]
 	if not state then
@@ -144,6 +154,7 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		pedestals[index] = table.clone(pedestal)
 	end
 	local rushHourRemaining, isRushHour = rushHourProvider()
+	local activeEvent, eventRemaining = eventProvider()
 	return {
 		cash = state.cash,
 		pendingCash = state.pendingCash,
@@ -170,6 +181,8 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		settings = table.clone(state.settings),
 		rushHourRemaining = rushHourRemaining,
 		isRushHour = isRushHour,
+		activeEvent = activeEvent,
+		eventRemaining = eventRemaining,
 	}
 end
 

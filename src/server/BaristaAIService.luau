@@ -538,6 +538,7 @@ function BaristaAIService.init(
 
 	local elapsed = 0
 	local carriers: { Carrier } = {}
+	local chaseTime: { [Player]: number } = {}
 	runService.Heartbeat:Connect(function(delta)
 		elapsed += delta
 		local now = os.clock()
@@ -553,6 +554,7 @@ function BaristaAIService.init(
 		elapsed = 0
 		local safeZoneZ = playerState.getSafeZoneZ(map)
 		table.clear(carriers)
+		table.clear(chaseTime)
 		for _, player in players:GetPlayers() do
 			local state = playerState.getState(player)
 			local carried = state and state.carrying
@@ -608,6 +610,11 @@ function BaristaAIService.init(
 				else
 					-- Fallback models only move for the portion of this step after the wake beat.
 					local chaseStep = if wakeUntil then math.min(step, now - wakeUntil) else step
+					-- Credit just the active portion of this AI step. A player chased by
+					-- multiple Bobaristas gets the longest overlapping sample once.
+					local chaseStart = math.max(wakeUntil or -math.huge, barista.stunnedUntil, barista.trappedUntil)
+					local credit = math.min(step, math.max(0, now - chaseStart))
+					chaseTime[target.player] = math.max(chaseTime[target.player] or 0, credit)
 					barista.wakeUntil = nil
 					moveBarista(barista, target.position, chaseStep, speed)
 				end
@@ -618,6 +625,9 @@ function BaristaAIService.init(
 				setState(barista, "sleeping", barista.walkSpeed)
 			end
 			animateStride(barista, delta, now)
+		end
+		for player, seconds in chaseTime do
+			runway.recordChaseTime(player, seconds)
 		end
 	end)
 
