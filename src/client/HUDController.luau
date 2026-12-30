@@ -155,7 +155,7 @@ function HUDController.start(deps: Deps)
 	rushScale.Scale = 1
 	rushScale.Parent = rush
 	local rushTitle, titleStroke = rushLine(rush, "RUSH HOUR!", 34, 0, 34)
-	local rushSubtitle, subtitleStroke = rushLine(rush, "3X MUTATIONS • RARE BOBAS 2.5X MORE OFTEN", 18, 34, 28)
+	local rushSubtitle, subtitleStroke = rushLine(rush, "2X+ MUTATIONS • MORE RARE BOBAS", 18, 34, 28)
 	local popIn = TweenService:Create(rushScale, TweenInfo.new(RUSH_POP_TIME), { Scale = RUSH_POP_SCALE })
 	local settle = TweenService:Create(rushScale, TweenInfo.new(RUSH_SETTLE_TIME), { Scale = 1 })
 	local fadeInfo = TweenInfo.new(RUSH_FADE_TIME)
