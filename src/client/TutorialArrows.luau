@@ -65,7 +65,7 @@ end
 
 local function findOwnedBase(container: Instance, player: Player): Instance?
 	for _, base in container:GetChildren() do
-		if string.match(base.Name, "^Base_[1-8]$") and hasOwner(base, player) then
+		if string.match(base.Name, "^Base_[1-6]$") and hasOwner(base, player) then
 			return base
 		end
 	end

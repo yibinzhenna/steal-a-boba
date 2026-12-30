@@ -559,7 +559,7 @@ local aliases = normalize({
 	rebirths = 2,
 	TutorialDone = true,
 	carryingBoba = {},
-	baseName = "Base_7",
+	baseName = "Base_6",
 	gear = { "TapiocaTrap", "UnknownGear" },
 	rebirthRequiredBobas = { "classic_milk_tea", 1, "unknown", "classic_milk_tea" },
 	discovered = {
@@ -576,7 +576,7 @@ assert(
 	aliases.rebirthTier == 2 and aliases.tutorialDone and aliases.carrying and aliases.tutorialStep == "return",
 	"tutorial aliases did not resolve"
 )
-assert(aliases.baseIndex == 7, "base name did not resolve")
+assert(aliases.baseIndex == 6, "base name did not resolve")
 assert(
 	aliases.ownedGear.TapiocaTrap and not aliases.ownedGear.BobaStrawBat and aliases.ownedGear.UnknownGear == nil,
 	"gear array did not normalize"
@@ -635,7 +635,15 @@ assert(theme.money(999970) == "$1M", "rounded cash formatting was incorrect")
 
 local assigned = normalize({ baseId = "Base_2" })
 assert(assigned.baseId == "Base_2" and assigned.baseIndex == 2, "baseId must survive normalization")
-assert(normalize({ baseId = false, BaseId = "Base_8" }).baseId == "Base_8", "BaseId alias must resolve")
+assert(normalize({ baseId = false, BaseId = "Base_6" }).baseId == "Base_6", "BaseId alias must resolve")
+assert(normalize({ baseIndex = 6 }).baseIndex == 6, "baseIndex must accept the sixth base")
+for index = 7, 8 do
+	local name = "Base_" .. index
+	local legacyId = normalize({ baseId = name })
+	assert(legacyId.baseId == nil and legacyId.baseIndex == nil, name .. " must be rejected as baseId")
+	assert(normalize({ baseName = name }).baseIndex == nil, name .. " must be rejected as baseName")
+	assert(normalize({ baseIndex = index }).baseIndex == nil, name .. " must be rejected as baseIndex")
+end
 local invalidBaseIds: { unknown } = { "Base_0", "Base_9", "Base_22", "Base_2_suffix", "base_2", 2 }
 for _, invalid in invalidBaseIds do
 	assert(normalize({ baseId = invalid }).baseId == nil, "invalid baseId must be rejected")
@@ -677,6 +685,12 @@ local function checkArrows(clientSources: Sources)
 	local point, target = findBase(map, player, "Base_2", playerPosition)
 	assert(point == collect2 and target == collect2.Position, "assigned baseId must target its CollectZone")
 	assert(findBase(map, player, nil, playerPosition) == nil, "open cafes must never be guessed")
+	for index = 7, 8 do
+		local leftover = instance("Model", "Base_" .. index, bases)
+		leftover:SetAttribute("OwnerUserId", player.UserId)
+		instance("Part", "SpawnPoint", leftover)
+	end
+	assert(findBase(map, player, nil, playerPosition) == nil, "leftover bases must be ignored during owner lookup")
 
 	owner.Text = player.DisplayName .. "'s Cafe"
 	point, target = findBase(map, player, nil, playerPosition)
