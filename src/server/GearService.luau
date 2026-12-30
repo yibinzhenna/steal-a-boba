@@ -77,6 +77,7 @@ function GearService.equipGear(player: Player, payload: { [string]: unknown })
 	state.equippedShoe = if shoe then shoe.id else nil
 	playerState.recalcStats(state)
 	playerState.applyWalkSpeed(player)
+	require(script.Parent.ShoeVisuals).refresh(player)
 	playerState.syncPlayer(player)
 end
 

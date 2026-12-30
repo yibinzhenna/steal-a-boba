@@ -12,6 +12,7 @@ local Definitions: { [string]: RemoteClass } = {
 	UpgradeSpeed = "RemoteEvent",
 	BuyGear = "RemoteEvent",
 	EquipGear = "RemoteEvent",
+	UpdateSetting = "RemoteEvent",
 	Rebirth = "RemoteEvent",
 	StateSync = "RemoteEvent",
 	Toast = "RemoteEvent",

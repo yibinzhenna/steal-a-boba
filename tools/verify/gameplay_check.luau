@@ -6,8 +6,15 @@ local fs = loadLunePackage("@lune/fs")
 local luau = loadLunePackage("@lune/luau")
 local roblox = loadLunePackage("@lune/roblox")
 
-local services =
-	{ "PlayerStateService", "DataService", "BaseService", "RunwayService", "BaristaAIService", "GearService" }
+local services = {
+	"PlayerStateService",
+	"DataService",
+	"BaseService",
+	"RunwayService",
+	"BaristaAIService",
+	"GearService",
+	"ShoeVisuals",
+}
 local scanned = { "src/server/Bootstrap.server.luau", "tools/verify/gameplay_check.luau" }
 assert(fs.isFile("src/server/AssetFallback.luau"), "Missing AssetFallback module")
 for _, name in services do
@@ -75,32 +82,26 @@ local function signal()
 	}
 end
 
-local signalByInstance: { [any]: any } = {}
-local function instanceSignal(instance: any)
-	local event = signalByInstance[instance]
-	if not event then
-		event = signal()
-		signalByInstance[instance] = event
+local function newInstanceSignal()
+	local events: { [any]: any } = {}
+	return function(instance: any)
+		local event = events[instance]
+		if not event then
+			event = signal()
+			events[instance] = event
+		end
+		return event
 	end
-	return event
 end
 
+local instanceSignal = newInstanceSignal()
 roblox.implementProperty("BasePart", "Touched", instanceSignal)
 roblox.implementProperty("ProximityPrompt", "Triggered", instanceSignal)
 roblox.implementProperty("Tool", "Activated", instanceSignal)
 roblox.implementProperty("Humanoid", "Died", instanceSignal)
 roblox.implementProperty("Player", "CharacterAdded", instanceSignal)
-do
-	local characterRemovingSignals: { [any]: any } = {}
-	roblox.implementProperty("Player", "CharacterRemoving", function(player: any)
-		local event = characterRemovingSignals[player]
-		if not event then
-			event = signal()
-			characterRemovingSignals[player] = event
-		end
-		return event
-	end)
-end
+roblox.implementProperty("Player", "CharacterRemoving", newInstanceSignal())
+roblox.implementProperty("Player", "CharacterAppearanceLoaded", newInstanceSignal())
 roblox.implementProperty("RemoteEvent", "OnServerEvent", instanceSignal)
 roblox.implementMethod("Instance", "WaitForChild", function(instance: Instance, name: string)
 	return instance:FindFirstChild(name)
@@ -256,8 +257,8 @@ local function tick(seconds: number)
 	end
 end
 
-local function loadService(name: string): any
-	return luau.load(fs.readFile("src/server/" .. name .. ".luau"), { environment = env })()
+local function loadService(name: string, serviceEnv: any?): any
+	return luau.load(fs.readFile("src/server/" .. name .. ".luau"), { environment = serviceEnv or env })()
 end
 
 local function make(class: string, name: string, parent: any?): any
@@ -448,7 +449,6 @@ do
 			BaseService = Base,
 			RunwayService = Runway,
 			BaristaAIService = Barista,
-			GearService = loadService("GearService"),
 		},
 	}
 	local modules = {
@@ -456,8 +456,10 @@ do
 		[catalogScript] = catalog,
 	}
 	bootstrapEnv.require = function(module: any)
-		return modules[module] or module
+		return modules[module] or (if typeof(module) == "Instance" then env.require(module) else module)
 	end
+	bootstrapEnv.script.Parent.ShoeVisuals = loadService("ShoeVisuals", bootstrapEnv)
+	bootstrapEnv.script.Parent.GearService = loadService("GearService", bootstrapEnv)
 	luau.load(fs.readFile("src/server/Bootstrap.server.luau"), { environment = bootstrapEnv })()
 	remotes = engine.ReplicatedStorage.Remotes
 end
@@ -2726,6 +2728,86 @@ do
 	expect(cframesMatch(r6Right.C0, rightR6Rest), "Heartbeat tolerates a destroyed joint and a destroyed rig")
 end
 
+function persistence.makeShoePair(shoes: any, id: string): any
+	local pair = make("Model", id, shoes)
+	for index, side in { "Left", "Right" } do
+		local shoe = make("Model", side .. "Shoe", pair)
+		shoe:SetAttribute("ShoeId", id)
+		local sole = part("Sole", shoe, index, 2, 3)
+		sole.CFrame *= CFrame.Angles(0.2, -0.3, 0.1)
+		local attachment = make("Attachment", "FootAttachment", sole)
+		attachment.CFrame = CFrame.new(0.1, 0.3, -0.2) * CFrame.Angles(-0.4, 0.5 * index, 0.2)
+		local upper = part("Upper", shoe, index, 2.6, 2.8)
+		upper.CFrame *= CFrame.Angles(0.1, 0.2, -0.3)
+		shoe.PrimaryPart = upper
+		upper.PivotOffset = CFrame.new(0.1, 0.2, 0.3)
+		local weld = make("WeldConstraint", "TemplateWeld", upper)
+		weld.Part0, weld.Part1 = sole, upper
+		make("Script", "VisualScript", upper)
+		make("LocalScript", "VisualLocalScript", sole)
+		make("ModuleScript", "VisualModule", shoe)
+	end
+	return pair
+end
+
+function persistence.makeFoot(character: any, name: string, index: number): any
+	local foot = part(name, character, character.PrimaryPart.Position.X + index, 1, -40)
+	foot.Size = Vector3.new(1.1, index * 0.5 + 0.4, 1.4)
+	foot.CFrame *= CFrame.Angles(0.2 * index, -0.4, 0.3)
+	return foot
+end
+
+function persistence.checkWornShoes(character: any, pair: any, isR6: boolean?): any
+	local folder = assert(character:FindFirstChild("WornShoes"), "The character wears the equipped shoes")
+	local folders = 0
+	for _, child in character:GetChildren() do
+		if child.Name == "WornShoes" then
+			folders += 1
+		end
+	end
+	expect(folders == 1 and folder:IsA("Folder") and #folder:GetChildren() == 2, "Exactly one shoe pair is worn")
+	for _, side in { "Left", "Right" } do
+		local name = side .. "Shoe"
+		local shoe = assert(folder:FindFirstChild(name), name .. " is mounted")
+		local template = pair[name]
+		local foot = character[side .. (if isR6 then " Leg" else "Foot")]
+		local sole = shoe.Sole
+		local target = foot.CFrame * CFrame.new(0, -foot.Size.Y / 2 + 0.16, 0)
+		expect(
+			shoe:IsA("Model")
+				and shoe:GetAttribute("ShoeId") == pair.Name
+				and cframesMatch(sole.CFrame * sole.FootAttachment.CFrame, target),
+			name .. " follows the limb's orientation and sits 0.16 studs above its bottom center"
+		)
+		expect(
+			cframesMatch(
+				sole.CFrame:ToObjectSpace(shoe.Upper.CFrame),
+				template.Sole.CFrame:ToObjectSpace(template.Upper.CFrame)
+			),
+			name .. " preserves the upper's position and rotation relative to Sole"
+		)
+		local footWeld, upperWeld = false, false
+		for _, descendant in shoe:GetDescendants() do
+			if descendant:IsA("WeldConstraint") and descendant.Part0 == sole then
+				footWeld = footWeld or descendant.Part1 == foot
+				upperWeld = upperWeld or descendant.Part1 == shoe.Upper
+			elseif descendant:IsA("BasePart") then
+				expect(
+					not descendant.Anchored
+						and descendant.Massless
+						and not descendant.CanCollide
+						and not descendant.CanTouch
+						and not descendant.CanQuery,
+					"Shoe parts are massless, unanchored and noninteractive"
+				)
+			end
+		end
+		expect(footWeld and upperWeld, "Sole is welded to the foot and the upper")
+		reject(shoe:FindFirstChildWhichIsA("LuaSourceContainer", true), "The worn shoe contains no scripts")
+	end
+	return folder
+end
+
 function persistence.verify()
 	local function newPersistence(store: any, onSleep: ((number) -> ())?): (any, { number }, (number) -> ())
 		local now = 5000
@@ -2771,7 +2853,9 @@ function persistence.verify()
 		reject(next(persistence.module.migrate(nil)), "nil migrate returns an empty record")
 		reject(next(persistence.module.migrate(42)), "non-table migrate returns an empty record")
 		expect(
-			persistence.module.sanitize(nil).settings.cameraShake and persistence.module.sanitize(42).speedLevel == 1,
+			persistence.module.sanitize(nil).settings.cameraShake
+				and persistence.module.sanitize(nil).settings.gearVisible == true
+				and persistence.module.sanitize(42).speedLevel == 1,
 			"Invalid saves use defaults"
 		)
 		local partial = { cash = 14 }
@@ -2810,7 +2894,7 @@ function persistence.verify()
 			},
 			tutorialDone = 1,
 			ownedGear = { BobaStrawBat = false, TapiocaTrap = "yes", UnknownGear = true },
-			settings = { cameraShake = "off", arbitrary = true },
+			settings = { cameraShake = "off", gearVisible = "off", arbitrary = true },
 			carrying = {},
 			arbitrary = 123,
 			lockedBy = {},
@@ -2841,7 +2925,10 @@ function persistence.verify()
 			"Only known discovery keys with a true value survive"
 		)
 		expect(
-			profile.ownedGear.BobaStrawBat == false and profile.ownedGear.TapiocaTrap and profile.settings.cameraShake,
+			profile.ownedGear.BobaStrawBat == false
+				and profile.ownedGear.TapiocaTrap
+				and profile.settings.cameraShake
+				and profile.settings.gearVisible == true,
 			"Explicit gear booleans survive and invalid gear and setting values default"
 		)
 		reject(
@@ -2870,7 +2957,8 @@ function persistence.verify()
 				and next(badTables.discovered) == nil
 				and badTables.ownedGear.BobaStrawBat
 				and badTables.ownedGear.TapiocaTrap
-				and badTables.settings.cameraShake,
+				and badTables.settings.cameraShake
+				and badTables.settings.gearVisible == true,
 			"Invalid container types load their defaults"
 		)
 	end
@@ -2896,8 +2984,9 @@ function persistence.verify()
 				and state.ownedGear.RocketBoots == false
 				and state.ownedGear.GalaxyKicks == false
 				and state.equippedShoe == nil
-				and state.settings.cameraShake,
-			"Old saves load with starter hit gear, unowned shoes, and no equipped shoe"
+				and state.settings.cameraShake
+				and state.settings.gearVisible == true,
+			"Old saves load with starter gear and default settings"
 		)
 		advance(60)
 		data.autosave()
@@ -2907,6 +2996,7 @@ function persistence.verify()
 		state.pedestals = { { slot = 4, bobaId = "taro_pearl", mutation = "Rainbow", incomePerSec = 123 } }
 		state.discovered["taro_pearl:Rainbow"] = true
 		state.tutorialDone, state.ownedGear.TapiocaTrap, state.settings.cameraShake = true, false, false
+		state.settings.gearVisible = false
 		state.ownedGear.RunningShoes, state.equippedShoe = true, "RunningShoes"
 		state.carrying, state.baseId = { bobaId = "taro_pearl", mutation = "Normal", pickupId = "runway" }, "Base_1"
 		data.autosave()
@@ -2957,6 +3047,7 @@ function persistence.verify()
 				and rejoined.ownedGear.RunningShoes
 				and rejoined.equippedShoe == "RunningShoes"
 				and rejoined.settings.cameraShake == false
+				and rejoined.settings.gearVisible == false
 				and #rejoined.pedestals == 1
 				and rejoined.pedestals[1].slot == 4
 				and rejoined.pedestals[1].bobaId == "taro_pearl"
@@ -2966,6 +3057,27 @@ function persistence.verify()
 		)
 		expect(persistence.module.serialize(rejoined).version == 1, "Serialization emits the current schema version")
 		data.onPlayerRemoving(playerB)
+	end
+
+	do
+		local old = { version = 1, settings = { cameraShake = false } }
+		local store = persistence.fakeStore({ player_115 = old })
+		local playerKey, state = { UserId = 115 }, State.createState()
+		expect(state.settings.gearVisible == true, "New player state defaults to visible gear")
+		local data = newPersistence(store)
+		expect(
+			data.loadPlayer(playerKey, state)
+				and state.settings.gearVisible == true
+				and state.settings.cameraShake == false,
+			"Version 1 saves with camera shake only default to visible gear"
+		)
+		state.settings.gearVisible = false
+		data.autosave()
+		expect(
+			store.calls == 2 and store.records.player_115.settings.gearVisible == false,
+			"A change to gear visibility alone marks the profile dirty"
+		)
+		data.onPlayerRemoving(playerKey)
 	end
 
 	do
@@ -3288,7 +3400,11 @@ function persistence.verify()
 		local customers = assets:FindFirstChild("Customers") or make("Folder", "Customers", assets)
 		local customer = make("Model", "AA_PersistenceCustomer", customers)
 		customer.PrimaryPart = part("CupAnchor", customer, 0, 2, 0)
+		local gearAssets = make("Folder", "Gear", assets)
+		local savedPair = persistence.makeShoePair(make("Folder", "Shoes", gearAssets), "RunningShoes")
 		local guest = makePlayer(201)
+		persistence.makeFoot(guest.Character, "LeftFoot", 1)
+		persistence.makeFoot(guest.Character, "RightFoot", 2)
 		local key = "player_201"
 		persistence.store.records[key] = {
 			version = 1,
@@ -3310,6 +3426,8 @@ function persistence.verify()
 		playerService.PlayerAdded:Fire(guest)
 		local state = State.getState(guest)
 		reject(guest.Backpack:FindFirstChild("TapiocaTrap"), "The trap Tool waits for the profile to load")
+		guest.CharacterAppearanceLoaded:Fire(guest.Character)
+		reject(guest.Character:FindFirstChild("WornShoes"), "Shoes wait for the profile to load")
 		local base = assert(bases[state.baseId], "Restored player has a cafe base")
 		do
 			local pickup = pickupInZone()
@@ -3345,6 +3463,12 @@ function persistence.verify()
 			remotes.BuyGear.OnServerEvent:Fire(guest, { gearId = "Sneakers" })
 			remotes.EquipGear.OnServerEvent:Fire(guest, { gearId = "Sneakers" })
 			reject(state.ownedGear.Sneakers or state.equippedShoe, "Gear requests are blocked while the profile loads")
+			remotes.UpdateSetting.OnServerEvent:Fire(guest, { key = "gearVisible", value = false })
+			remotes.UpdateSetting.OnServerEvent:Fire(guest, { key = "cameraShake", value = false })
+			expect(
+				state.settings.gearVisible and state.settings.cameraShake,
+				"Setting requests are blocked during load"
+			)
 			remotes.Rebirth.OnServerEvent:Fire(guest)
 			local anchor = base.Pedestals.Pedestal_1.SlotAnchor
 			movePlayer(guest, anchor.Position)
@@ -3367,6 +3491,7 @@ function persistence.verify()
 		end
 		resumeLoad = true
 		tick(0)
+		persistence.checkWornShoes(guest.Character, savedPair)
 		local slot = base.Pedestals.Pedestal_2.SlotAnchor
 		local restoredCup, restoredCustomer
 		for _, model in placedBobas:GetChildren() do
@@ -3410,9 +3535,17 @@ function persistence.verify()
 			oldTrapTool.Parent = oldCharacter
 			guest.CharacterRemoving:Fire(oldCharacter)
 			reject(oldTrapTool.Parent, "Character removal destroys the equipped trap Tool")
+			reject(oldCharacter:FindFirstChild("WornShoes"), "Character removal clears the worn shoes")
+			expect(guest.CharacterAppearanceLoaded:ListenerCount() == 0, "Character removal disconnects appearance")
 			local respawned = oldCharacter:Clone()
 			guest.Character = respawned
 			guest.CharacterAdded:Fire(respawned)
+			local worn = persistence.checkWornShoes(respawned, savedPair)
+			guest.CharacterAppearanceLoaded:Fire(oldCharacter)
+			expect(worn.Parent == respawned, "A stale appearance event leaves the current shoes alone")
+			guest.CharacterAppearanceLoaded:Fire(respawned)
+			persistence.checkWornShoes(respawned, savedPair)
+			expect(guest.CharacterAppearanceLoaded:ListenerCount() == 1, "Respawn replaces the appearance connection")
 			expect(
 				respawned.Humanoid.WalkSpeed == catalog.getSpeedLevel(4).walkSpeed * 1.25,
 				"Respawn reapplies equipped shoe speed"
@@ -3427,6 +3560,8 @@ function persistence.verify()
 		playerService.PlayerRemoving:Fire(guest)
 		table.remove(players, assert(table.find(players, guest)))
 		reject(State.getState(guest), "Bootstrap removes the leaving player state")
+		expect(guest.CharacterAppearanceLoaded:ListenerCount() == 0, "Player leave disconnects appearance")
+		reject(guest.Character:FindFirstChild("WornShoes"), "Player leave clears the worn shoes")
 		reject(guest.Backpack:FindFirstChild("TapiocaTrap"), "Player leave removes the trap Tool from the Backpack")
 		expect(
 			persistence.store.records[key].cash == 59
@@ -3479,6 +3614,7 @@ function persistence.verify()
 		table.remove(players, assert(table.find(players, failed)))
 		expect(persistence.store.calls == calls, "Bootstrap shutdown and leave both skip failed sessions")
 		customer:Destroy()
+		gearAssets:Destroy()
 	end
 end
 
@@ -3486,7 +3622,7 @@ function persistence.verifyGear()
 	local gearAssets = make("Folder", "Gear", assets)
 	local shoes = make("Folder", "Shoes", gearAssets)
 	for _, name in { "Sneakers", "RunningShoes", "RocketBoots", "GalaxyKicks" } do
-		make("Model", name, shoes)
+		persistence.makeShoePair(shoes, name)
 	end
 	local trapTemplate = make("Model", "TapiocaTrap", gearAssets)
 	trapTemplate:SetAttribute("VisualTestMarker", true)
@@ -3508,6 +3644,9 @@ function persistence.verifyGear()
 	make("ProximityPrompt", "VisualPrompt", detail)
 
 	local shopper = makePlayer(210)
+	local character = shopper.Character
+	local leftFoot = persistence.makeFoot(character, "LeftFoot", 1)
+	local rightFoot = persistence.makeFoot(character, "RightFoot", 2)
 	local carrierPlayer = makePlayer(211)
 	persistence.store.records.player_211 = { version = 1, ownedGear = { TapiocaTrap = false } }
 	playerService.PlayerAdded:Fire(shopper)
@@ -3525,6 +3664,7 @@ function persistence.verifyGear()
 	reject(carrierPlayer.Backpack:FindFirstChild("TapiocaTrap"), "Saved unowned trap is absent on spawn")
 
 	local buy, equip = remotes.BuyGear.OnServerEvent, remotes.EquipGear.OnServerEvent
+	local set = remotes.UpdateSetting.OnServerEvent
 	local function request(remote: any, payload: any)
 		tick(0.2)
 		remote:Fire(shopper, payload)
@@ -3559,12 +3699,53 @@ function persistence.verifyGear()
 			and toasts[shopper] == "Shoes purchased!",
 		"Cash purchase grants ownership, shows feedback and updates the snapshot"
 	)
+	reject(state.equippedShoe or character:FindFirstChild("WornShoes"), "Buying a shoe does not equip it")
 	buy:Fire(shopper, { gearId = "RunningShoes" })
 	reject(state.ownedGear.RunningShoes, "BuyGear rate-limits consecutive requests")
 	request(buy, { gearId = "Sneakers" })
 	expect(state.cash == 4500, "Buying an owned shoe leaves cash intact")
 	request(equip, { gearId = "Sneakers", walkSpeed = 1000 })
 	expect(updates[shopper].equippedShoe == "Sneakers", "EquipGear synchronizes the equipped shoe")
+	do
+		local sneakers, running = shoes.Sneakers, shoes.RunningShoes
+		local worn = persistence.checkWornShoes(character, sneakers)
+		expect(sneakers.LeftShoe.Upper.Anchored and sneakers.LeftShoe.Upper.VisualScript, "Templates remain intact")
+		make("Folder", "WornShoes", character)
+		request(equip, { gearId = "Sneakers" })
+		reject(worn.Parent, "Refresh clears the previous visuals")
+		for _ = 1, 2 do
+			shopper.CharacterAppearanceLoaded:Fire(character)
+			persistence.checkWornShoes(character, sneakers)
+		end
+
+		request(buy, { gearId = "RunningShoes" })
+		expect(state.equippedShoe == "Sneakers", "Buying another shoe preserves the equipped pair")
+		request(equip, { gearId = "RunningShoes" })
+		persistence.checkWornShoes(character, running)
+		checkSpeed(16 * 1.25, "Swapping shoes applies the new multiplier")
+		for _, missing in
+			{ shoes, running, running.RightShoe, running.RightShoe.Sole, running.RightShoe.Sole.FootAttachment }
+		do
+			local parent = missing.Parent
+			missing.Parent = nil
+			shopper.CharacterAppearanceLoaded:Fire(character)
+			reject(character:FindFirstChild("WornShoes"), "Incomplete assets leave no worn shoe parts")
+			checkSpeed(16 * 1.25, "Missing assets preserve the shoe multiplier")
+			missing.Parent = parent
+		end
+
+		rightFoot:Destroy()
+		request(equip, { gearId = "RunningShoes" })
+		reject(character:FindFirstChild("WornShoes"), "A missing foot leaves no worn shoe parts")
+		rightFoot = persistence.makeFoot(character, "RightFoot", 2)
+		shopper.CharacterAppearanceLoaded:Fire(character)
+		persistence.checkWornShoes(character, running)
+		leftFoot.Name, rightFoot.Name = "Left Leg", "Right Leg"
+		shopper.CharacterAppearanceLoaded:Fire(character)
+		persistence.checkWornShoes(character, running, true)
+		leftFoot.Name, rightFoot.Name = "LeftFoot", "RightFoot"
+	end
+	request(equip, { gearId = "Sneakers" })
 	equip:Fire(shopper, {})
 	expect(state.equippedShoe == "Sneakers", "EquipGear rate-limits consecutive requests")
 	for _, payload in
@@ -3580,6 +3761,64 @@ function persistence.verifyGear()
 	checkSpeed(leveledSpeed * 1.1, "Shoe multiplier stacks with speed level")
 	grabFromRunway(shopper, zoneId)
 	checkSpeed(leveledSpeed * 1.1 * 0.75, "Carry slowdown applies after the shoe multiplier")
+	do
+		local bobaTool = checkCarriedTool(shopper)
+		local heldBat = shopper.Backpack.BobaStrawBat
+		heldBat.Parent = character
+		local carrying = state.carrying
+		local previousSettings = updates[shopper].settings
+		request(set, { key = "gearVisible", value = false })
+		reject(character:FindFirstChild("WornShoes"), "Hiding gear removes the worn shoes")
+		expect(
+			state.equippedShoe == "Sneakers"
+				and state.settings.gearVisible == false
+				and updates[shopper].settings.gearVisible == false
+				and previousSettings.gearVisible == true,
+			"Visibility preserves the equipped shoe and syncs a fresh settings snapshot"
+		)
+		expect(
+			state.carrying == carrying and bobaTool.Parent == character and heldBat.Parent == character,
+			"Hiding shoes preserves the carried Boba and held gear"
+		)
+		checkSpeed(leveledSpeed * 1.1 * 0.75, "Hiding gear preserves speed while carrying")
+		set:Fire(shopper, { key = "gearVisible", value = true })
+		reject(state.settings.gearVisible, "Consecutive setting requests are rate-limited")
+		request(set, { key = "cameraShake", value = false })
+		expect(
+			state.settings.cameraShake == false and updates[shopper].settings.cameraShake == false,
+			"Camera shake updates state and the synced settings"
+		)
+		shopper.CharacterAppearanceLoaded:Fire(character)
+		reject(character:FindFirstChild("WornShoes"), "Appearance refresh respects saved gear visibility")
+		request(set, { key = "gearVisible", value = true })
+		persistence.checkWornShoes(character, shoes.Sneakers)
+		heldBat.Parent = shopper.Backpack
+	end
+	do
+		for _, args in
+			{
+				table.pack(),
+				table.pack("gearVisible"),
+				table.pack({}),
+				table.pack({ key = "gearVisible" }),
+				table.pack({ value = false }),
+				table.pack({ key = 1, value = false }),
+				table.pack({ key = "unknown", value = false }),
+				table.pack({ key = "gearVisible", value = "false" }),
+				table.pack({ key = "cameraShake", value = 1 }),
+				table.pack({ key = "gearVisible", value = false, extra = true }),
+				table.pack({ key = "gearVisible", value = false }, nil),
+			}
+		do
+			tick(0.2)
+			local snapshot = updates[shopper]
+			set:Fire(shopper, table.unpack(args, 1, args.n))
+			expect(
+				updates[shopper] == snapshot and state.settings.gearVisible and state.settings.cameraShake == false,
+				"Malformed setting requests leave state and StateSync alone"
+			)
+		end
+	end
 	Runway.dropCarriedBoba(shopper, "manual")
 	checkSpeed(leveledSpeed * 1.1, "Dropping removes carry slowdown")
 	state.cash = catalog.getRebirthTier(1).requiredCash
@@ -3595,6 +3834,7 @@ function persistence.verifyGear()
 	checkSpeed(leveledSpeed * 1.1, "Rebirth applies the equipped shoe speed")
 	request(equip, {})
 	reject(state.equippedShoe or updates[shopper].equippedShoe, "Empty equip payload unequips shoes")
+	reject(character:FindFirstChild("WornShoes"), "Unequip removes both shoes")
 	checkSpeed(leveledSpeed, "Unequip restores speed-level movement")
 
 	local rig = activeBaristas[zoneId]

@@ -19,7 +19,7 @@ export type SaveData = {
 	tutorialDone: boolean,
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
-	settings: { cameraShake: boolean },
+	settings: { cameraShake: boolean, gearVisible: boolean },
 	lockedBy: string?,
 	lockedAt: number?,
 }
@@ -131,7 +131,8 @@ function DataService.sanitize(raw: unknown): SaveData
 			equippedShoe = equipped
 		end
 	end
-	local cameraShake = asTable(record.settings).cameraShake
+	local settings = asTable(record.settings)
+	local cameraShake, gearVisible = settings.cameraShake, settings.gearVisible
 	local lockedBy, lockedAt = record.lockedBy, nonnegative(record.lockedAt)
 	local validLock = type(lockedBy) == "string" and lockedBy ~= "" and lockedAt ~= nil
 
@@ -146,7 +147,10 @@ function DataService.sanitize(raw: unknown): SaveData
 		tutorialDone = record.tutorialDone == true,
 		ownedGear = ownedGear,
 		equippedShoe = equippedShoe,
-		settings = { cameraShake = if type(cameraShake) == "boolean" then cameraShake else true },
+		settings = {
+			cameraShake = if type(cameraShake) == "boolean" then cameraShake else true,
+			gearVisible = if type(gearVisible) == "boolean" then gearVisible else true,
+		},
 		lockedBy = if validLock then lockedBy :: string else nil,
 		lockedAt = if validLock then lockedAt else nil,
 	}

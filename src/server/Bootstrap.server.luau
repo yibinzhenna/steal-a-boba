@@ -35,6 +35,7 @@ local Base = require(script.Parent.BaseService)
 local Runway = require(script.Parent.RunwayService)
 local Baristas = require(script.Parent.BaristaAIService)
 local Gear = require(script.Parent.GearService)
+local ShoeVisuals = require(script.Parent.ShoeVisuals)
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 
 local function getRemote(name: string): RemoteEvent
@@ -70,6 +71,7 @@ local function addPlayer(player: Player)
 	Base.assignPlayer(player, state)
 
 	local function characterAdded(character: Model)
+		ShoeVisuals.onCharacterAdded(player, character)
 		task.spawn(Runway.onCharacterAdded, player, character)
 		task.spawn(Gear.giveTrap, player, character)
 		task.spawn(function()
@@ -84,6 +86,7 @@ local function addPlayer(player: Player)
 	connections[player] = {
 		player.CharacterAdded:Connect(characterAdded),
 		player.CharacterRemoving:Connect(function(character)
+			ShoeVisuals.onCharacterRemoving(player, character)
 			Runway.onCharacterRemoving(player, character)
 			Gear.onCharacterRemoving(player, character)
 		end),
@@ -112,6 +115,7 @@ local function addPlayer(player: Player)
 			PlayerState.sendToast(player, "Couldn't load your save. Progress won't be saved this session.", "warning")
 		end
 		PlayerState.finishLoading(player)
+		ShoeVisuals.refresh(player)
 		if player.Character then
 			Gear.giveTrap(player, player.Character)
 		end
@@ -134,6 +138,7 @@ local function removePlayer(player: Player)
 	requests[player] = nil
 	Runway.removePlayer(player)
 	Gear.removePlayer(player)
+	ShoeVisuals.removePlayer(player)
 	Base.removePlayer(player, state)
 	PlayerState.removePlayer(player)
 end
@@ -209,6 +214,23 @@ connectTableAction("SellBoba", Base.sellBoba)
 connectTableAction("ShakeBobas", Base.shakeBobas)
 connectTableAction("BuyGear", Gear.buyGear)
 connectTableAction("EquipGear", Gear.equipGear)
+connectTableAction("UpdateSetting", function(player, payload)
+	local key, value = payload.key, payload.value
+	if (key ~= "gearVisible" and key ~= "cameraShake") or type(value) ~= "boolean" then
+		return
+	end
+	for field in payload do
+		if field ~= "key" and field ~= "value" then
+			return
+		end
+	end
+	local state = PlayerState.getState(player)
+	if state then
+		state.settings[key] = value
+		ShoeVisuals.refresh(player)
+		PlayerState.syncPlayer(player)
+	end
+end)
 connectAction("DropBoba", function(player)
 	Runway.dropCarriedBoba(player, "manual")
 end)
