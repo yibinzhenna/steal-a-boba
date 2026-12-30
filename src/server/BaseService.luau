@@ -422,6 +422,9 @@ local function placeBoba(player: Player, state: PlayerState, base: Base, slot: n
 		return
 	end
 	bobaVisuals.revealCarriedEffect(player)
+	if not state.carrying then
+		return
+	end
 	spawnPlacedBoba(player, base, slot, carrying.bobaId, carrying.mutation, carrying.effect)
 	BaseService.depositState(state, slot)
 	bobaVisuals.clearCarriedVisual(player)
@@ -467,6 +470,9 @@ function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
 			return
 		end
 		bobaVisuals.revealCarriedEffect(player)
+		if not state.carrying then
+			return
+		end
 		price = catalog.getSellPrice(carrying.bobaId, carrying.mutation, carrying.effect)
 		state.carrying = nil
 		bobaVisuals.clearCarriedVisual(player)
