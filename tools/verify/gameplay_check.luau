@@ -2765,7 +2765,6 @@ do
 	State.removePlayer(guest)
 end
 
--- Run home resolution last so the extra service heartbeat does not affect the main simulation.
 do
 	local alternateMap = make("Folder", "NestTestMap", nil)
 	local alternateRunway = make("Folder", "Runway", alternateMap)
@@ -2811,6 +2810,8 @@ do
 	loadService("BaristaAIService").init(catalog, State, Runway, alternateMap, assets, namedBaristas)
 	expect(namedBaristas[zones[2].Name]:GetPivot().Position.X == 7, "A lone Waypoint_1 is a valid home")
 	expect(namedBaristas[zones[3].Name]:GetPivot().Position.X == 5, "Other home parts sort by name")
+	alternateBaristas:Destroy()
+	namedBaristas:Destroy()
 end
 
 do
@@ -2987,8 +2988,9 @@ do
 	tick(0.2)
 	strideHeartbeat:Fire(0.2)
 	expect(#chaseSamples == 2 and chaseSamples[2] == 0.2, "An active step credits time once")
-	for _ = 1, 3 do
-		assert(swing(home.Position, 10, clock), "Expected a Bobarista in stun range")
+	for index, model in { r15, r6, fallback } do
+		model:PivotTo(home * CFrame.new(index, 0, 0))
+		assert(swing(model:GetPivot().Position, 0.5, clock) == "stunned", "Expected a fresh bat stun")
 	end
 	tick(0.2)
 	strideHeartbeat:Fire(0.2)
@@ -2997,8 +2999,8 @@ do
 	trapAll = true
 	strideHeartbeat:Fire(0.2)
 	trapAll = false
-	expect(#chaseSamples == 2, "Trapped Bobaristas provide no Spicy credit")
-	tick(3.1)
+	expect(#chaseSamples == 3 and chaseSamples[3] == 0.2, "Trapped Bobaristas still provide Spicy chase credit")
+	tick(2.1)
 
 	r15:PivotTo(home * CFrame.new(6, 0, 0))
 	strideState.carrying = nil
@@ -3035,25 +3037,130 @@ do
 		r6:PivotTo(home * CFrame.new(2, 0, 0))
 		fallback:PivotTo(home * CFrame.new(3, 0, 0))
 		reject(swing(position, 0.5, clock), "A swing with no Bobaristas in range misses")
+		expect(swing(position, 4, clock) == "ineligible" and not nearStun.Enabled, "A sleeping Bobarista takes no stun")
+		strideState.carrying = { bobaId = "unknown", pickupId = "stride-new" }
+		r15.Parent = nil
+		strideHeartbeat:Fire(0.2)
+		r15.Parent = spawned
+		r6:PivotTo(home * CFrame.new(2, 0, 0))
+		fallback:PivotTo(home * CFrame.new(3, 0, 0))
 		expect(
-			swing(position, 4, clock) and nearStun.Enabled and not middleStun.Enabled and not farStun.Enabled,
-			"A swing stuns the nearest eligible Bobarista"
+			swing(position, 4, clock) == "stunned"
+				and not nearStun.Enabled
+				and middleStun.Enabled
+				and not farStun.Enabled,
+			"A nearer sleeping Bobarista does not block the nearest eligible one"
 		)
 		tick(1.01)
 		strideHeartbeat:Fire(0.05)
 		expect(
-			swing(position, 4, clock) and not nearStun.Enabled and middleStun.Enabled and not farStun.Enabled,
-			"A swing skips the immune Bobarista and stuns the nearest eligible one"
+			swing(position, 4, clock) == "stunned"
+				and not nearStun.Enabled
+				and not middleStun.Enabled
+				and farStun.Enabled,
+			"A nearer Bobarista whose stun expired does not block a farther eligible one"
 		)
 		expect(
-			swing(position, 2.5, clock) and not nearStun.Enabled and not farStun.Enabled,
-			"An immune and a stunned Bobarista consume the swing when neither can be stunned"
+			swing(position, 4, clock) == "alreadyStunned",
+			"A swing reports the used stun when no eligible Bobarista is in range"
 		)
 	end
 	r6Left:Destroy()
 	r15:Destroy()
+	strideState.carrying = nil
+	tick(1.01)
 	strideHeartbeat:Fire(0.2)
 	expect(cframesMatch(r6Right.C0, rightR6Rest), "Heartbeat tolerates a destroyed joint and a destroyed rig")
+end
+
+do
+	local trapHeartbeat = signal()
+	local spawned = make("Folder", "TrapDurationBaristas", nil)
+	local targetRoot = part("TrapDurationTarget", nil, 0, 0, 0)
+	local carried: { bobaId: string, pickupId: string }?
+	local testState = setmetatable({
+		getState = function()
+			return { carrying = carried }
+		end,
+		getLivingRoot = function()
+			return targetRoot
+		end,
+	}, { __index = State })
+	local testRunway = setmetatable({
+		recordChaseTime = function() end,
+	}, { __index = Runway })
+	local mainRunService, mainPlayers = engine.RunService, engine.Players
+	engine.RunService = { Heartbeat = trapHeartbeat }
+	engine.Players = {
+		GetPlayers = function()
+			return { player }
+		end,
+	}
+	local armed = false
+	local triggers = 0
+	loadService("BaristaAIService").init(catalog, testState, testRunway, map, assets, spawned, function()
+		if armed then
+			triggers += 1
+		end
+		return armed
+	end)
+	engine.RunService, engine.Players = mainRunService, mainPlayers
+
+	local function step(seconds: number)
+		tick(seconds)
+		trapHeartbeat:Fire(seconds)
+	end
+	for index, duration in { 2.0, 1.8, 1.6, 1.4, 1.2 } do
+		local id = catalog.Zones[index].id
+		local model = spawned[id]
+		local label = model:FindFirstChild("TrapAlert", true)
+		local home = model:GetPivot().Position
+		targetRoot.Position = home + Vector3.new(100, 0, 0)
+		carried = { bobaId = catalog.getBobasByZone(id)[1].id, pickupId = id }
+		local speed = Barista.chaseSpeed(if index == 1 then 9 else 12 + index * 1.5)
+		step(0.2)
+		step(0.41)
+
+		armed = true
+		local before = model:GetPivot().Position
+		step(0.2)
+		expect(triggers == index and label.Enabled, "Chasing Bobarista triggers one trap in zone " .. index)
+		if index > 1 then
+			local moved = (model:GetPivot().Position - before).Magnitude
+			expect(math.abs(moved - speed * 0.3 * 0.2) < 0.001, "Fallback crawls at 30 percent in zone " .. index)
+		end
+		step(duration - 0.01)
+		expect(label.Enabled, "Trap remains just before its duration in zone " .. index)
+		step(0.011)
+		reject(label.Enabled, "Trap expires at its duration in zone " .. index)
+		before = model:GetPivot().Position
+		step(0.2)
+		if index > 1 then
+			local moved = (model:GetPivot().Position - before).Magnitude
+			expect(math.abs(moved - speed * (0.2 + 0.011)) < 0.001, "Fallback regains full speed in zone " .. index)
+		end
+		expect(triggers == index, "An expired trap still uses the chase limit in zone " .. index)
+		armed = false
+	end
+	local lastZone = catalog.Zones[5].id
+	local fallback = spawned[lastZone]
+	local home = map.Runway[lastZone].PatrolWaypoints.WP_1.CFrame
+	fallback:PivotTo(home)
+	carried = nil
+	armed = true
+	step(0.2)
+	expect(triggers == 5 and fallback:FindFirstChild("SleepAlert", true).Enabled, "The expired chase ends at the nest")
+	carried = { bobaId = catalog.getBobasByZone(lastZone)[1].id, pickupId = "fresh-return" }
+	step(0.2)
+	expect(triggers == 5, "A sleeping Bobarista cannot trigger a trap as it first wakes")
+	armed = false
+	fallback:PivotTo(home * CFrame.new(10, 0, 0))
+	carried = nil
+	step(0.2)
+	armed = true
+	step(0.2)
+	expect(triggers == 5, "Even an untrapped Bobarista leaves traps alone while returning")
+	spawned:Destroy()
 end
 
 function persistence.makeShoePair(shoes: any, id: string): any
@@ -4540,7 +4647,7 @@ function persistence.verifyGear()
 	local aggro = rig:FindFirstChild("AggroAlert", true)
 	local sleep = rig:FindFirstChild("SleepAlert", true)
 	local dizzy = rig:FindFirstChild("StunAlert", true)
-	local held = rig:FindFirstChild("TrapAlert", true)
+	local trapped = rig:FindFirstChild("TrapAlert", true)
 	local hip = rig.PrimaryPart.LeftHip
 	local testTraps = runtime.ActiveTraps
 	local steps = function(seconds: number)
@@ -4554,12 +4661,26 @@ function persistence.verifyGear()
 	local otherZoneCarry =
 		{ bobaId = catalog.getBobasByZone(catalog.Zones[2].id)[1].id, mutation = "Normal", pickupId = "gear-test" }
 	local rigPos = rig:GetPivot().Position
+	rig:PivotTo(CFrame.new(rigPos + Vector3.new(4, 0, 0)))
+	steps(0.2)
+	expect(not aggro.Enabled and not sleep.Enabled, "A never-stunned Bobarista away from home starts returning")
+	movePlayer(shopper, rig:GetPivot().Position)
+	local beforeReturning = toastCounts[shopper]
+	attackerBat.Activated:Fire()
+	expect(
+		toastCounts[shopper] == beforeReturning and not dizzy.Enabled,
+		"A swing at a never-stunned returning Bobarista shows no toast"
+	)
+	rig:PivotTo(CFrame.new(rigPos))
 	movePlayer(shopper, rigPos + Vector3.new(-1, 0, 0))
 	movePlayer(carrierPlayer, rigPos + Vector3.new(6, 0, 0))
 	carriedByVictim.carrying = sample
 	steps(0.2)
 	steps(0.41)
 	expect(aggro.Enabled, "Bobarista chases the nearby carrier before either gear effect")
+	attackerBat.Activated:Fire()
+	expect(carriedByVictim.carrying and not dizzy.Enabled, "The quiet swing still consumes the bat cooldown")
+	tick(1.5)
 	attackerBat.Activated:Fire()
 	expect(not carriedByVictim.carrying and not dizzy.Enabled, "A non-carrier bonks the player before the Bobarista")
 
@@ -4575,26 +4696,47 @@ function persistence.verifyGear()
 			and cframesMatch(hip.C0, CFrame.identity),
 		"A carrying attacker stuns the Bobarista first, stopping the rig and resting its stride"
 	)
+	state.carrying = nil
 	movePlayer(carrierPlayer, rigPos + Vector3.new(3, 0, 0))
 	steps(0.4)
-	secondBat.Activated:Fire()
+	local function expectBatWarning(tool: any, who: any, label: string)
+		local count = toastCounts[who] or 0
+		tool.Activated:Fire()
+		expect(
+			toastCounts[who] == count + 1
+				and toasts[who] == "That Bobarista can only take one bat hit per chase."
+				and who:GetAttribute("ToastKind") == "warning",
+			label
+		)
+	end
+	expectBatWarning(secondBat, carrierPlayer, "A second swinger gets a warning during the stun")
 	steps(0.59)
 	expect(carriedByVictim.carrying and dizzy.Enabled, "A stunned Bobarista cannot contact-bonk before one second")
 	movePlayer(carrierPlayer, rigPos + Vector3.new(6, 0, 0))
 	steps(0.011)
 	expect(aggro.Enabled and not dizzy.Enabled and not rig.PrimaryPart.Anchored, "At one second the chase resumes")
-	tick(0.5)
+	tick(0.51)
+	state.carrying = otherZoneCarry
+	local beforeFallback = toastCounts[shopper]
 	attackerBat.Activated:Fire()
 	expect(
-		not dizzy.Enabled and carriedByVictim.carrying,
-		"Stun immunity absorbs another hit during the next 1.5 seconds"
+		not dizzy.Enabled
+			and not carriedByVictim.carrying
+			and toastCounts[shopper] == beforeFallback + 1
+			and toasts[shopper] == "You knocked a Boba loose!",
+		"A carrying swinger falls through to a PvP bonk without a bat warning"
 	)
-	state.carrying, carriedByVictim.carrying = nil, nil
-	steps(1.001)
+	state.carrying = nil
+	steps(1.51)
+	local beforeSleeping = toastCounts[carrierPlayer]
 	secondBat.Activated:Fire()
-	expect(dizzy.Enabled, "A Bobarista can be stunned again after immunity, even without a player target")
-	steps(1.001)
-	expect(sleep.Enabled and not dizzy.Enabled, "A stunned sleeping Bobarista resumes sleeping")
+	expect(
+		sleep.Enabled
+			and not dizzy.Enabled
+			and not rig.PrimaryPart.Anchored
+			and toastCounts[carrierPlayer] == beforeSleeping,
+		"A swing at a sleeping Bobarista shows no toast"
+	)
 
 	local trapToastCount = toastCounts[shopper] or 0
 	local function expectTrapWarning(message: string)
@@ -4699,60 +4841,97 @@ function persistence.verifyGear()
 		pad and pad:IsA("Part") and pad:FindFirstChildWhichIsA("TextLabel", true).Text == "TAPIOCA TRAP",
 		"Missing Assets.Gear.TapiocaTrap falls back to a labeled pad with the held Tool template present"
 	)
-	carriedByVictim.carrying = sample
-	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(6, 0, 0))
+	grabFromRunway(carrierPlayer, zoneId)
+	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(11, 0, 0))
 	steps(0.2)
-	expect(aggro.Enabled and pad.Parent == testTraps, "Asleep Bobarista wakes before it can trigger a trap")
-	state.carrying =
-		{ bobaId = catalog.getBobasByZone(catalog.Zones[2].id)[1].id, mutation = "Normal", pickupId = "gear-test" }
+	expect(aggro.Enabled and pad.Parent == testTraps, "A sleeping Bobarista wakes before it can trigger a trap")
 	attackerBat.Activated:Fire()
-	state.carrying = nil
-	expect(dizzy.Enabled, "Bat freezes the chasing Bobarista on the active pad")
-	steps(0.2)
+	expect(dizzy.Enabled, "Sleeping resets the bat limit, allowing a stun during the next wake beat")
+	steps(placedAt + 0.749 - clock)
+	expect(pad.Parent == testTraps and not trapped.Enabled, "Traps are unarmed just before 0.75 seconds")
+	steps(placedAt + 0.75 - clock)
 	expect(
-		held.Enabled and not dizzy.Enabled and #testTraps:GetChildren() == 0,
-		"A chasing Bobarista triggers and consumes the nearby trap during a stun"
-	)
-	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(3, 0, 0))
-	steps(2.51)
-	expect(
-		carriedByVictim.carrying and held.Enabled and rig.PrimaryPart.Anchored,
-		"Trap holds past the stun deadline and prevents contact-bonks"
-	)
-	secondBat.Activated:Fire()
-	steps(0.48)
-	expect(held.Enabled and carriedByVictim.carrying, "The trap still holds just before three seconds")
-	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(6, 0, 0))
-	steps(0.02)
-	expect(
-		aggro.Enabled and not held.Enabled and not dizzy.Enabled and not rig.PrimaryPart.Anchored,
-		"The rig resumes chasing when the trap expires because the bat did not stun it while trapped"
+		trapped.Enabled and dizzy.Enabled and rig.PrimaryPart.Anchored and #testTraps:GetChildren() == 0,
+		"At 0.75 seconds the trap can trigger, and the overlapping stun still freezes the rig"
 	)
 
-	tick(placedAt + 11.99 - clock)
+	local fullSpeed = Barista.chaseSpeed(9)
+	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(3, 0, 0))
+	steps(placedAt + 1.21 - clock)
+	expect(
+		carriedByVictim.carrying
+			and trapped.Enabled
+			and not dizzy.Enabled
+			and not rig.PrimaryPart.Anchored
+			and math.abs(rig.Humanoid.WalkSpeed - fullSpeed * 0.3) < 0.001
+			and rig.Humanoid:GetAttribute("MoveTarget") == carrierPlayer.Character:GetPivot().Position,
+		"After the stun the trapped rig pursues at 30 percent speed without bonking a nearby carrier"
+	)
+	local helper = makePlayer(212)
+	playerService.PlayerAdded:Fire(helper)
+	local helperTrap = helper.Backpack.TapiocaTrap
+	helperTrap.Parent = helper.Character
+	movePlayer(helper, feet + Vector3.new(0, 3, 0))
+	helperTrap.Activated:Fire()
+	local secondPad = assert(testTraps:FindFirstChild("TapiocaTrap"))
+	steps(placedAt + 2.749 - clock)
+	expect(trapped.Enabled and carriedByVictim.carrying, "Zone 1 still crawls without bonking just before two seconds")
+	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(6, 0, 0))
+	steps(placedAt + 2.751 - clock)
+	expect(
+		aggro.Enabled and not trapped.Enabled and math.abs(rig.Humanoid.WalkSpeed - fullSpeed) < 0.001,
+		"The rig restores full chase speed when the trap expires"
+	)
+	expect(secondPad.Parent == testTraps, "An already-trapped Bobarista leaves a second player's armed trap alone")
+
+	expect(Runway.dropCarriedBoba(carrierPlayer, "manual"), "Drop the Boba during the chase")
+	rig:PivotTo(CFrame.new(feet + Vector3.new(3, 2, 0)))
+	steps(0.2)
+	expect(not aggro.Enabled and not sleep.Enabled, "A Bobarista away from its nest starts returning")
+	expectBatWarning(attackerBat, shopper, "A returning Bobarista that was already stunned still triggers the warning")
+	expect(not dizzy.Enabled and secondPad.Parent == testTraps, "A returning Bobarista ignores both gear effects")
+	grabFromRunway(carrierPlayer, zoneId)
+	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(7, 0, 0))
+	steps(0.2)
+	steps(0.2)
+	expect(aggro.Enabled and secondPad.Parent == testTraps, "Regrabbing before sleep preserves the trap limit")
+	expectBatWarning(secondBat, carrierPlayer, "Regrabbing before sleep preserves the bat limit")
+	expect(not dizzy.Enabled, "Regrabbing during a return does not allow a second stun")
+
+	expect(Runway.dropCarriedBoba(carrierPlayer, "manual"), "End the chase by letting the Bobarista reach its nest")
+	rig:PivotTo(CFrame.new(rigPos))
+	steps(0.2)
+	expect(sleep.Enabled and secondPad.Parent == testTraps, "Sleeping resets the limits and leaves the trap intact")
+	grabFromRunway(carrierPlayer, zoneId)
+	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(11, 0, 0))
+	steps(0.2)
+	steps(0.41)
+	expect(
+		trapped.Enabled and #testTraps:GetChildren() == 0,
+		"A second owner's trap can help the carrier once a new chase begins"
+	)
+	steps(0.31)
+	attackerBat.Activated:Fire()
+	expect(
+		trapped.Enabled and dizzy.Enabled and rig.PrimaryPart.Anchored,
+		"A fresh bat stun also works on a trapped Bobarista"
+	)
+	expect(Runway.dropCarriedBoba(carrierPlayer, "manual"), "End the new chase")
+
+	tick(placedAt + 19.99 - clock)
+	trapToastCount = toastCounts[shopper]
 	trapTool.Activated:Fire()
-	reject(testTraps:FindFirstChild("TapiocaTrap"), "A consumed trap still imposes a 12-second placement cooldown")
+	reject(testTraps:FindFirstChild("TapiocaTrap"), "A consumed trap still imposes a 20-second placement cooldown")
 	expectTrapWarning("Your Tapioca Trap is recharging.")
-	tick(0.02)
+	tick(0.01)
 	trapTool.Activated:Fire()
-	expect(testTraps:FindFirstChild("TapiocaTrap"), "Trap can be replaced after cooldown")
+	expect(testTraps:FindFirstChild("TapiocaTrap"), "Trap can be replaced at 20 seconds")
 	expect(toastCounts[shopper] == trapToastCount, "Successful placement after cooldown sends no rejection warning")
 	tick(8)
 	expect(#testTraps:GetChildren() == 1, "The old trap's despawn callback cannot remove its replacement")
-	carriedByVictim.carrying = nil
-	rig:PivotTo(CFrame.new(home + Vector3.new(8, 2, 0)))
-	steps(0.2)
-	expect(
-		not aggro.Enabled and not sleep.Enabled and not held.Enabled,
-		"A Bobarista away from its nest starts returning"
-	)
-	rig:PivotTo(CFrame.new(feet + Vector3.new(4, 2, 0)))
-	steps(0.2)
-	expect(held.Enabled and #testTraps:GetChildren() == 0, "Returning Bobaristas also trigger traps")
-	steps(4)
-	trapTool.Activated:Fire()
-	expect(#testTraps:GetChildren() == 1, "Owner has an active trap before leaving")
 
+	playerService.PlayerRemoving:Fire(helper)
+	table.remove(players, assert(table.find(players, helper)))
 	playerService.PlayerRemoving:Fire(shopper)
 	playerService.PlayerRemoving:Fire(carrierPlayer)
 	table.remove(players, assert(table.find(players, shopper)))
@@ -5760,22 +5939,26 @@ function persistence.verifyModifiers(previousId: string)
 	local batTool = rivalGuest.Backpack.BobaStrawBat
 	batTool.Parent = rivalGuest.Character
 	batTool.Activated:Fire()
-	stepAI(0.75)
-	expect(barista:FindFirstChild("StunAlert", true).Enabled, "A stun pauses the fog chase")
-	stepAI(0.25)
 	local trapTool = rivalGuest.Backpack.TapiocaTrap
 	trapTool.Parent = rivalGuest.Character
 	trapTool.Activated:Fire()
-	stepAI(0.25)
-	expect(barista:FindFirstChild("TrapAlert", true).Enabled, "A trap pauses the fog chase")
-	stepAI(3)
-	expect(alert.Enabled, "Stun and trap time have not used up the fog chase timer")
+	local fogTrap = barista:FindFirstChild("TrapAlert", true)
+	local fogStun = barista:FindFirstChild("StunAlert", true)
+	stepAI(0.75)
+	expect(fogTrap.Enabled and fogStun.Enabled, "Stun pauses the fog timer through the start of a trap")
+	stepAI(0.26)
+	expect(
+		fogTrap.Enabled
+			and not fogStun.Enabled
+			and barista.Humanoid:GetAttribute("MoveTarget") == guest.Character:GetPivot().Position,
+		"The remaining fog chase resumes at a crawl after the stun"
+	)
 
 	barista:PivotTo(home + Vector3.new(6, 0, 0))
 	stepAI(0.25)
 	expect(
-		not alert.Enabled and barista.Humanoid:GetAttribute("MoveTarget") == home.Position,
-		"After six active seconds in fog the Bobarista heads home"
+		fogTrap.Enabled and not alert.Enabled and barista.Humanoid:GetAttribute("MoveTarget") == home.Position,
+		"Trapped chase time counts toward six active seconds in fog"
 	)
 	movePlayer(guest, home.Position + Vector3.new(0, 0, 16))
 	stepAI(0.25)
@@ -5786,7 +5969,10 @@ function persistence.verifyModifiers(previousId: string)
 	reject(alert.Enabled, "The same carry stays suppressed after fog ends")
 	setCarrier(guest, "fog-new-carry", Vector3.new(0, 0, 16))
 	stepAI(0.25)
-	expect(alert.Enabled, "A new pickup clears the previous carry's suppression")
+	expect(
+		barista.Humanoid:GetAttribute("MoveTarget") == guest.Character:GetPivot().Position,
+		"A new pickup clears the previous carry's suppression"
+	)
 
 	startEvent("HeatWave")
 	endEvent()

@@ -3,11 +3,15 @@
 local GearCatalog = require(game:GetService("ReplicatedStorage").Shared.GearCatalog)
 
 type StateService = typeof(require(script.Parent.PlayerStateService))
-type Trap = { visual: Instance, position: Vector3, expiresAt: number }
+type Trap = { visual: Instance, position: Vector3, armedAt: number, expiresAt: number }
 type EquippedTool = { character: Model, tool: Tool }
 
 local TRAP_ID = "TapiocaTrap"
-local TRAP_COOLDOWN = 12
+local trapGear = GearCatalog.getGear(TRAP_ID)
+local TRAP_COOLDOWN =
+	assert(trapGear and trapGear.kind == "hit" and trapGear.trapCooldownSeconds, "Missing trap cooldown")
+local TRAP_ARM_SECONDS =
+	assert(trapGear and trapGear.kind == "hit" and trapGear.trapArmSeconds, "Missing trap arm time")
 local TRAP_LIFETIME = 20
 local TRAP_RADIUS = 5
 local TRAP_WARNING_INTERVAL = 2
@@ -196,7 +200,12 @@ local function placeTrap(player: Player, tool: Tool)
 	local visual: Instance = cloneTrapPad(frame) or fallbackTrapPad(frame)
 	visual.Name = TRAP_ID
 	visual.Parent = activeTraps
-	local trap: Trap = { visual = visual, position = frame.Position, expiresAt = now + TRAP_LIFETIME }
+	local trap: Trap = {
+		visual = visual,
+		position = frame.Position,
+		armedAt = now + TRAP_ARM_SECONDS,
+		expiresAt = now + TRAP_LIFETIME,
+	}
 	traps[player] = trap
 	lastPlaced[player] = now
 	task.delay(TRAP_LIFETIME, function()
@@ -212,7 +221,7 @@ function GearService.consumeTrapAt(position: Vector3, now: number): boolean
 	for owner, trap in traps do
 		local offset = position - trap.position
 		local distance = Vector3.new(offset.X, 0, offset.Z).Magnitude
-		if now < trap.expiresAt and distance <= nearestDistance then
+		if now >= trap.armedAt and now < trap.expiresAt and distance <= nearestDistance then
 			nearestOwner, nearestDistance = owner, distance
 		end
 	end

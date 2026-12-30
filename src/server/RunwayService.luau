@@ -108,7 +108,8 @@ local effectWeld: WeldConstraint
 local carriedToolTemplate: Tool
 local rushHourSign: Instance?
 local rushHourTitles: { [SignLabel]: boolean } = {}
-local swingAtBarista: ((Vector3, number, number) -> boolean)?
+type BaristaSwing = (Vector3, number, number) -> ("stunned" | "alreadyStunned" | "ineligible")?
+local swingAtBarista: BaristaSwing?
 local players: Players
 local clock: () -> number = os.clock
 local weather: typeof(EventService.new(function()
@@ -1343,7 +1344,7 @@ function RunwayService.dropCarriedBoba(
 	return true
 end
 
-function RunwayService.setBaristaSwing(handler: (Vector3, number, number) -> boolean)
+function RunwayService.setBaristaSwing(handler: BaristaSwing)
 	swingAtBarista = handler
 end
 
@@ -1394,7 +1395,11 @@ local function swingBat(player: Player, tool: Tool)
 	end
 	local attacker = playerState.getState(player)
 	if (not target or (attacker and attacker.carrying)) and swingAtBarista then
-		if swingAtBarista(root.Position, BONK_DISTANCE, now) then
+		local result = swingAtBarista(root.Position, BONK_DISTANCE, now)
+		if result == "alreadyStunned" and not target then
+			playerState.sendToast(player, "That Bobarista can only take one bat hit per chase.", "warning")
+		end
+		if result == "stunned" or (result ~= nil and not target) then
 			return
 		end
 	end

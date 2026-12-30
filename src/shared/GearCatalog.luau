@@ -7,6 +7,10 @@ type HitGear = {
 	ownedByDefault: boolean,
 	stunSeconds: number?,
 	trapSeconds: number?,
+	trapCooldownSeconds: number?,
+	trapArmSeconds: number?,
+	trapSpeedMultiplier: number?,
+	trapSecondsByZone: { number }?,
 }
 type Shoe = { id: string, kind: "speed", price: number, ownedByDefault: boolean, speedMultiplier: number }
 type Gear = HitGear | Shoe
@@ -24,7 +28,17 @@ local shoes = table.freeze({
 })
 local entries: { [string]: Gear } = {
 	BobaStrawBat = { id = "BobaStrawBat", kind = "hit", price = 0, ownedByDefault = true, stunSeconds = 1 },
-	TapiocaTrap = { id = "TapiocaTrap", kind = "hit", price = 0, ownedByDefault = true, trapSeconds = 3 },
+	TapiocaTrap = {
+		id = "TapiocaTrap",
+		kind = "hit",
+		price = 0,
+		ownedByDefault = true,
+		trapSeconds = 2,
+		trapCooldownSeconds = 20,
+		trapArmSeconds = 0.75,
+		trapSpeedMultiplier = 0.3,
+		trapSecondsByZone = table.freeze({ 2.0, 1.8, 1.6, 1.4, 1.2 }),
+	},
 }
 for _, entry in entries do
 	table.freeze(entry)
