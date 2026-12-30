@@ -16,6 +16,7 @@ type PlayerProgress = {
 	walkSpeed: number,
 	rebirthLevel: number,
 	rebirthMulti: number,
+	unlockedZone: number,
 	baseId: string?,
 	pedestals: { Pedestal },
 	-- Each discovery is keyed by bobaId .. ":" .. mutation.
@@ -76,6 +77,7 @@ function PlayerStateService.createState(): PlayerState
 		walkSpeed = speed.walkSpeed,
 		rebirthLevel = rebirth.tier,
 		rebirthMulti = rebirth.cashMultiplier,
+		unlockedZone = 1,
 		carrying = nil,
 		baseId = nil,
 		pedestals = {},
@@ -108,6 +110,10 @@ function PlayerStateService.freezePlayer(player: Player)
 end
 
 function PlayerStateService.finishLoading(player: Player)
+	local state = states[player]
+	if state then
+		player:SetAttribute("UnlockedZone", state.unlockedZone)
+	end
 	loading[player] = nil
 end
 
@@ -179,6 +185,7 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		walkSpeed = state.walkSpeed * EventCatalog.getWalkSpeedMultiplier(activeEvent),
 		rebirthLevel = state.rebirthLevel,
 		rebirthMulti = state.rebirthMulti,
+		unlockedZone = state.unlockedZone,
 		carrying = if carrying
 			then {
 				bobaId = carrying.bobaId,

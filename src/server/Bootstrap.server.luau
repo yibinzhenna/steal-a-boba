@@ -32,6 +32,7 @@ AssetFallback.ensureAssets()
 local PlayerState = require(script.Parent.PlayerStateService)
 local DataService = require(script.Parent.DataService)
 local Base = require(script.Parent.BaseService)
+local CoinWalls = require(script.Parent.CoinWallService)
 local Runway = require(script.Parent.RunwayService)
 local Baristas = require(script.Parent.BaristaAIService)
 local Gear = require(script.Parent.GearService)
@@ -51,6 +52,7 @@ local map = assert(Workspace:FindFirstChild("Map"))
 local assets = assert(ReplicatedStorage:FindFirstChild("Assets"))
 
 PlayerState.init(Catalog, getRemote("StateSync"), getRemote("Toast"))
+CoinWalls.init(Catalog, PlayerState, map)
 Base.init(Catalog, PlayerState, Runway, map, placedBobas)
 Runway.init(Catalog, PlayerState, map, assets, activeBobas, getRemote("EffectRevealed"))
 Gear.init(PlayerState, map, assets, activeTraps, Runway.getTrapFloor)
@@ -106,7 +108,6 @@ local function addPlayer(player: Player)
 		if loaded then
 			Base.restorePedestals(player)
 			PlayerState.applyWalkSpeed(player)
-			PlayerState.syncPlayer(player)
 		else
 			local session = data.getSession(player)
 			if not session or not session.saveDisabled then
@@ -115,6 +116,7 @@ local function addPlayer(player: Player)
 			PlayerState.sendToast(player, "Couldn't load your save. Progress won't be saved this session.", "warning")
 		end
 		PlayerState.finishLoading(player)
+		PlayerState.syncPlayer(player)
 		ShoeVisuals.refresh(player)
 		if player.Character then
 			Gear.giveTrap(player, player.Character)
@@ -136,6 +138,7 @@ local function removePlayer(player: Player)
 	end
 	connections[player] = nil
 	requests[player] = nil
+	CoinWalls.removePlayer(player)
 	Runway.removePlayer(player)
 	Gear.removePlayer(player)
 	ShoeVisuals.removePlayer(player)
@@ -213,6 +216,7 @@ end
 connectTableAction("SellBoba", Base.sellBoba)
 connectTableAction("ShakeBobas", Base.shakeBobas)
 connectTableAction("BuyGear", Gear.buyGear)
+connectTableAction("UnlockZone", CoinWalls.unlockZone)
 connectTableAction("EquipGear", Gear.equipGear)
 connectTableAction("UpdateSetting", function(player, payload)
 	local key, value = payload.key, payload.value
