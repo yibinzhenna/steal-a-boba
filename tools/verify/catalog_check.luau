@@ -326,7 +326,23 @@ for index, expected in expectedShoes do
 end
 local bat, trap = gear.getGear("BobaStrawBat"), gear.getGear("TapiocaTrap")
 assert(bat.id == "BobaStrawBat" and bat.kind == "hit" and bat.price == 0 and bat.stunSeconds == 1, "Starter bat")
-assert(trap.id == "TapiocaTrap" and trap.kind == "hit" and trap.trapSeconds == 3, "Tapioca Trap")
+assert(
+	trap.id == "TapiocaTrap"
+		and trap.kind == "hit"
+		and trap.price == 0
+		and trap.trapSeconds == 2
+		and trap.trapCooldownSeconds == 20
+		and trap.trapArmSeconds == 0.75
+		and trap.trapSpeedMultiplier == 0.3,
+	"Tapioca Trap"
+)
+assert(
+	table.isfrozen(trap.trapSecondsByZone) and #trap.trapSecondsByZone == #catalog.Zones,
+	"Frozen trap zone durations"
+)
+for index, seconds in { 2, 1.8, 1.6, 1.4, 1.2 } do
+	assert(trap.trapSecondsByZone[index] == seconds, "Trap duration for zone " .. index)
+end
 assert(
 	bat.ownedByDefault and trap.ownedByDefault and table.isfrozen(bat) and table.isfrozen(trap),
 	"Freeze starter gear"
