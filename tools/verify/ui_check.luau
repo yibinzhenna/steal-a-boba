@@ -21,6 +21,7 @@ local files = {
 	"TutorialArrows.luau",
 	"HeistUrgency.luau",
 	"SoundController.luau",
+	"WeatherController.luau",
 }
 local definitions = luau.load(fs.readFile("src/shared/Remotes.luau"))().Definitions
 local banned = {
@@ -383,12 +384,14 @@ do
 end
 local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
 local gearCatalog = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
+local eventCatalog =
+	luau.load(fs.readFile("src/shared/EventCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
 local init = sources["init.client.luau"]
 local function loadNormalizer(source: string)
 	local first = assert(string.find(source, "local function matchingField", 1, true), "missing normalizer boundary")
 	local last = assert(string.find(source, "local events:", first, true), "missing wiring boundary")
 	return luau.load(string.sub(source, first, last - 1) .. "\nreturn normalize, normalizeBoba", {
-		environment = { Catalog = catalog, Theme = theme, GearCatalog = gearCatalog },
+		environment = { Catalog = catalog, Theme = theme, GearCatalog = gearCatalog, EventCatalog = eventCatalog },
 	})()
 end
 local normalize = loadNormalizer(init)
@@ -860,7 +863,15 @@ local function mockInstances(viewport: Vector2)
 		do
 			object[event] = signal()
 		end
-		if class == "Sound" then
+		if class == "ColorCorrectionEffect" then
+			object.Enabled = true
+			object.TintColor = roblox.Color3.new(1, 1, 1)
+			object.Brightness = 0
+			object.Contrast = 0
+			object.Saturation = 0
+		elseif class == "Atmosphere" then
+			object.Density = 0.3
+		elseif class == "Sound" then
 			object.Archivable = true
 			object.Ended = signal()
 			object.Playing = false
@@ -1127,13 +1138,15 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	local core, device, touch = screenAreas(width, height, topInset)
 	local newInstance = mockInstances(roblox.Vector2.new(core.width, core.height))
 	local replicated = newInstance("ReplicatedStorage")
-	replicated.Shared = { BobaCatalog = "Catalog", GearCatalog = "GearCatalog" }
+	replicated.Shared = { BobaCatalog = "Catalog", GearCatalog = "GearCatalog", EventCatalog = "EventCatalog" }
 	local clock = 0
-	local timers: { [any]: { time: number, callback: () -> () } } = {}
+	local timerOrder = 0
+	local timers: { [any]: { time: number, order: number, callback: () -> () } } = {}
 	local tweenGoals: { [any]: any } = {}
 	local function delay(seconds: number, callback: () -> ())
 		local handle = {}
-		timers[handle] = { time = clock + seconds, callback = callback }
+		timerOrder += 1
+		timers[handle] = { time = clock + seconds, order = timerOrder, callback = callback }
 		return handle
 	end
 	local function cancel(handle: any)
@@ -1142,10 +1155,10 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	local function advance(seconds: number)
 		local deadline = clock + seconds
 		while true do
-			local nextHandle, nextTime = nil, deadline
+			local nextHandle, nextTime, nextOrder = nil, deadline, math.huge
 			for handle, timer in timers do
-				if timer.time <= nextTime then
-					nextHandle, nextTime = handle, timer.time
+				if timer.time < nextTime or (timer.time == nextTime and timer.order < nextOrder) then
+					nextHandle, nextTime, nextOrder = handle, timer.time, timer.order
 				end
 			end
 			if nextHandle == nil then
@@ -1160,6 +1173,8 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	end
 	local services: { [string]: any } = {
 		ReplicatedStorage = replicated,
+		Lighting = newInstance("Lighting"),
+		Workspace = newInstance("Workspace"),
 		SoundService = newInstance("SoundService"),
 		advance = advance,
 		now = function()
@@ -1205,9 +1220,11 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 				return signal()
 			end,
 		},
-		RunService = { Heartbeat = signal() },
+		RunService = { Heartbeat = signal(), RenderStepped = signal() },
 	}
-	local modules: { [string]: any } = { Catalog = catalog, GearCatalog = gearCatalog }
+	services.Lighting.ClockTime = 13.27
+	services.Workspace.CurrentCamera = { CFrame = roblox.CFrame.new(2, 3, 4) }
+	local modules: { [string]: any } = { Catalog = catalog, GearCatalog = gearCatalog, EventCatalog = eventCatalog }
 	local environment: { [string]: any } = table.clone(roblox)
 	local overrides: { [string]: any } = {
 		game = {
@@ -1251,6 +1268,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 			"SellModal",
 			"ShakerModal",
 			"HUDController",
+			"WeatherController",
 		}
 	do
 		modules[name] = luau.load(clientSources[name .. ".luau"], { environment = environment })()
@@ -1289,6 +1307,9 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 			soundEnabled = enabled
 		end,
 		playEffectReveal = function() end,
+		playEventStart = function()
+			services.eventCues = (services.eventCues or 0) + 1
+		end,
 		hasSettingsRemote = function()
 			return false
 		end,
@@ -3052,7 +3073,17 @@ local function checkUrgency(
 	local menu = query(hudGui, "Name", "MenuArea")
 	local messages = query(hudGui, "Name", "Messages")
 	local toast = query(messages, "Name", "Toast")
+	local tutorialLabel = query(hudLayer, "Name", "TutorialBanner")
+	local weatherReveal = query(messages, "Name", "EffectReveal")
+	local landscape = phone and not portrait
 	hud.showToast("Welcome")
+	assert(
+		tutorialLabel.Size.Y.Offset == (if landscape then 24 else 35)
+			and toast.Size.Y.Offset == (if landscape then 29 else 38)
+			and toast.Position.Y.Offset - tutorialLabel.Position.Y.Offset - tutorialLabel.Size.Y.Offset == 7
+			and math.abs(weatherReveal.Size.X.Offset - math.min(500, (hudArea.width - 24) / 1.07)) < 1,
+		"chase without a weather banner must keep the original tutorial, toast and reveal geometry"
+	)
 	assert(
 		banner.AnchorPoint.X == 0.5
 			and banner.AnchorPoint.Y == 0
@@ -3128,7 +3159,6 @@ local function checkUrgency(
 	assert(separate(dropBounds, toastBounds) and separate(dropBounds, tutorial), "messages must clear Drop")
 	local rush = query(messages, "Name", "RushHourBanner")
 	local rushScale = query(rush, "ClassName", "UIScale")
-	local landscape = isPhone(hudArea) and hudArea.width >= 550
 	local function checkRushBounds(chasing: boolean)
 		assert(rush.Visible, "Rush banner must show when its lane is clear")
 		local bounds = rect(rush, hudArea)
@@ -3200,6 +3230,45 @@ local function checkUrgency(
 			and rect(toast, hudArea).y == toastBounds.y,
 		"Rush banner must restore tutorial and toast placement"
 	)
+	hud.showToast("Welcome")
+	hud.update(normalize({ activeEvent = "SodaShower", carrying = true }))
+	if landscape then
+		assert(not rush.Visible, "compact landscape weather must defer until carrying and chase end")
+		hud.update(normalize({ carrying = true }))
+		carry(false)
+		hud.update(empty)
+		assert(not rush.Visible and not services.eventCues, "ending queued weather during a chase must cancel it")
+		carry(true)
+		hud.update(normalize({ activeEvent = "SodaShower", carrying = true }))
+	else
+		services.advance(0.17)
+		checkRushBounds(true)
+	end
+	hud.showEffectReveal("matcha_cream_boba", "Fizzy")
+	assert(not weatherReveal.Visible, "effect reveal must wait during a chase with weather")
+	carry(false)
+	hud.update(normalize({ activeEvent = "SodaShower" }))
+	services.advance(0.17)
+	assert(rush.Name == "WeatherEventBanner", "weather must take the announcement slot when clear")
+	checkRushBounds(false)
+	local revealBounds = rect(weatherReveal, hudArea)
+	assert(weatherReveal.Visible and contains(hudArea, revealBounds), "reveal must fit with the weather banner")
+	for _, neighbor in { rush, toast, query(hudLayer, "Name", "TutorialBanner") } do
+		assert(separate(revealBounds, rect(neighbor, hudArea)), "reveal must clear " .. neighbor.Name)
+	end
+	assert(not drop.Visible or separate(revealBounds, dropBounds), "reveal must clear Drop with weather")
+	for _, neighbor in menuGeometry(menu, rect(menu, hudArea), phone) do
+		assert(separate(revealBounds, neighbor), "reveal must clear the menu with weather")
+	end
+	hud.openModal("GearShop")
+	syncModalGeometry(hudGui, hudArea)
+	assert(not rush.Visible, "weather announcement must clear an open modal")
+	local weatherModal = query(query(hudGui, "Name", "Modals"), "Name", "GEAR SHOPModal")
+	checkOpenModalToast(hudGui, hudArea, weatherModal)
+	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	services.advance(4.2)
+	hud.update(empty)
+	carry(true)
 	hud.showToast("Welcome")
 	local function checkTouchControls()
 		local checkedDrop, checkedPlus = rect(drop, device), rect(plus, rowBounds)
@@ -3611,6 +3680,7 @@ local function checkRemoteBinding(clientSources: Sources)
 			Remotes = { Definitions = definitions },
 			Theme = modules.UITheme,
 			SoundController = luau.load(clientSources["SoundController.luau"], { environment = environment })(),
+			WeatherController = luau.load(clientSources["WeatherController.luau"], { environment = environment })(),
 			HUDController = {
 				start = function(deps)
 					initialShake = deps.initialShakeEnabled
@@ -3792,6 +3862,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	stateSync.OnClientEvent:Fire({
 		cash = 123,
 		isRushHour = true,
+		activeEvent = "SnowDay",
 		settings = { cameraShake = false, gearVisible = false },
 	})
 	assert(
@@ -3799,6 +3870,7 @@ local function checkRemoteBinding(clientSources: Sources)
 		"late folder must listen once and normalize"
 	)
 	assert(not rush.Visible, "initial true StateSync must skip the Rush banner")
+	assert(workspace:FindFirstChild("ClientWeather"), "joining mid-event must apply weather without a banner")
 	expectSilence("first snapshot must not play cues")
 	assert(cashScale.Scale == 1, "first snapshot must not pop cash")
 	assert(
@@ -4176,8 +4248,86 @@ local function checkRemoteBinding(clientSources: Sources)
 	expectSilence("Sound OFF must mute the effect reveal cue")
 	fireEffect("Stormy", nil)
 
+	hudServices.advance(8)
+	hud.openModal("Settings")
+	settingsSync.OnClientEvent:Fire({ activeEvent = "HeatWave" })
+	assert(not rush.Visible, "weather announcement must wait for an open modal")
+	expectSilence("waiting weather must not play a cue")
+	hudServices.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	assert(rush.Visible and rush.Name == "WeatherEventBanner", "closing the modal must show queued weather")
+	expectSilence("Sound OFF must mute the weather cue")
+	hud.openModal("Settings")
+	soundToggle.Activated:Fire()
+	hudServices.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	local toggleClick = playback:FindFirstChild("Click")
+	if toggleClick then
+		toggleClick.Ended:Fire()
+	end
+	expectSilence("a resumed weather banner must not replay its cue")
+	settingsSync.OnClientEvent:Fire({ activeEvent = "LuckyRainbow" })
+	assert(rush.Visible and rush.Name == "WeatherEventBanner", "a new weather event must show during play")
+	query(rush, "Text", "Lucky Rainbow")
+	takeCue("RushHourStart")
+	settingsSync.OnClientEvent:Fire({ activeEvent = "LuckyRainbow" })
+	expectSilence("repeated weather syncs must not play a cue")
+	hudServices.advance(1.3)
+	local lighting = hudServices.Lighting
+	local correction = assert(lighting:FindFirstChild("ClientWeatherTint"))
+	local weatherTint = correction.TintColor
+	local storm = "A storm zapped a Boba somewhere on the runway!"
+	toast.OnClientEvent:Fire(storm .. "!")
+	assert(not lighting:FindFirstChild("ClientStormFlash"), "nonmatching toast must not flash")
+	toast.OnClientEvent:Fire({ text = storm })
+	assert(toastLabel.Visible and toastLabel.Text == storm, "storm toast must still display")
+	local flash = assert(lighting:FindFirstChild("ClientStormFlash"), "exact storm toast must flash")
+	hudServices.advance(0.11)
+	assert(flash.Brightness > 0 and flash.Brightness <= 0.15, "storm flash must be gentle")
+	hudServices.advance(0.18)
+	assert(flash.Brightness < 0 and flash.Brightness >= -0.1, "storm flash must darken gently afterward")
+	toast.OnClientEvent:Fire(storm)
+	assert(not flash.Parent, "repeated storm toasts must replace the pulse")
+	hudServices.advance(0.65)
+	assert(
+		not lighting:FindFirstChild("ClientStormFlash")
+			and correction.Parent == lighting
+			and correction.TintColor == weatherTint
+			and correction.Brightness == 0,
+		"storm pulse must restore the active weather look"
+	)
+
+	settingsSync.OnClientEvent:Fire({})
+	hudServices.advance(0.9)
+	toast.OnClientEvent:Fire(storm)
+	local fadingFlash = assert(lighting:FindFirstChild("ClientStormFlash"))
+	hudServices.advance(0.4)
+	assert(not correction.Parent and fadingFlash.Parent == lighting, "weather must finish fading during a storm")
+	hudServices.advance(0.3)
+	assert(#lighting:GetChildren() == 0, "the storm must leave baseline lighting after weather ends")
+
+	settingsSync.OnClientEvent:Fire({ activeEvent = "HeatWave" })
+	takeCue("RushHourStart")
+	hudServices.advance(1.3)
+	settingsSync.OnClientEvent:Fire({})
+	toast.OnClientEvent:Fire(storm)
+	hudServices.advance(0.11)
+	settingsSync.OnClientEvent:Fire({ activeEvent = "LuckyRainbow" })
+	takeCue("RushHourStart")
+	hudServices.advance(1.3)
+	local newTint = assert(lighting:FindFirstChild("ClientWeatherTint"))
+	assert(
+		newTint.TintColor == weatherTint and newTint.Brightness == 0 and #lighting:GetChildren() == 1,
+		"switching weather during a storm must restore the new weather look"
+	)
+	toast.OnClientEvent:Fire(storm)
+	hudServices.advance(0.11)
+	fireEffect("Fizzy", nil)
+	fireEffect("Stormy", nil)
 	local beforeTeardown = toasts
 	clientScript.Destroying:Fire()
+	assert(
+		not workspace:FindFirstChild("ClientWeather") and #lighting:GetChildren() == 0,
+		"teardown must clear weather and storm"
+	)
 	expectSilence("client teardown must stop playing sounds")
 	assert(boothStops == 1 and urgencyStops == 1, "script teardown must destroy booths and urgency")
 	assert(
@@ -4289,6 +4439,466 @@ local function checkCollectSigns(clientSources: Sources)
 	assert(not streamed.TextScaled and streamed.Text == "COLLECT $456", "client teardown must disconnect sign watcher")
 end
 
+local function checkWeatherNormalization(clientSources: Sources)
+	local normalizeWeather = loadNormalizer(clientSources["init.client.luau"])
+	for _, event in eventCatalog.Events do
+		local snapshot = normalizeWeather({ activeEvent = event.id, eventRemaining = 45.5 })
+		assert(
+			snapshot.activeEvent == event.id and snapshot.eventRemaining == 45.5,
+			"valid weather must survive normalization"
+		)
+	end
+	for _, value in { "unknown", 1, false, {} } do
+		assert(normalizeWeather({ activeEvent = value }).activeEvent == nil, "invalid weather must normalize to nil")
+	end
+	for _, value in { "12", false, -1, math.huge, -math.huge, 0 / 0, {} } do
+		assert(
+			normalizeWeather({ eventRemaining = value }).eventRemaining == 0,
+			"invalid weather time must default to zero"
+		)
+	end
+	assert(normalizeWeather(nil).eventRemaining == 0, "absent weather time must default to zero")
+end
+
+local function checkEventBanner(clientSources: Sources, width: number?, height: number?)
+	local w, h = width or 375, height or 667
+	local hud, gui, services = startHUD(clientSources, w, h, 58)
+	local area = screenAreas(w, h, 58)
+	local menu = query(gui, "Name", "MenuArea")
+	local messages = query(gui, "Name", "Messages")
+	local slot = query(messages, "Name", "RushHourBanner")
+	local function state(id: string?, rushHour: boolean?)
+		hud.update(normalize({ activeEvent = id, isRushHour = rushHour, eventRemaining = 37.25 }))
+	end
+	state("SnowDay")
+	assert(not slot.Visible and not services.eventCues, "first weather sync must skip the banner and cue")
+	state("SnowDay")
+	assert(not slot.Visible, "repeated initial weather sync must skip the banner")
+	state(nil)
+	assert(not slot.Visible, "weather end must not announce")
+
+	for index, event in eventCatalog.Events do
+		state(event.id)
+		assert(slot.Visible and slot.Name == "WeatherEventBanner", "weather transition must show the banner")
+		assert(services.eventCues == index, "weather transition must play its cue once")
+		assert(
+			slot.BackgroundTransparency == 1 and not slot.Interactable,
+			"weather banner must be borderless and pass input"
+		)
+		local title = query(slot, "Text", event.name)
+		local subtitle = query(slot, "Text", event.description)
+		assert(title.TextSize > subtitle.TextSize and subtitle.TextWrapped, "weather subtitle must be smaller and wrap")
+		for _, line in { title, subtitle } do
+			local stroke = query(line, "ClassName", "UIStroke")
+			assert(
+				line.BackgroundTransparency == 1
+					and line.BorderSizePixel == 0
+					and stroke.Color == theme.Palette.outline
+					and stroke.ApplyStrokeMode == roblox.Enum.ApplyStrokeMode.Contextual,
+				"weather lines must be borderless with dark text outlines"
+			)
+			assert(line.TextColor3 == event.color, "weather must use the catalog color")
+		end
+		for _, item in gui:GetDescendants() do
+			if item:IsA("TextLabel") or item:IsA("TextButton") then
+				assert(not string.find(item.Text, "37", 1, true), "weather must not display a countdown")
+			end
+		end
+		local scale = query(slot, "ClassName", "UIScale")
+		assert(scale.Scale < 1, "weather banner must start small")
+		services.advance(0.17)
+		assert(scale.Scale > 1, "weather banner must pop")
+		local bounds = rect(slot, area)
+		assert(contains(area, bounds), "weather pop must fit the safe area")
+		for _, button in menuGeometry(menu, rect(menu, area), isPhone(area)) do
+			assert(separate(bounds, button), "weather pop must clear the menu")
+		end
+		services.advance(3.61)
+		state(event.id)
+		assert(scale.Scale == 1 and slot.Visible and title.TextTransparency == 0, "same weather must preserve the hold")
+		services.advance(0.06)
+		assert(services.tweenGoals[title].TextTransparency == 1, "weather banner must fade after the hold")
+		services.advance(0.32)
+		state(event.id)
+		assert(not slot.Visible and services.eventCues == index, "weather banner must auto-hide without replay")
+	end
+
+	hud.openModal("Sell")
+	state("SnowDay")
+	assert(not slot.Visible and services.eventCues == 8, "weather must wait for a modal")
+	hud.openModal("Shaker")
+	assert(not slot.Visible and services.eventCues == 8, "switching modals must keep weather queued")
+	state(nil)
+	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	assert(not slot.Visible, "weather ending while queued must cancel the banner")
+
+	state(nil, true)
+	state("SnowDay", true)
+	state(nil, true)
+	services.advance(4.16)
+	assert(not slot.Visible and services.eventCues == 8, "weather ending behind Rush must cancel the queued banner")
+	state(nil)
+
+	state(nil, true)
+	state("SnowDay", true)
+	assert(slot.Visible and slot.Name == "RushHourBanner", "weather must wait for the visible Rush banner")
+	services.advance(4.16)
+	assert(slot.Visible and slot.Name == "WeatherEventBanner", "weather must use the slot after Rush")
+	state("SnowDay")
+	state("SnowDay", true)
+	assert(slot.Name == "WeatherEventBanner", "Rush must wait for the visible weather banner")
+	state("HeatWave", true)
+	assert(slot.Visible and slot.Name == "RushHourBanner", "event change must let waiting Rush take the slot")
+	services.advance(4.16)
+	query(slot, "Text", "Heat Wave")
+	state(nil)
+	assert(not slot.Visible, "ending an event must hide its visible banner")
+	state("FoggyMorning")
+	hud.destroy()
+	assert(next(services.timers) == nil, "HUD destroy must cancel the weather animation")
+end
+
+local function checkWeatherLooks(clientSources: Sources)
+	local hud, _, services, newInstance, environment, _, _, modules = startHUD(clientSources, 1280, 720)
+	hud.destroy()
+	local lighting, workspace = services.Lighting, services.Workspace
+	local atmosphere = namedInstance(newInstance, lighting, "Atmosphere", "OriginalAtmosphere")
+	local correction = namedInstance(newInstance, lighting, "ColorCorrectionEffect", "OriginalCorrection")
+	local sky = namedInstance(newInstance, lighting, "Sky", "OriginalSky")
+	local bloom = namedInstance(newInstance, lighting, "BloomEffect", "OriginalBloom")
+	atmosphere.Density, atmosphere.Haze = 0.288, 1.39
+	correction.TintColor, correction.Brightness = roblox.Color3.fromRGB(244, 226, 211), 0.026
+	bloom.Intensity = 0.32
+	local clockTime, density, tint = lighting.ClockTime, atmosphere.Density, correction.TintColor
+	local camera = namedInstance(newInstance, workspace, "Camera", "Camera")
+	camera.CFrame = roblox.CFrame.new(2, 3, 4)
+	workspace.CurrentCamera = camera
+	local weather = modules.WeatherController.start()
+	local frame = services.RunService.RenderStepped
+	local function folder()
+		return workspace:FindFirstChild("ClientWeather")
+	end
+	local function restored()
+		assert(lighting.ClockTime == clockTime, "weather must restore the exact clock")
+		assert(
+			atmosphere.Parent == lighting and atmosphere.Density == density and atmosphere.Haze == 1.39,
+			"weather must restore the original atmosphere"
+		)
+		assert(
+			correction.Parent == lighting and correction.TintColor == tint and correction.Brightness == 0.026,
+			"weather must restore the original correction"
+		)
+		assert(
+			sky.Parent == lighting and bloom.Parent == lighting and bloom.Intensity == 0.32,
+			"weather must preserve sky and bloom"
+		)
+	end
+	local particleDirections = {
+		SodaShower = roblox.Enum.NormalId.Top,
+		SnowDay = roblox.Enum.NormalId.Bottom,
+		WindyDay = roblox.Enum.NormalId.Right,
+		SugarRush = roblox.Enum.NormalId.Top,
+		MeteorShower = roblox.Enum.NormalId.Bottom,
+	}
+	local streaks = { WindyDay = true, MeteorShower = true }
+	local particleColors = {
+		SodaShower = roblox.Color3.fromRGB(194, 255, 117),
+		SnowDay = roblox.Color3.fromRGB(255, 255, 255),
+		WindyDay = roblox.Color3.fromRGB(199, 239, 228),
+		SugarRush = roblox.Color3.fromRGB(255, 112, 177),
+		MeteorShower = roblox.Color3.fromRGB(250, 244, 255),
+	}
+	for _, event in eventCatalog.Events do
+		weather.update(event.id)
+		local current = assert(folder(), "all weather looks must own a local folder")
+		local anchor = current:FindFirstChild("CameraWeather")
+		local direction = particleDirections[event.id]
+		local emitter
+		if direction or event.id == "LuckyRainbow" then
+			assert(
+				anchor and anchor.Anchored and not anchor.CanCollide and anchor.Transparency == 1,
+				"camera weather needs an invisible noncolliding anchor"
+			)
+			assert(frame:count() == 1, "weather must use one camera connection")
+			local before = anchor.CFrame
+			camera:Destroy()
+			workspace.CurrentCamera = nil
+			local replacement = namedInstance(newInstance, workspace, "Camera", "Camera")
+			local position = before.Position + roblox.Vector3.new(20, 10, 30)
+			local new = environment.Instance.new
+			environment.Instance.new = function()
+				error("weather must not create instances in the frame callback")
+			end
+			frame:Fire()
+			workspace.CurrentCamera = replacement
+			camera = replacement
+			for _, pitch in { -70, 70 } do
+				local view = roblox.CFrame.new(position) * roblox.CFrame.fromOrientation(math.rad(pitch), 0.6, 0)
+				camera.CFrame = view
+				frame:Fire()
+				assert(
+					folder() == current and anchor.Parent == current and anchor.CFrame ~= before,
+					"weather anchor must follow camera replacement and movement"
+				)
+				if direction then
+					local center = view:PointToObjectSpace(anchor.CFrame.Position)
+					assert(
+						center.Z < -anchor.Size.Z / 2
+							and math.abs(center.Y) < anchor.Size.Y / 2
+							and view.LookVector:Dot(anchor.CFrame.LookVector) > 0.999,
+						"particle box must stay in front of the pitched camera"
+					)
+					if event.id == "WindyDay" then
+						assert(math.abs(anchor.CFrame.RightVector.Y) < 0.001, "wind must travel across the view")
+					end
+				else
+					local band = query(anchor, "ClassName", "Beam")
+					for _, attachment in { band.Attachment0, band.Attachment1 } do
+						local point = view:PointToObjectSpace((anchor.CFrame * attachment.CFrame).Position)
+						assert(point.Z < 0 and point.Y > 0 and point.Y < -point.Z * 0.35, "rainbow must follow pitch")
+					end
+				end
+			end
+			environment.Instance.new = new
+		end
+		if direction then
+			emitter = query(anchor, "ClassName", "ParticleEmitter")
+			assert(
+				emitter.Texture == nil and emitter.Rate == 0,
+				"particles must start at zero and use the default texture"
+			)
+			assert(
+				emitter.EmissionDirection == direction and emitter.Color.Keypoints[1].Value == particleColors[event.id],
+				"weather particle style must match " .. event.id
+			)
+			if streaks[event.id] then
+				assert(
+					emitter.Orientation == roblox.Enum.ParticleOrientation.VelocityParallel,
+					"streaks must align to velocity"
+				)
+			end
+		end
+
+		weather.update(event.id)
+		assert(
+			folder() == current and (not emitter or emitter.Parent == anchor),
+			"same-event sync must preserve weather"
+		)
+		services.advance(1.3)
+		if emitter then
+			assert(emitter.Rate > 0 and emitter.Rate <= 60, "particle rate must stay modest")
+		end
+		if event.id == "HeatWave" then
+			assert(correction.TintColor.B < tint.B and lighting.ClockTime == clockTime, "Heat Wave must warm the tint")
+		elseif event.id == "FoggyMorning" then
+			assert(atmosphere.Density > density and atmosphere.Density <= 0.45, "fog must raise density modestly")
+		elseif event.id == "LuckyRainbow" then
+			local bands = {}
+			for _, child in anchor:GetChildren() do
+				if child:IsA("Beam") then
+					assert(
+						child.Texture == nil
+							and child.Width0 > 0
+							and child.CurveSize0 > 0
+							and child.CurveSize1 > 0
+							and child.Attachment0.Parent == anchor
+							and child.Attachment1.Parent == anchor,
+						"rainbow needs curved, default-texture beams with paired attachments"
+					)
+					bands[child.Color.Keypoints[1].Value:ToHex()] = true
+				end
+			end
+			local count = 0
+			for _ in bands do
+				count += 1
+			end
+			assert(count >= 5 and correction.TintColor ~= tint, "rainbow must have colored bands and a soft tint")
+		elseif event.id == "MeteorShower" then
+			assert(
+				lighting.ClockTime > clockTime and lighting.ClockTime <= 18 and correction.TintColor ~= tint,
+				"meteors must shift Lighting toward dusk"
+			)
+		end
+		weather.update("unknown")
+		assert(folder() == current and next(services.tweenGoals) ~= nil, "weather must tween out before cleanup")
+		if emitter then
+			assert(services.tweenGoals[emitter].Rate == 0, "weather must tween particle rates toward zero on end")
+		end
+		if event.id == "MeteorShower" then
+			assert(services.tweenGoals[lighting].ClockTime == clockTime, "weather must tween toward the original clock")
+		end
+		weather.update(nil)
+		services.advance(1.3)
+		restored()
+		assert(not folder() and frame:count() == 0, "weather end must clean up the folder and frame connection")
+	end
+
+	weather.update("MeteorShower")
+	services.advance(0.5)
+	-- The mock commits goals on completion. Sample an intermediate engine value manually.
+	lighting.ClockTime = 14.62
+	correction.TintColor = tint:Lerp(services.tweenGoals[correction].TintColor, 0.4)
+	weather.update(nil)
+	services.advance(1.3)
+	restored()
+
+	weather.update("MeteorShower")
+	services.advance(1.3)
+	weather.update("FoggyMorning")
+	assert(
+		lighting.ClockTime == clockTime and correction.TintColor == tint,
+		"event switch must restore originals first"
+	)
+	services.advance(1.3)
+	weather.update(nil)
+	weather.update("LuckyRainbow")
+	assert(atmosphere.Density == density, "event switch during fade must restore the atmosphere first")
+	assert(
+		services.tweenGoals[correction].TintColor == tint:Lerp(roblox.Color3.fromRGB(255, 231, 198), 0.23),
+		"new tint must use the original baseline"
+	)
+	weather.destroy()
+	restored()
+	assert(
+		not folder() and frame:count() == 0 and next(services.timers) == nil,
+		"destroy must clear all weather resources"
+	)
+
+	atmosphere:Destroy()
+	correction:Destroy()
+	local withoutEffects = modules.WeatherController.start()
+	for _, id in { "FoggyMorning", "HeatWave" } do
+		withoutEffects.update(id)
+		assert(#lighting:GetChildren() == 3, "weather must create a missing lighting effect")
+		withoutEffects.update(nil)
+		services.advance(1.3)
+		assert(#lighting:GetChildren() == 2, "weather must remove its own lighting effect")
+	end
+	withoutEffects.flashStorm()
+	services.advance(0.11)
+	withoutEffects.update("HeatWave")
+	services.advance(1.3)
+	assert(
+		lighting:FindFirstChild("ClientWeatherTint") and not lighting:FindFirstChild("ClientStormFlash"),
+		"weather starting during a storm must keep an independent tint"
+	)
+	withoutEffects.update(nil)
+	services.advance(1.3)
+	withoutEffects.flashStorm()
+	services.advance(0.65)
+	assert(
+		#lighting:GetChildren() == 2 and lighting.ClockTime == clockTime,
+		"standalone flash must restore original lighting"
+	)
+	withoutEffects.destroy()
+end
+
+local function checkWeatherModals(clientSources: Sources)
+	local hud, gui, _, _, _, _, requests = startHUD(clientSources, 1280, 720)
+	local modals = query(gui, "Name", "Modals")
+	local function content(title: string)
+		return query(query(query(modals, "Name", title .. "Modal"), "Name", "Body"), "Name", "Content")
+	end
+	local id = "classic_milk_tea"
+	local pedestals = {
+		{ slot = 1, bobaId = id, mutation = "Normal", effect = "Fizzy" },
+		{ slot = 2, bobaId = id, mutation = "Normal" },
+		{ slot = 3, bobaId = id, mutation = "Normal" },
+		{ slot = 4, bobaId = id, mutation = "Normal" },
+		{ slot = 5, bobaId = id, mutation = "Normal" },
+		{ slot = 6, bobaId = id, mutation = "Normal" },
+	}
+	local function update(event: string?)
+		hud.update(normalize({
+			activeEvent = event,
+			carrying = { bobaId = id, mutation = "Gold" },
+			walkSpeed = if event == "WindyDay" then 15.84 else 13.2,
+			equippedShoe = "Sneakers",
+			pedestals = pedestals,
+		}))
+	end
+	local price = catalog.getSellPrice(id, "Normal", "Fizzy")
+	local normalPrice = catalog.getSellPrice(id, "Normal")
+	local heldPrice = catalog.getSellPrice(id, "Gold")
+	update(nil)
+	hud.openModal("Sell")
+	local sell = content("SELL BOBAS")
+	local list = query(sell, "Name", "PedestalList")
+	local held = query(sell, "Name", "HeldBoba")
+	local first = query(query(list, "LayoutOrder", 1), "Text", string.format("Sell $%.0f", price))
+	local heldButton = query(held, "Text", string.format("Sell $%.0f", heldPrice))
+	local baseTotal = price + (#pedestals - 1) * normalPrice
+	local total = query(sell, "Text", string.format("Sell All Cafe Bobas ($%.0f)", baseTotal))
+	local scroll = roblox.Vector2.new(0, 25)
+	list.CanvasPosition = scroll
+	update("LuckyRainbow")
+	assert(first.Text == string.format("Sell $%.0f", price), "unrelated weather must leave Sell prices alone")
+	update("SugarRush")
+	assert(
+		first.Text == string.format("Sell $%.0f", price * 2)
+			and heldButton.Text == string.format("Sell $%.0f", heldPrice * 2),
+		"Sugar Rush must double held and pedestal prices"
+	)
+	assert(
+		total.Text == string.format("Sell All Cafe Bobas ($%.0f)", baseTotal * 2),
+		"Sugar Rush must multiply the summed Sell All price"
+	)
+	assert(
+		list.CanvasPosition == scroll and first:IsDescendantOf(list),
+		"weather price refresh must preserve Sell rows and scroll"
+	)
+	update(nil)
+	assert(first.Text == string.format("Sell $%.0f", price), "Sell prices must reset on weather end")
+
+	hud.openModal("Shaker")
+	local shaker = content("BOBA SHAKER")
+	local choices = query(shaker, "Name", "ShakeChoices")
+	local chips = {}
+	for _, chip in choices:GetChildren() do
+		if chip.Name == "PedestalChoice" then
+			chips[chip.LayoutOrder] = chip
+		end
+	end
+	for index = 1, 3 do
+		chips[index].Activated:Fire()
+	end
+	local readout = query(shaker, "Text", "3 selected — 50% upgrade chance")
+	update("SugarRush")
+	assert(readout.Text == "3 selected — 50% upgrade chance", "unrelated weather must leave Shaker odds alone")
+	update("LuckyRainbow")
+	assert(
+		readout.Text == "3 selected — 65% upgrade chance",
+		"Lucky Rainbow must add to Shaker odds and preserve selection"
+	)
+	query(shaker, "Text", "SHAKE!").Activated:Fire()
+	assert(#requests.shakes == 1 and #requests.shakes[1].slotIndices == 3, "event refresh must preserve Shaker slots")
+	update(nil)
+	assert(readout.Text == "3 selected — 50% upgrade chance", "Shaker odds must reset on weather end")
+	for index = 4, 6 do
+		assert(chips[index].Parent == choices, "weather must preserve Shaker chips")
+		chips[index].Activated:Fire()
+	end
+	update("LuckyRainbow")
+	assert(readout.Text == "6 selected — 100% upgrade chance", "Shaker bonus must cap the odds at 100 percent")
+
+	hud.openModal("SpeedShop")
+	local speed = query(content("SPEED SHOP"), "Name", "SpeedUpgrade")
+	local preview = query(speed, "Text", "Speed 13.2 → 14.85")
+	update("SugarRush")
+	assert(preview.Text == "Speed 13.2 → 14.85", "unrelated weather must leave speed preview alone")
+	update("WindyDay")
+	assert(preview.Text == "Speed 15.84 → 17.82", "Windy Day must boost the next speed with shoes and carrying")
+	update(nil)
+	assert(preview.Text == "Speed 13.2 → 14.85", "speed preview must reset on weather end")
+	hud.destroy()
+end
+
+checkWeatherNormalization(sources)
+checkEventBanner(sources)
+checkEventBanner(sources, 812, 375)
+checkWeatherLooks(sources)
+checkWeatherModals(sources)
+
 checkRotation(sources)
 checkCollectSigns(sources)
 checkArrowTrail(sources)
@@ -4341,6 +4951,135 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+reject(
+	"init.client.luau",
+	"activeEvent = if event then event.id else nil",
+	'activeEvent = rawget(data, "activeEvent")',
+	"invalid weather must normalize to nil",
+	checkWeatherNormalization
+)
+reject(
+	"init.client.luau",
+	'eventRemaining = numberField(data, "eventRemaining") or 0',
+	'eventRemaining = rawget(data, "eventRemaining")',
+	"invalid weather time must default to zero",
+	checkWeatherNormalization
+)
+reject(
+	"HUDController.luau",
+	"receivedState and snapshot.activeEvent ~= state.activeEvent",
+	"snapshot.activeEvent ~= state.activeEvent",
+	"first weather sync must skip the banner and cue",
+	checkEventBanner
+)
+reject(
+	"HUDController.luau",
+	"receivedState and snapshot.activeEvent ~= state.activeEvent",
+	"receivedState",
+	"repeated initial weather sync must skip the banner",
+	checkEventBanner
+)
+reject(
+	"HUDController.luau",
+	"eventPending = EventCatalog.getEvent(state.activeEvent)",
+	"eventPending = EventCatalog.getEvent(state.activeEvent) or eventPending",
+	"weather ending while queued must cancel the banner",
+	checkEventBanner
+)
+reject(
+	"HUDController.luau",
+	"rushTitle.TextColor3 = if event then event.color else RUSH_COLOR",
+	"rushTitle.TextColor3 = RUSH_COLOR",
+	"weather must use the catalog color",
+	checkEventBanner
+)
+reject("HUDController.luau", "deps.playEventStart()", "", "weather transition must play its cue once", checkEventBanner)
+reject(
+	"HUDController.luau",
+	"hideModal()\n\t\tactive = modal",
+	"closeModal()\n\t\tactive = modal",
+	"switching modals must keep weather queued",
+	checkEventBanner
+)
+reject(
+	"WeatherController.luau",
+	"destroyed or nextId == activeId",
+	"destroyed",
+	"same-event sync must preserve weather",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"followCamera = RunService.RenderStepped:Connect(follow)",
+	"followCamera = RunService.RenderStepped:Connect(function() end)",
+	"weather anchor must follow camera replacement and movement",
+	checkWeatherLooks
+)
+reject("WeatherController.luau", "rate = 26", "rate = 100", "particle rate must stay modest", checkWeatherLooks)
+reject(
+	"WeatherController.luau",
+	"math.clamp(atmosphere.Density + 0.14, 0.27, 0.45)",
+	"0.9",
+	"fog must raise density modestly",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"if entering then entry.goals else entry.original",
+	"entry.goals",
+	"weather must tween particle rates toward zero on end",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"if nextId then\n\t\t\t\tclearLook()",
+	"if nextId then",
+	"event switch must restore originals first",
+	checkWeatherLooks
+)
+reject(
+	"WeatherController.luau",
+	"effect ~= flash and effect.Enabled",
+	"effect.Enabled",
+	"weather starting during a storm must keep an independent tint",
+	checkWeatherLooks
+)
+reject(
+	"SellModal.luau",
+	"pedestalTotal * multiplier",
+	"pedestalTotal",
+	"Sugar Rush must multiply the summed Sell All price",
+	checkWeatherModals
+)
+reject(
+	"ShakerModal.luau",
+	"math.min(1, Catalog.getShakeSuccessChance(count) + shakeBonus)",
+	"(Catalog.getShakeSuccessChance(count) + shakeBonus)",
+	"Shaker bonus must cap the odds at 100 percent",
+	checkWeatherModals
+)
+reject(
+	"ShopModal.luau",
+	"* EventCatalog.getWalkSpeedMultiplier(snapshot.activeEvent)",
+	"",
+	"Windy Day must boost the next speed with shoes and carrying",
+	checkWeatherModals
+)
+reject(
+	"init.client.luau",
+	'message == "A storm zapped a Boba somewhere on the runway!"',
+	'string.find(message, "storm zapped", 1, true)',
+	"nonmatching toast must not flash",
+	checkRemoteBinding
+)
+reject(
+	"init.client.luau",
+	'sound.play("RushHourStart")',
+	'sound.setEnabled(true)\n\t\tsound.play("RushHourStart")',
+	"Sound OFF must mute the weather cue",
+	checkRemoteBinding
+)
 
 reject("SoundController.luau", 'return "Grab"', "return nil", "expected only Grab to play", checkRemoteBinding)
 reject(
@@ -4705,8 +5444,8 @@ reject(
 )
 reject(
 	"SellModal.luau",
-	"total += price",
-	"total += Catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)",
+	"pedestalTotal += price",
+	"pedestalTotal += Catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)",
 	"missing Sell All Cafe Bobas",
 	checkPortraitBoothModals
 )
@@ -4801,8 +5540,8 @@ reject(
 )
 reject(
 	"ShakerModal.luau",
-	"if Theme.samePedestalBobas(previousPedestals, pedestals) then\n\t\t\treturn",
-	"if Theme.samePedestalBobas(previousPedestals, pedestals) then\n\t\t\tclearSelection()\n\t\t\treturn",
+	"if Theme.samePedestalBobas(previousPedestals, pedestals) then",
+	"if Theme.samePedestalBobas(previousPedestals, pedestals) then\n\t\t\tclearSelection()",
 	"identical pedestal sync must preserve Shaker selection",
 	checkPortraitBoothModals
 )
@@ -5037,8 +5776,8 @@ for _, mutation in
 			"SettingsModal must be fully transparent",
 		},
 		{
-			"closeModal()\n\t\tactive = modal",
-			'if key ~= "Settings" then closeModal() end\n\t\tactive = modal',
+			"hideModal()\n\t\tactive = modal",
+			'if key ~= "Settings" then hideModal() end\n\t\tactive = modal',
 			"Settings must replace the open Shop modal",
 		},
 		{

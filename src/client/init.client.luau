@@ -5,6 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local Theme = require(script.UITheme)
@@ -13,6 +14,7 @@ local BoothPrompts = require(script.BoothPrompts)
 local TutorialArrows = require(script.TutorialArrows)
 local HeistUrgency = require(script.HeistUrgency)
 local SoundController = require(script.SoundController)
+local WeatherController = require(script.WeatherController)
 
 local function matchingField(data: { [string]: any }, accepts: (any) -> boolean, ...: string): any
 	for index = 1, select("#", ...) do
@@ -197,11 +199,14 @@ local function normalize(payload: unknown): Theme.Snapshot
 	end, "tutorialDone", "TutorialDone") == true
 	local pedestals = tableField(data, "pedestals") or {}
 	local settings = tableField(data, "settings") or {}
+	local event = EventCatalog.getEvent(rawget(data, "activeEvent"))
 
 	return {
 		cash = numberField(data, "cash", "Cash") or 0,
 		cashPerSecond = numberField(data, "cashPerSecond", "incomePerSecond", "CashPerSecond") or 0,
 		isRushHour = rawget(data, "isRushHour") == true,
+		activeEvent = if event then event.id else nil,
+		eventRemaining = numberField(data, "eventRemaining") or 0,
 		speedLevel = speedLevel,
 		walkSpeed = numberField(data, "walkSpeed", "WalkSpeed") or (if speed then speed.walkSpeed else 16),
 		rebirthTier = math.floor(numberField(data, "rebirthTier", "rebirths", "RebirthTier") or 0),
@@ -284,6 +289,7 @@ local events: { [string]: RemoteEvent? } = {}
 local stopCollectSigns = styleCollectSigns()
 local player = Players.LocalPlayer
 local sound = SoundController.start()
+local weather = WeatherController.start()
 Theme.setButtonClickHandler(function()
 	sound.play("Click")
 end)
@@ -310,6 +316,9 @@ local hud = HUDController.start({
 	setSoundEnabled = sound.setEnabled,
 	playEffectReveal = function()
 		sound.play("ShakeSuccess")
+	end,
+	playEventStart = function()
+		sound.play("RushHourStart")
 	end,
 	setShakeEnabled = function(enabled)
 		urgency.setShakeEnabled(enabled)
@@ -390,6 +399,7 @@ local function bindRemote(remote: Instance)
 	if remote.Name == "StateSync" then
 		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)
 			local snapshot = normalize(payload)
+			weather.update(snapshot.activeEvent)
 			hud.update(snapshot)
 			arrows.update(snapshot)
 			urgency.update(snapshot)
@@ -439,6 +449,9 @@ local function bindRemote(remote: Instance)
 				local displayMessage = string.gsub(message, "%f[%a]Barista%f[%A]", "Bobarista")
 				displayMessage = string.gsub(displayMessage, "%f[%a]BARISTA%f[%A]", "BOBARISTA")
 				hud.showToast(displayMessage)
+				if message == "A storm zapped a Boba somewhere on the runway!" then
+					weather.flashStorm()
+				end
 				urgency.onToast(message, if type(kind) == "string" then kind else nil)
 			end
 		end)
@@ -512,6 +525,7 @@ script.Destroying:Connect(function()
 	folderRemoved:Disconnect()
 	unbindFolder()
 	arrows.destroy()
+	weather.destroy()
 	urgency.destroy()
 	booths.destroy()
 end)

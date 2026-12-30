@@ -3,6 +3,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local Theme = require(script.Parent.UITheme)
 local palette = Theme.Palette
 
@@ -45,6 +46,7 @@ function ShakerModal.create(parent: Instance, requestShake: (Payload) -> ())
 	local selectedBobaId: string? = nil
 	local selectedSlots: { number } = {}
 	local previousPedestals: { Theme.PedestalBoba }? = nil
+	local shakeBonus = 0
 
 	local function layout()
 		local phone = Theme.isPhone(root.AbsoluteSize)
@@ -85,7 +87,7 @@ function ShakerModal.create(parent: Instance, requestShake: (Payload) -> ())
 			then string.format(
 				"%d selected — %.0f%% upgrade chance",
 				count,
-				Catalog.getShakeSuccessChance(count) * 100
+				math.min(1, Catalog.getShakeSuccessChance(count) + shakeBonus) * 100
 			)
 			elseif count > 0 then count .. " selected — pick 3+ matching Bobas"
 			else "Pick 3+ matching Bobas"
@@ -112,7 +114,13 @@ function ShakerModal.create(parent: Instance, requestShake: (Payload) -> ())
 
 	local function update(snapshot: Theme.Snapshot)
 		local pedestals = snapshot.pedestalBobas
+		local bonus = EventCatalog.getShakeBonus(snapshot.activeEvent)
+		local bonusChanged = bonus ~= shakeBonus
+		shakeBonus = bonus
 		if Theme.samePedestalBobas(previousPedestals, pedestals) then
+			if bonusChanged then
+				refreshSelection()
+			end
 			return
 		end
 		previousPedestals = pedestals
