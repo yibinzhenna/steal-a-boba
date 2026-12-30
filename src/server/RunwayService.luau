@@ -60,6 +60,8 @@ type Zone = {
 	size: Vector3?,
 }
 
+type GrabHold = { character: Model, startedAt: number, graceUntil: number? }
+
 type Pickup = RollFlags & {
 	carrying: Carrying,
 	model: Model,
@@ -67,6 +69,8 @@ type Pickup = RollFlags & {
 	claimed: boolean,
 	serial: number,
 	pad: BasePart?,
+	holdTime: number,
+	holds: { [Player]: GrabHold },
 	expiresAt: number?,
 	tripClock: TripClock?,
 }
@@ -87,6 +91,9 @@ type CarriedVisual = {
 }
 
 local GRAB_DISTANCE = 12
+local HOLD_SLACK = 0.15
+local HOLD_GRACE = 0.5
+local HOLD_STALE_AFTER = 3
 local BONK_DISTANCE = 8
 local BONK_COOLDOWN = 1.5
 local BONK_LOCKOUT = 1.5
@@ -111,6 +118,7 @@ local rushHourSign: Instance?
 local rushHourTitles: { [SignLabel]: boolean } = {}
 type BaristaSwing = (Vector3, number, number) -> ("stunned" | "alreadyStunned" | "ineligible")?
 local swingAtBarista: BaristaSwing?
+local setWakingCue: ((string, boolean) -> ())?
 local players: Players
 local clock: () -> number = os.clock
 local weather: typeof(EventService.new(function()
@@ -497,8 +505,120 @@ local function addRarityBeam(model: Model, bobaId: string)
 	end
 end
 
+local function isLivePickup(pickup: Pickup): boolean
+	return not pickup.claimed and pickup.model.Parent == activeBobas
+end
+
+local function canReachPickup(player: Player, pickup: Pickup, root: BasePart, carrying: boolean): boolean
+	return isLivePickup(pickup)
+		and RunwayService.canGrab({
+			carrying = carrying,
+			pickupExists = true,
+			pickupClaimed = false,
+			distance = (root.Position - pickup.model:GetPivot().Position).Magnitude,
+			maxDistance = GRAB_DISTANCE,
+			now = os.clock(),
+			lockedUntil = lockedUntil[player],
+		})
+end
+
+local function isPickupZoneLocked(unlockedZone: number, pickup: Pickup): boolean
+	local boba = catalog.getBoba(pickup.carrying.bobaId)
+	return boba ~= nil and CoinWalls.isZoneLocked(unlockedZone, boba.zoneId)
+end
+
+local function updateWakingCue(zone: Zone)
+	if not setWakingCue then
+		return
+	end
+	for _, pickup in pickups do
+		if pickup.zone == zone and isLivePickup(pickup) then
+			for _, hold in pickup.holds do
+				if not hold.graceUntil then
+					setWakingCue(zone.id, true)
+					return
+				end
+			end
+		end
+	end
+	setWakingCue(zone.id, false)
+end
+
+local function clearHold(player: Player, pickup: Pickup)
+	local hold = pickup.holds[player]
+	if hold then
+		pickup.holds[player] = nil
+		if not hold.graceUntil then
+			updateWakingCue(pickup.zone)
+		end
+	end
+end
+
+local function clearPlayerHolds(player: Player)
+	for _, pickup in pickups do
+		clearHold(player, pickup)
+	end
+end
+
+local function holdExpired(pickup: Pickup, hold: GrabHold, now: number): boolean
+	local graceUntil = hold.graceUntil
+	return if graceUntil then now >= graceUntil else now >= hold.startedAt + pickup.holdTime + HOLD_STALE_AFTER
+end
+
+local function pruneHolds(now: number)
+	for _, pickup in pickups do
+		for player, hold in pickup.holds do
+			if player.Character ~= hold.character or holdExpired(pickup, hold, now) or not isLivePickup(pickup) then
+				clearHold(player, pickup)
+			end
+		end
+	end
+end
+
+local function beginHold(player: Player, pickup: Pickup)
+	local state = playerState.getState(player)
+	local character = player.Character
+	local root = playerState.getLivingRoot(player)
+	if
+		not state
+		or not character
+		or not root
+		or not playerState.isReady(player)
+		or not canReachPickup(player, pickup, root, state.carrying ~= nil)
+		or isPickupZoneLocked(state.unlockedZone, pickup)
+	then
+		return
+	end
+	local now = clock()
+	local hold = pickup.holds[player]
+	if hold and hold.character == character and not hold.graceUntil and not holdExpired(pickup, hold, now) then
+		return
+	end
+	pickup.holds[player] = { character = character, startedAt = now }
+	updateWakingCue(pickup.zone)
+end
+
+local function endHold(player: Player, pickup: Pickup)
+	local hold = pickup.holds[player]
+	if not hold or hold.graceUntil then
+		return
+	end
+	local now = clock()
+	if holdExpired(pickup, hold, now) or now - hold.startedAt < pickup.holdTime - HOLD_SLACK then
+		clearHold(player, pickup)
+	else
+		-- Roblox can report the release before Triggered, even for a completed hold.
+		hold.graceUntil = now + HOLD_GRACE
+		updateWakingCue(pickup.zone)
+	end
+end
+
 local function removePickup(pickup: Pickup)
 	pickups[pickup.carrying.pickupId] = nil
+	if next(pickup.holds) then
+		table.clear(pickup.holds)
+		updateWakingCue(pickup.zone)
+	end
 	pickup.model:Destroy()
 end
 
@@ -555,6 +675,8 @@ local function spawnPickup(
 	model:SetAttribute("ZoneId", zone.id)
 	model:PivotTo(frame)
 	addRarityBeam(model, bobaId)
+	local boba = catalog.getBoba(bobaId)
+	local holdTime = if pad and boba then catalog.getGrabHoldTime(boba.rarity) else 0
 	local carrying: Carrying = { bobaId = bobaId, mutation = mutation, pickupId = id, effect = effect }
 	local pickup: Pickup = {
 		carrying = carrying,
@@ -563,6 +685,8 @@ local function spawnPickup(
 		claimed = false,
 		serial = serial,
 		pad = pad,
+		holdTime = holdTime,
+		holds = {},
 		expiresAt = expiresAt,
 		tripClock = tripClock,
 		frostyRolled = rolls ~= nil and rolls.frostyRolled,
@@ -572,19 +696,26 @@ local function spawnPickup(
 	local host = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
 	if host then
 		host.CanQuery = true
-		local boba = catalog.getBoba(bobaId)
 		local prompt = Instance.new("ProximityPrompt")
 		prompt.Name = "GrabPrompt"
 		prompt.ActionText = "Grab"
 		prompt.ObjectText = (boba and boba.name) or bobaId
 		prompt.Enabled = true
-		prompt.HoldDuration = 0
+		prompt.HoldDuration = holdTime
 		prompt.MaxActivationDistance = GRAB_DISTANCE
 		prompt.RequiresLineOfSight = false
 		prompt.GamepadKeyCode = Enum.KeyCode.ButtonX
 		prompt.KeyboardKeyCode = Enum.KeyCode.E
+		if holdTime > 0 then
+			prompt.PromptButtonHoldBegan:Connect(function(player)
+				beginHold(player, pickup)
+			end)
+			prompt.PromptButtonHoldEnded:Connect(function(player)
+				endHold(player, pickup)
+			end)
+		end
 		prompt.Triggered:Connect(function(player)
-			RunwayService.grab(player, model)
+			RunwayService.grab(player, id)
 		end)
 		prompt.Parent = host
 	end
@@ -1081,10 +1212,6 @@ local function awardEffect(carrying: Carrying, effectId: string): boolean
 	return true
 end
 
-local function isLivePickup(pickup: Pickup): boolean
-	return not pickup.claimed and pickup.model.Parent == activeBobas
-end
-
 function RunwayService.awardPickupEffect(pickupIdOrModel: string | Instance, effectId: string): boolean
 	local pickup = findPickup(pickupIdOrModel)
 	return pickup ~= nil and isLivePickup(pickup) and awardEffect(pickup.carrying, effectId)
@@ -1140,6 +1267,11 @@ local function zapPickup()
 end
 
 function RunwayService.grab(player: Player, payload: string | Instance)
+	local pickup = findPickup(payload)
+	local hold = pickup and pickup.holds[player]
+	if pickup and hold then
+		clearHold(player, pickup)
+	end
 	local state = playerState.getState(player)
 	local character = player.Character
 	local root = playerState.getLivingRoot(player)
@@ -1150,26 +1282,28 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	pruneFloorDrops(now)
 	-- Meteor Shower may replace this pickup when the event window opens.
 	weather.update()
-	local pickup = findPickup(payload)
 	if
 		not pickup
-		or not RunwayService.canGrab({
-			carrying = state.carrying ~= nil,
-			pickupExists = pickup.model.Parent == activeBobas,
-			pickupClaimed = pickup.claimed,
-			distance = (root.Position - pickup.model:GetPivot().Position).Magnitude,
-			maxDistance = GRAB_DISTANCE,
-			now = os.clock(),
-			lockedUntil = lockedUntil[player],
-		})
+		or pickups[pickup.carrying.pickupId] ~= pickup
+		or not canReachPickup(player, pickup, root, state.carrying ~= nil)
 	then
 		return
 	end
 
 	local carrying = pickup.carrying
-	local boba = catalog.getBoba(carrying.bobaId)
-	if boba and CoinWalls.isZoneLocked(state.unlockedZone, boba.zoneId) then
+	if isPickupZoneLocked(state.unlockedZone, pickup) then
 		playerState.sendToast(player, "Unlock that Boba's zone first!", "warning")
+		return
+	end
+	if
+		pickup.holdTime > 0
+		and (
+			not hold
+			or hold.character ~= character
+			or holdExpired(pickup, hold, now)
+			or now - hold.startedAt < pickup.holdTime - HOLD_SLACK
+		)
+	then
 		return
 	end
 
@@ -1196,6 +1330,7 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	}
 	carriedOrigins[player] = origin
 	removePickup(pickup)
+	clearPlayerHolds(player)
 	local visual = createCarriedVisual(model, character, root.CFrame)
 	carriedVisuals[player] = visual
 	state.carrying = carrying
@@ -1368,6 +1503,10 @@ function RunwayService.setBaristaSwing(handler: BaristaSwing)
 	swingAtBarista = handler
 end
 
+function RunwayService.setBaristaWakingCue(handler: (string, boolean) -> ())
+	setWakingCue = handler
+end
+
 local function swingBat(player: Player, tool: Tool)
 	local root = playerState.getLivingRoot(player)
 	if not root or not playerState.isReady(player) or tool.Parent ~= player.Character or bats[player] ~= tool then
@@ -1494,12 +1633,18 @@ local function dropFromCharacter(player: Player, character: Model)
 end
 
 function RunwayService.onCharacterAdded(player: Player, character: Model)
+	if player.Character == character then
+		clearPlayerHolds(player)
+	end
 	local humanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 5)
 	if player.Character ~= character or not playerState.getState(player) then
 		return
 	end
 	if humanoid and humanoid:IsA("Humanoid") then
 		humanoid.Died:Connect(function()
+			if player.Character == character then
+				clearPlayerHolds(player)
+			end
 			dropFromCharacter(player, character)
 		end)
 	end
@@ -1509,11 +1654,13 @@ end
 function RunwayService.onCharacterRemoving(player: Player, character: Model)
 	dropFromCharacter(player, character)
 	if player.Character == character then
+		clearPlayerHolds(player)
 		clearBat(player)
 	end
 end
 
 function RunwayService.removePlayer(player: Player)
+	clearPlayerHolds(player)
 	if not RunwayService.dropCarriedBoba(player, "leave") then
 		RunwayService.clearCarriedVisual(player)
 	end
@@ -1613,6 +1760,7 @@ function RunwayService.init(
 	task.spawn(function()
 		while true do
 			task.wait(REVEAL_INTERVAL)
+			pruneHolds(clock())
 			weather.update()
 			updateRushHourSign(clock() - cycleStartedAt)
 			for player, visual in carriedVisuals do

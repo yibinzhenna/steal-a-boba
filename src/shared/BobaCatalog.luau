@@ -114,13 +114,13 @@ local Bobas = {
 	cup("stardust_boba", "Stardust Boba", Zones[5], "Secret", 375, rgb(124, 103, 200)),
 }
 
-local Rarities: { { id: Rarity, vfxName: string } } = {
-	{ id = "Common", vfxName = "RarityAura_Common" },
-	{ id = "Rare", vfxName = "RarityAura_Rare" },
-	{ id = "Epic", vfxName = "RarityAura_Epic" },
-	{ id = "Legendary", vfxName = "RarityAura_Legendary" },
-	{ id = "Mythic", vfxName = "RarityAura_Mythic" },
-	{ id = "Secret", vfxName = "RarityAura_Secret" },
+local Rarities: { { id: Rarity, vfxName: string, grabHoldTime: number } } = {
+	{ id = "Common", vfxName = "RarityAura_Common", grabHoldTime = 0 },
+	{ id = "Rare", vfxName = "RarityAura_Rare", grabHoldTime = 0 },
+	{ id = "Epic", vfxName = "RarityAura_Epic", grabHoldTime = 0.5 },
+	{ id = "Legendary", vfxName = "RarityAura_Legendary", grabHoldTime = 0.75 },
+	{ id = "Mythic", vfxName = "RarityAura_Mythic", grabHoldTime = 1 },
+	{ id = "Secret", vfxName = "RarityAura_Secret", grabHoldTime = 1.5 },
 }
 
 local Mutations: { Mutation } = {
@@ -177,9 +177,11 @@ for _, zone in Zones do
 	zonesById[zone.id] = zone
 	bobasByZone[zone.id] = {}
 end
+local grabHoldTimes: { [Rarity]: number } = {}
 for _, rarity in Rarities do
 	table.freeze(rarity)
 	bobasByRarity[rarity.id] = {}
+	grabHoldTimes[rarity.id] = rarity.grabHoldTime
 end
 for _, boba in Bobas do
 	table.freeze(boba)
@@ -331,6 +333,9 @@ return table.freeze({
 	getZone = getZone,
 	getBobasByZone = getBobasByZone,
 	getBobasByRarity = getBobasByRarity,
+	getGrabHoldTime = function(rarity: Rarity): number
+		return grabHoldTimes[rarity]
+	end,
 	getMutation = getMutation,
 	getCarryMultiplier = getCarryMultiplier,
 	getEffect = getEffect,
