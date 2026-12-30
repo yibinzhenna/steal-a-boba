@@ -235,6 +235,12 @@ function Theme.mutationBadge(parent: Instance, text: string, color: Color3): Tex
 	return badge
 end
 
+local buttonClickHandler: (() -> ())? = nil
+
+function Theme.setButtonClickHandler(handler: (() -> ())?)
+	buttonClickHandler = handler
+end
+
 function Theme.button(parent: Instance, text: string, color: Color3, textSize: number): TextButton
 	local button = Instance.new("TextButton")
 	button.AutoButtonColor = false
@@ -254,10 +260,10 @@ function Theme.button(parent: Instance, text: string, color: Color3, textSize: n
 			tween:Cancel()
 			tween:Destroy()
 		end
-		local target = if UserInputService.TouchEnabled or not button.Interactable
+		local target = if not button.Interactable
 			then 1
 			elseif pressed then 0.94
-			elseif hovered then 1.035
+			elseif hovered and not UserInputService.TouchEnabled then 1.035
 			else 1
 		local nextTween = TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad), { Scale = target })
 		tween = nextTween
@@ -291,7 +297,18 @@ function Theme.button(parent: Instance, text: string, color: Color3, textSize: n
 		end
 	end)
 	button:GetPropertyChangedSignal("Interactable"):Connect(animate)
+	local click: RBXScriptConnection? = nil
+	if buttonClickHandler then
+		click = button.Activated:Connect(function()
+			if button.Interactable and buttonClickHandler then
+				buttonClickHandler()
+			end
+		end)
+	end
 	button.Destroying:Connect(function()
+		if click then
+			click:Disconnect()
+		end
 		if tween then
 			tween:Destroy()
 		end

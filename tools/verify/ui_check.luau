@@ -20,6 +20,7 @@ local files = {
 	"ShakerModal.luau",
 	"TutorialArrows.luau",
 	"HeistUrgency.luau",
+	"SoundController.luau",
 }
 local definitions = luau.load(fs.readFile("src/shared/Remotes.luau"))().Definitions
 local banned = {
@@ -688,7 +689,7 @@ end
 
 local function mockInstances(viewport: Vector2)
 	local instances: { any } = {}
-	return function(class: string)
+	local function newInstance(class: string)
 		local signals: { [string]: any } = {}
 		local attributes: { [string]: any } = {}
 		local object: any = {
@@ -807,9 +808,27 @@ local function mockInstances(viewport: Vector2)
 		do
 			object[event] = signal()
 		end
+		if class == "Sound" then
+			object.Archivable = true
+			object.Ended = signal()
+			object.Playing = false
+			object.Play = function(self)
+				self.Playing = true
+			end
+			object.Stop = function(self)
+				self.Playing = false
+			end
+			object.Clone = function(self)
+				local clone = newInstance("Sound")
+				clone.Name = self.Name
+				clone.PlayOnRemove = self.PlayOnRemove
+				return clone
+			end
+		end
 		table.insert(instances, object)
 		return object
 	end
+	return newInstance
 end
 
 local function query(node: any, property: string, value: string): any
@@ -1088,6 +1107,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	end
 	local services: { [string]: any } = {
 		ReplicatedStorage = replicated,
+		SoundService = newInstance("SoundService"),
 		advance = advance,
 		now = function()
 			return clock
@@ -1151,6 +1171,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 			},
 		},
 		task = { delay = delay, cancel = cancel },
+		os = { clock = services.now },
 		TweenInfo = {
 			new = function(duration)
 				return duration
@@ -1176,6 +1197,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	end
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
+	local soundEnabled = true
 	local requests = { upgrades = 0, sells = {}, shakes = {}, gear = {} }
 	local hud = modules.HUDController.start({
 		playerGui = playerGui,
@@ -1200,6 +1222,12 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 			table.insert(requests.shakes, payload)
 		end,
 		initialShakeEnabled = true,
+		isSoundEnabled = function()
+			return soundEnabled
+		end,
+		setSoundEnabled = function(enabled)
+			soundEnabled = enabled
+		end,
 		hasSettingsRemote = function()
 			return false
 		end,
@@ -1212,7 +1240,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	})
 	local gui = query(playerGui, "Name", "BobaHUD")
 	syncModalGeometry(gui, core)
-	return hud, gui, services, newInstance, environment, shakeChanges, requests, modules.HUDController
+	return hud, gui, services, newInstance, environment, shakeChanges, requests, modules
 end
 
 local function checkArrowTrail(clientSources: Sources)
@@ -1580,11 +1608,13 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	assert(settingsRoot.Visible and not shopRoot.Visible, "Settings must replace the open Shop modal")
 	local toggle = query(settingsContent, "Text", "Camera Shake: ON")
 	local gearToggle = query(settingsContent, "Text", "Show Gear: ON")
+	local soundToggle = query(settingsContent, "Text", "Sound: ON")
 	local layout = settingsContent:FindFirstChildWhichIsA("UIListLayout")
 	assert(
 		layout and layout.SortOrder == roblox.Enum.SortOrder.LayoutOrder and gearToggle.LayoutOrder > toggle.LayoutOrder,
 		"Show Gear must be below Camera Shake"
 	)
+	assert(soundToggle.LayoutOrder > gearToggle.LayoutOrder, "Sound must be below Show Gear")
 	assert(
 		gearToggle.ClassName == "TextButton"
 			and gearToggle.BackgroundColor3 == toggle.BackgroundColor3
@@ -1593,17 +1623,33 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			and toggle.Size.Y.Offset == 48,
 		"Settings toggles must share the same 48px button style"
 	)
+	assert(
+		soundToggle.ClassName == toggle.ClassName
+			and soundToggle.BackgroundColor3 == toggle.BackgroundColor3
+			and soundToggle.Font == toggle.Font
+			and soundToggle.Size == toggle.Size,
+		"Sound must share the same 48px button style"
+	)
 	local settingsBounds = rect(settingsBody, rect(settingsRoot, rect(modals, area)))
 	local contentBounds = rect(settingsContent, settingsBounds)
+	local closeBounds = rect(query(settingsHeader, "Text", "X"), rect(settingsHeader, settingsBounds))
+	assert(
+		contains(area, closeBounds)
+			and separate(contentBounds, closeBounds)
+			and closeBounds.width >= 44
+			and closeBounds.height >= 44,
+		"Settings X must be visible and clear of the rows with a 44px target"
+	)
 	local padding = settingsContent:FindFirstChildWhichIsA("UIPadding")
 	assert(
 		contentBounds.height
 			>= toggle.Size.Y.Offset
 				+ gearToggle.Size.Y.Offset
-				+ layout.Padding.Offset
+				+ soundToggle.Size.Y.Offset
+				+ 2 * layout.Padding.Offset
 				+ padding.PaddingTop.Offset
 				+ padding.PaddingBottom.Offset,
-		"both Settings rows must fit in the scroll window"
+		"all three Settings rows must fit in the scroll window"
 	)
 	gearToggle.Activated:Fire()
 	assert(tostring(gearToggle.Text) == "Show Gear: OFF", "Settings must turn gear visibility off")
@@ -3143,8 +3189,104 @@ local function checkUrgency(
 	restarted.destroy()
 end
 
+local function namedInstance(newInstance: (string) -> any, parent: any, class: string, name: string): any
+	local object = newInstance(class)
+	object.Name = name
+	object.Parent = parent
+	return object
+end
+
+local function checkSoundController(clientSources: Sources)
+	local hud, _, services, newInstance, environment = startHUD(clientSources, 375, 667)
+	hud.destroy()
+	local controller = luau.load(clientSources["SoundController.luau"], { environment = environment })().start()
+	local replicated = services.ReplicatedStorage
+	local playback = services.SoundService
+	assert(controller.isEnabled(), "Sound must default to enabled")
+	local function expectCount(count: number, reason: string)
+		assert(#playback:GetChildren() == count, reason)
+	end
+	controller.play("Grab")
+	expectCount(0, "missing Assets must be silent")
+	local assets = namedInstance(newInstance, replicated, "Folder", "Assets")
+	controller.play("Grab")
+	expectCount(0, "missing Sounds folder must be silent")
+	local sounds = namedInstance(newInstance, assets, "Folder", "Sounds")
+	controller.play("Grab")
+	expectCount(0, "missing Sound must be silent")
+	local wrongClass = namedInstance(newInstance, sounds, "Folder", "Grab")
+	controller.play("Grab")
+	expectCount(0, "non-Sound template must be silent")
+	wrongClass:Destroy()
+
+	local template = namedInstance(newInstance, sounds, "Sound", "Grab")
+	template.PlayOnRemove = true
+	controller.play("Grab")
+	local grab = query(playback, "Name", "Grab")
+	assert(
+		grab ~= template and grab.Playing and not template.Playing and not grab.PlayOnRemove,
+		"late Studio sounds must play from a local clone"
+	)
+	controller.play("Grab")
+	expectCount(1, "duplicate cue must be debounced")
+	for _, cue in { "Place", "Bonk", "Collect", "Sell", "Click", "Upgrade" } do
+		namedInstance(newInstance, sounds, "Sound", cue)
+		controller.play(cue)
+	end
+	expectCount(6, "different cues must play independently up to the concurrency cap")
+	assert(not playback:FindFirstChild("Upgrade"), "at the cap the new cue must be skipped")
+	grab.Ended:Fire()
+	assert(grab.Parent == nil and grab.Ended:count() == 0, "Ended must clean up the clone and its connection")
+	expectCount(5, "Ended must release a playback slot")
+	services.advance(0.13)
+	controller.play("Grab")
+	expectCount(6, "a cue must play again after its cooldown")
+	local fallback = query(playback, "Name", "Grab")
+	services.advance(16)
+	expectCount(0, "fallback must clean up sounds that never end")
+	assert(fallback.Ended:count() == 0, "fallback must disconnect Ended")
+	controller.play("Upgrade")
+	local upgrade = query(playback, "Name", "Upgrade")
+	controller.setEnabled(false)
+	assert(not upgrade.Playing and upgrade.Ended:count() == 0, "muting must stop and clean up playing sounds")
+	controller.play("Grab")
+	expectCount(0, "muted playback must be silent")
+	controller.setEnabled(true)
+	controller.play("Grab")
+	expectCount(1, "enabling sound must restore playback")
+	controller.destroy()
+	controller.setEnabled(true)
+	controller.play("Place")
+	expectCount(0, "destroyed controller must stay silent and release all clones")
+	assert(next(services.timers) == nil, "sound cleanup must release fallback timers")
+end
+
+local function checkPressSquish(clientSources: Sources)
+	for _, width in { 375, 1280 } do
+		local hud, gui, services = startHUD(clientSources, width, 720)
+		local button = query(query(gui, "Name", "MenuArea"), "Text", "Settings")
+		local scale = query(button, "ClassName", "UIScale")
+		local size = button.Size
+		local touch = width == 375
+		local input = {
+			UserInputType = if touch then roblox.Enum.UserInputType.Touch else roblox.Enum.UserInputType.MouseButton1,
+		}
+		button.MouseEnter:Fire()
+		services.advance(0.13)
+		assert(scale.Scale == (if touch then 1 else 1.035), "hover must only scale on desktop")
+		button.InputBegan:Fire(input)
+		services.advance(0.13)
+		assert(scale.Scale == 0.94 and button.Size == size, "touch and mouse presses must squish without resizing")
+		button.InputEnded:Fire(input)
+		button.MouseLeave:Fire()
+		services.advance(0.13)
+		assert(scale.Scale == 1, "button must return to resting scale after release")
+		hud.destroy()
+	end
+end
+
 local function checkRemoteBinding(clientSources: Sources)
-	local hud, gui, hudServices, _, _, _, _, controller = startHUD(clientSources, 375, 667)
+	local hud, gui, hudServices, newInstance, environment, _, _, modules = startHUD(clientSources, 375, 667)
 	local playerGui = gui.Parent
 	hud.destroy()
 	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
@@ -3165,8 +3307,23 @@ local function checkRemoteBinding(clientSources: Sources)
 	end
 	local partial = normalizeSnapshot({ settings = { cameraShake = false } }).settings
 	assert(partial.cameraShake == false and partial.gearVisible == true, "settings default independently")
-	local newInstance = mockInstances(roblox.Vector2.zero)
-	local replicated = newInstance("ReplicatedStorage")
+	local replicated = hudServices.ReplicatedStorage
+	local sounds =
+		namedInstance(newInstance, namedInstance(newInstance, replicated, "Folder", "Assets"), "Folder", "Sounds")
+	for _, cue in
+		{ "Grab", "Place", "Bonk", "Collect", "Sell", "ShakeSuccess", "ShakeFail", "RushHourStart", "Upgrade", "Click" }
+	do
+		namedInstance(newInstance, sounds, "Sound", cue)
+	end
+	local playback = hudServices.SoundService
+	local function takeCue(cue: string)
+		local clone = playback:FindFirstChild(cue)
+		assert(clone and clone.Playing and #playback:GetChildren() == 1, "expected only " .. cue .. " to play")
+		clone.Ended:Fire()
+	end
+	local function expectSilence(reason: string)
+		assert(#playback:GetChildren() == 0, reason)
+	end
 	local folder = newInstance("Folder")
 	folder.Name = "Remotes"
 	local stateSync = newInstance("RemoteEvent")
@@ -3214,6 +3371,8 @@ local function checkRemoteBinding(clientSources: Sources)
 			Players = { LocalPlayer = player },
 			ReplicatedStorage = replicated,
 			Remotes = { Definitions = definitions },
+			Theme = modules.UITheme,
+			SoundController = luau.load(clientSources["SoundController.luau"], { environment = environment })(),
 			HUDController = {
 				start = function(deps)
 					initialShake = deps.initialShakeEnabled
@@ -3224,10 +3383,13 @@ local function checkRemoteBinding(clientSources: Sources)
 					payloadCallbacks.EquipGear = deps.requestEquipGear
 					payloadCallbacks.SellBoba = deps.requestSell
 					payloadCallbacks.ShakeBobas = deps.requestShake
-					hud = controller.start(deps)
+					hud = modules.HUDController.start(deps)
 					return {
 						openModal = openModal,
 						destroy = hud.destroy,
+						pulseCash = hud.pulseCash,
+						pulseIncome = hud.pulseIncome,
+						pulseSpeed = hud.pulseSpeed,
 						setShakeEnabled = function(value)
 							lastHudShake = value
 							hud.setShakeEnabled(value)
@@ -3301,6 +3463,14 @@ local function checkRemoteBinding(clientSources: Sources)
 	local settingsContent = query(query(settingsRoot, "Name", "Body"), "Name", "Content")
 	local shake = query(settingsContent, "Text", "Camera Shake: OFF")
 	local gear = query(settingsContent, "Text", "Show Gear: ON")
+	local soundToggle = query(settingsContent, "Text", "Sound: ON")
+	local stats = query(query(query(gui, "Name", "HUD"), "Name", "Footer"), "Name", "Stats")
+	local function statScale(text: string, parent: any)
+		return query(query(parent, "Text", text), "ClassName", "UIScale")
+	end
+	local cashScale = statScale("$0", stats)
+	local incomeScale = statScale("+$0/s", stats)
+	local speedScale = statScale("Speed 16", query(stats, "Name", "SpeedRow"))
 	assert(initialShake == false, "startup Settings must read the local attribute")
 	local changeShake = assert(toggleShake, "Settings must receive the shake preference callback")
 	changeShake(true)
@@ -3323,10 +3493,12 @@ local function checkRemoteBinding(clientSources: Sources)
 	folder.Parent = replicated
 	replicated.ChildAdded:Fire(folder)
 	joinToast.OnClientEvent:Fire("Rush Hour has started!")
+	takeCue("RushHourStart")
 	assert(toasts == 0 and not toastLabel.Visible and not rush.Visible, "Rush start toast must be suppressed on join")
 	local pedestalToast = "Place your Boba on an empty pedestal at your cafe."
 	joinToast.OnClientEvent:Fire(pedestalToast, "success")
 	joinToast.OnClientEvent:Fire({ text = pedestalToast, kind = "success" })
+	takeCue("Grab")
 	assert(toasts == 0 and not toastLabel.Visible, "duplicate pedestal toast must be suppressed")
 	expectUrgencyToast("", nil)
 	local checkSafeZone = assert(isInSafeZone, "HUD must receive the safe zone position check")
@@ -3385,6 +3557,8 @@ local function checkRemoteBinding(clientSources: Sources)
 		"late folder must listen once and normalize"
 	)
 	assert(not rush.Visible, "initial true StateSync must skip the Rush banner")
+	expectSilence("first snapshot must not play cues")
+	assert(cashScale.Scale == 1, "first snapshot must not pop cash")
 	assert(
 		shake.Text == "Camera Shake: OFF"
 			and gear.Text == "Show Gear: OFF"
@@ -3400,14 +3574,25 @@ local function checkRemoteBinding(clientSources: Sources)
 	stateSync.Parent = nil
 	folder.ChildRemoved:Fire(stateSync)
 	stateSync.OnClientEvent:Fire({ Cash = 999 })
-	newStateSync.OnClientEvent:Fire({ Cash = 456, isRushHour = false })
+	newStateSync.OnClientEvent:Fire({
+		Cash = 456,
+		speedLevel = 5,
+		pedestals = { { slot = 3, bobaId = "classic_milk_tea" } },
+		isRushHour = false,
+	})
 	assert(
 		stateUpdates == 2 and arrowUpdates == 2 and urgencyUpdates == 2 and lastCash == 456,
 		"re-created StateSync must replace the listener"
 	)
 	assert(not rush.Visible, "falling StateSync must skip the Rush banner")
+	expectSilence("post-load snapshot must not play cues")
+	assert(
+		cashScale.Scale == 1 and speedScale.Scale == 1 and incomeScale.Scale == 1,
+		"post-load snapshot must not pulse HUD labels"
+	)
 	newStateSync.OnClientEvent:Fire({ Cash = 456, isRushHour = true })
 	assert(rush.Visible, "rising StateSync must show the Rush banner")
+	expectSilence("Rush Hour StateSync must not duplicate the toast cue")
 
 	local newFolder = newInstance("Folder")
 	newFolder.Name = "Remotes"
@@ -3512,14 +3697,130 @@ local function checkRemoteBinding(clientSources: Sources)
 		"a rejected setting must resync to the latest StateSync after timeout"
 	)
 	assert(#sent == 3, "applying StateSync must not send UpdateSetting")
+	for _, clone in playback:GetChildren() do
+		clone.Ended:Fire()
+	end
+
+	for _, success in
+		{
+			{ "Grab", { message = pedestalToast } },
+			{ "RushHourStart", { text = "Rush Hour has started!" } },
+			{ "Place", "Deposited Classic Milk Tea!" },
+			{ "ShakeSuccess", { message = "Shaker Success! Upgraded to Gold Classic Milk Tea!" } },
+			{ "ShakeFail", "Shaker fizzled — kept 1 Classic Milk Tea!" },
+			{ "Bonk", "You knocked a Boba loose!" },
+			{ "Bonk", "A straw bat knocked your Boba loose!" },
+			{ "Upgrade", "Speed upgraded to level 2." },
+		}
+	do
+		hudServices.advance(0.21)
+		settingsSync.OnClientEvent:Fire({ cash = 90, settings = { cameraShake = false } })
+		toast.OnClientEvent:Fire(success[2])
+		takeCue(success[1])
+		assert(lastUrgencyShake == false, "sound and pulses must respect the Camera Shake setting")
+		assert(cashScale.Scale == 1, "only earnings must pop cash")
+		assert((incomeScale.Scale > 1) == (success[1] == "Place"), "only a successful place must pop income")
+		assert((speedScale.Scale > 1) == (success[1] == "Upgrade"), "only a successful upgrade must pop speed")
+	end
+	hudServices.advance(0.21)
+	assert(speedScale.Scale == 1 and incomeScale.Scale == 1, "HUD label pulses must settle at scale 1")
+
+	for _, payload in
+		{
+			"Your speed is already maxed out.",
+			"You need 750 cash to upgrade speed.",
+			"You dropped your Boba.",
+			"You dropped your Boba when you fell.",
+			"An Angry Bobarista knocked your Boba loose!",
+			"An Angry Barista knocked your Boba loose!",
+			"Rebirth complete! Your cafe is ready.",
+			"Shoes purchased!",
+			"Rush Hour has ended.",
+			"Grab a Boba to sell first.",
+			"That pedestal is empty.",
+			"These Bobas can't upgrade further.",
+			"Collected 25 pearls.",
+			"Bonus: Deposited Classic Milk Tea!",
+			{ message = false, text = "" },
+			{ text = 123 },
+		}
+	do
+		toast.OnClientEvent:Fire(payload)
+		expectSilence("unrelated toast must not play a cue")
+		assert(
+			cashScale.Scale == 1 and speedScale.Scale == 1 and incomeScale.Scale == 1,
+			"unrelated toast must not pulse"
+		)
+	end
+	for pending = 1, 3 do
+		hudServices.advance(1)
+		settingsSync.OnClientEvent:Fire({ cash = 90, pendingCash = pending, carrying = pending == 1 })
+		expectSilence("periodic syncs and carry changes must not play Collect or any other cue")
+		assert(cashScale.Scale == 1, "pending income must not pop cash")
+	end
+
+	settingsSync.OnClientEvent:Fire({ cash = 115 })
+	toast.OnClientEvent:Fire({ text = "Collected 25 cash.", kind = "success" })
+	takeCue("Collect")
+	assert(cashScale.Scale > 1 and cashScale.Parent.Text == "$115", "collect cash gain must pop the cash label")
+	hudServices.advance(0.21)
+	assert(cashScale.Scale == 1, "cash must return to scale 1")
+	toast.OnClientEvent:Fire("Sold for $30!", "success")
+	settingsSync.OnClientEvent:Fire({ cash = 145 })
+	takeCue("Sell")
+	assert(cashScale.Scale > 1 and cashScale.Parent.Text == "$145", "sell cash gain must pop the cash label")
+	hudServices.advance(0.21)
+	for _, cash in { 140, 130, 0 } do
+		settingsSync.OnClientEvent:Fire({ cash = cash })
+		assert(cashScale.Scale == 1, "cash decreases must not pop")
+		expectSilence("cash decreases must not play a cue")
+	end
+	toast.OnClientEvent:Fire("Sold for $0!", "success")
+	takeCue("Sell")
+	assert(cashScale.Scale == 1, "a zero-value sale must not pop cash")
+
+	local menu = query(gui, "Name", "MenuArea")
+	query(menu, "Text", "Shop").Activated:Fire()
+	takeCue("Click")
+	local shop = query(query(gui, "Name", "Modals"), "Name", shopTitle .. "Modal")
+	local shopBody = query(shop, "Name", "Body")
+	query(query(shopBody, "Name", "Header"), "Text", "X").Activated:Fire()
+	expectSilence("rapid UI clicks must share the Click cooldown")
+	hudServices.advance(0.13)
+	hud.openModal("Shop")
+	query(query(shopBody, "Name", "Content"), "Text", "Close").Activated:Fire()
+	takeCue("Click")
+	hudServices.advance(0.13)
+	query(menu, "Text", "Settings").Activated:Fire()
+	local click = query(playback, "Name", "Click")
+	soundToggle.Activated:Fire()
+	assert(soundToggle.Text == "Sound: OFF" and not click.Playing, "Sound OFF must stop playing clones")
+	assert(#sent == 3, "Sound toggles must not send UpdateSetting")
+	expectSilence("muting must release all playing clones")
+	hudServices.advance(0.13)
+	toast.OnClientEvent:Fire("Deposited Classic Milk Tea!")
+	query(menu, "Text", "Shop").Activated:Fire()
+	expectSilence("muted action and button cues must be silent")
+	settingsSync.OnClientEvent:Fire({ settings = { sound = true, cameraShake = false, gearVisible = false } })
+	assert(soundToggle.Text == "Sound: OFF", "StateSync must not overwrite session mute")
+	hud.openModal("Settings")
+	soundToggle.Activated:Fire()
+	assert(soundToggle.Text == "Sound: ON", "re-enabling Sound must update the label")
+	hudServices.advance(2.1)
+	assert(#sent == 3, "Sound toggles must not send UpdateSetting")
+	toast.OnClientEvent:Fire("Deposited Classic Milk Tea!")
+	assert(playback:FindFirstChild("Place"), "re-enabling Sound must restore action cues")
+
+	local beforeTeardown = toasts
 	clientScript.Destroying:Fire()
+	expectSilence("client teardown must stop playing sounds")
 	assert(boothStops == 1 and urgencyStops == 1, "script teardown must destroy booths and urgency")
 	assert(
 		player:GetAttributeChangedSignal("CameraShakeEnabled"):count() == 0,
 		"script teardown must disconnect Settings"
 	)
 	toast.OnClientEvent:Fire("Welcome")
-	assert(toasts == 4, "script teardown must disconnect remote listeners")
+	assert(toasts == beforeTeardown, "script teardown must disconnect remote listeners")
 end
 
 checkArrows(sources)
@@ -3638,6 +3939,8 @@ checkBoothModals(sources, 667, 375)
 checkBoothModals(sources, 375, 667)
 checkBoothModals(sources, 812, 375)
 checkBooths(sources)
+checkSoundController(sources)
+checkPressSquish(sources)
 checkRemoteBinding(sources)
 
 local function replace(source: string, before: string, after: string): string
@@ -3663,6 +3966,51 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+reject("SoundController.luau", 'return "Grab"', "return nil", "expected only Grab to play", checkRemoteBinding)
+reject("SoundController.luau", 'return "Collect"', 'return "Sell"', "expected only Collect to play", checkRemoteBinding)
+reject(
+	"SoundController.luau",
+	"local COOLDOWN = 0.12",
+	"local COOLDOWN = 0",
+	"duplicate cue must be debounced",
+	checkSoundController
+)
+reject(
+	"SoundController.luau",
+	"local MAX_PLAYING = 6",
+	"local MAX_PLAYING = 9",
+	"up to the concurrency cap",
+	checkSoundController
+)
+reject(
+	"SoundController.luau",
+	"local MAX_LIFETIME = 15",
+	"local MAX_LIFETIME = math.huge",
+	"fallback must clean up sounds that never end",
+	checkSoundController
+)
+reject(
+	"UITheme.luau",
+	"elseif pressed then 0.94",
+	"elseif pressed and not UserInputService.TouchEnabled then 0.94",
+	"touch and mouse presses must squish",
+	checkPressSquish
+)
+reject(
+	"init.client.luau",
+	"hud.update(snapshot)",
+	"hud.update(snapshot)\n\t\t\thud.pulseCash()",
+	"first snapshot must not pop cash",
+	checkRemoteBinding
+)
+reject(
+	"HUDController.luau",
+	"deps.setSoundEnabled(not deps.isSoundEnabled())",
+	'deps.setSoundEnabled(not deps.isSoundEnabled())\n\t\tdeps.requestSetting({ key = "gearVisible", value = false })',
+	"Sound toggles must not send UpdateSetting",
+	checkRemoteBinding
+)
 
 for _, mutation in
 	{
@@ -4181,8 +4529,8 @@ for _, mutation in
 		{ "local step = buttonWidth + 8", "local step = buttonWidth - 8", "menu buttons must not overlap" },
 		{ 'bindModal("Settings", 5, palette.settings, settings)', "", "menu must have five buttons" },
 		{
-			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 200)',
-			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 200)\n\tsettingsRoot.BackgroundTransparency = 0.4',
+			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 250)',
+			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 250)\n\tsettingsRoot.BackgroundTransparency = 0.4',
 			"SettingsModal must be fully transparent",
 		},
 		{
@@ -4221,9 +4569,9 @@ for _, mutation in
 		},
 		{ "toggle.Size = UDim2.new(1, 0, 0, 48)", "toggle.Size = UDim2.new(1, 0, 0, 40)", "same 48px button style" },
 		{
-			"palette.settings, 340, 200)",
+			"palette.settings, 340, 250)",
 			"palette.settings, 340, 156)",
-			"both Settings rows must fit in the scroll window",
+			"all three Settings rows must fit in the scroll window",
 		},
 	}
 do

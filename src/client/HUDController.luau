@@ -26,6 +26,8 @@ type Deps = {
 	requestShake: (ShakerModal.Payload) -> (),
 	initialShakeEnabled: boolean,
 	setShakeEnabled: (boolean) -> (),
+	isSoundEnabled: () -> boolean,
+	setSoundEnabled: (boolean) -> (),
 	hasSettingsRemote: () -> boolean,
 	requestSetting: (Theme.SettingPayload) -> (),
 }
@@ -70,6 +72,21 @@ local function rushLine(parent: Frame, copy: string, size: number, top: number, 
 	stroke.Thickness = 2.5
 	stroke.Parent = label
 	return label, stroke
+end
+
+local function labelPulse(label: TextLabel, peak: number): () -> ()
+	local scale = Instance.new("UIScale")
+	scale.Scale = 1
+	scale.Parent = label
+	local settle = TweenService:Create(scale, TweenInfo.new(0.2, Enum.EasingStyle.Quad), { Scale = 1 })
+	label.Destroying:Connect(function()
+		settle:Destroy()
+	end)
+	return function()
+		settle:Cancel()
+		scale.Scale = peak
+		settle:Play()
+	end
 end
 
 function HUDController.start(deps: Deps)
@@ -130,6 +147,9 @@ function HUDController.start(deps: Deps)
 	income.TextColor3 = palette.cash
 	income.TextXAlignment = Enum.TextXAlignment.Left
 	Theme.fitText(income, 17)
+	local pulseCash = labelPulse(cash, 1.07)
+	local pulseIncome = labelPulse(income, 1.05)
+	local pulseSpeed = labelPulse(speed, 1.04)
 
 	local banner = Theme.label(hud, "Cross the line and grab a Boba!", 30)
 	banner.Name = "TutorialBanner"
@@ -239,7 +259,7 @@ function HUDController.start(deps: Deps)
 	Theme.fitText(codesMessage, 26)
 	local codes: Modal = { root = codesRoot, close = codesClose, update = function() end }
 	local settingsRoot, _, settingsContent, settingsClose =
-		Theme.modal(modalLayer, "Settings", palette.settings, 340, 200)
+		Theme.modal(modalLayer, "Settings", palette.settings, 340, 250)
 	local toggleRows = Instance.new("UIListLayout")
 	toggleRows.SortOrder = Enum.SortOrder.LayoutOrder
 	toggleRows.Padding = UDim.new(0, 8)
@@ -316,6 +336,19 @@ function HUDController.start(deps: Deps)
 			sendNextSetting()
 		end)
 	end
+
+	local soundToggle = Theme.button(settingsContent, "", palette.settings, 24)
+	soundToggle.Size = UDim2.new(1, 0, 0, 48)
+	soundToggle.LayoutOrder = #settingKeys + 1
+	Theme.fitText(soundToggle, 24)
+	local function displaySound()
+		soundToggle.Text = if deps.isSoundEnabled() then "Sound: ON" else "Sound: OFF"
+	end
+	displaySound()
+	soundToggle.Activated:Connect(function()
+		deps.setSoundEnabled(not deps.isSoundEnabled())
+		displaySound()
+	end)
 
 	local function syncSettings(state: Theme.Settings)
 		savedSettings = state
@@ -555,6 +588,9 @@ function HUDController.start(deps: Deps)
 	render(snapshot)
 
 	return {
+		pulseCash = pulseCash,
+		pulseIncome = pulseIncome,
+		pulseSpeed = pulseSpeed,
 		destroy = function()
 			table.clear(queued)
 			table.clear(pending)
