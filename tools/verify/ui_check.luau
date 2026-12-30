@@ -136,6 +136,10 @@ local function validateRemotes(sources: Sources)
 			not string.find(source, ":WaitForChild%s*%(%s*['\"]UpdateSetting['\"]"),
 			"UpdateSetting lookup must not yield"
 		)
+		assert(
+			not string.find(source, ":WaitForChild%s*%(%s*['\"]EffectRevealed['\"]"),
+			"EffectRevealed lookup must not yield"
+		)
 		for name in string.gmatch(source, "%.Remotes%.([%w_]+)") do
 			checkEvent(name)
 		end
@@ -183,7 +187,7 @@ local function validateRemotes(sources: Sources)
 		assert(requests[request] == 1, "missing or duplicate request " .. request)
 	end
 	local init = sources["init.client.luau"]
-	for _, name in { "StateSync", "Toast" } do
+	for _, name in { "StateSync", "Toast", "EffectRevealed" } do
 		assert(
 			string.find(
 				init,
@@ -383,11 +387,59 @@ local init = sources["init.client.luau"]
 local function loadNormalizer(source: string)
 	local first = assert(string.find(source, "local function matchingField", 1, true), "missing normalizer boundary")
 	local last = assert(string.find(source, "local events:", first, true), "missing wiring boundary")
-	return luau.load(string.sub(source, first, last - 1) .. "\nreturn normalize", {
+	return luau.load(string.sub(source, first, last - 1) .. "\nreturn normalize, normalizeBoba", {
 		environment = { Catalog = catalog, Theme = theme, GearCatalog = gearCatalog },
 	})()
 end
 local normalize = loadNormalizer(init)
+
+local function checkEffectNormalization(clientSources: Sources)
+	local normalizeEffect = loadNormalizer(clientSources["init.client.luau"])
+	local currentTheme = luau.load(clientSources["UITheme.luau"], {
+		environment = {
+			game = {
+				GetService = function()
+					return {}
+				end,
+			},
+			Color3 = roblox.Color3,
+			Enum = roblox.Enum,
+		},
+	})()
+	local function snapshot(effect: any)
+		local boba = { slot = 1, bobaId = "classic_milk_tea", mutation = "Gold", effect = effect }
+		return normalizeEffect({ carrying = boba, pedestals = { boba } })
+	end
+	local hidden = snapshot(nil)
+	assert(
+		hidden.carriedBoba.effect == nil and hidden.pedestalBobas[1].effect == nil,
+		"absent effect must remain hidden"
+	)
+	local previous = hidden.pedestalBobas
+	for _, effect in catalog.Effects do
+		local state = snapshot(effect.id)
+		assert(state.carriedBoba.effect == effect.id, "normalization must keep valid carried effects")
+		assert(state.pedestalBobas[1].effect == effect.id, "normalization must keep valid pedestal effects")
+		assert(
+			not currentTheme.samePedestalBobas(previous, state.pedestalBobas),
+			"pedestal effect changes must be detected"
+		)
+		assert(
+			currentTheme.samePedestalBobas(state.pedestalBobas, snapshot(effect.id).pedestalBobas),
+			"identical effects must match"
+		)
+		previous = state.pedestalBobas
+	end
+	for _, invalid in { "Unknown", "", 3, true, {} } do
+		local state = snapshot(invalid)
+		assert(
+			state.carriedBoba.effect == nil and state.pedestalBobas[1].effect == nil,
+			"normalization must drop invalid effects"
+		)
+	end
+end
+
+checkEffectNormalization(sources)
 
 local function checkGearNormalization(clientSources: Sources)
 	local normalizeGear = loadNormalizer(clientSources["init.client.luau"])
@@ -831,7 +883,7 @@ local function mockInstances(viewport: Vector2)
 	return newInstance
 end
 
-local function query(node: any, property: string, value: string): any
+local function query(node: any, property: string, value: string | number): any
 	for _, child in node:GetChildren() do
 		if child[property] == value then
 			return child
@@ -1078,6 +1130,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 	replicated.Shared = { BobaCatalog = "Catalog", GearCatalog = "GearCatalog" }
 	local clock = 0
 	local timers: { [any]: { time: number, callback: () -> () } } = {}
+	local tweenGoals: { [any]: any } = {}
 	local function delay(seconds: number, callback: () -> ())
 		local handle = {}
 		timers[handle] = { time = clock + seconds, callback = callback }
@@ -1113,18 +1166,25 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 			return clock
 		end,
 		timers = timers,
+		tweenGoals = tweenGoals,
 		TweenService = {
 			Create = function(_, target, duration, goals)
 				local timer
 				local function stop()
 					if timer then
 						cancel(timer)
+						timer = nil
+					end
+					if tweenGoals[target] == goals then
+						tweenGoals[target] = nil
 					end
 				end
 				return {
 					Play = function()
 						stop()
+						tweenGoals[target] = goals
 						timer = delay(duration, function()
+							stop()
 							for property, value in goals do
 								target[property] = value
 							end
@@ -1228,6 +1288,7 @@ local function startHUD(clientSources: Sources, width: number, height: number, t
 		setSoundEnabled = function(enabled)
 			soundEnabled = enabled
 		end,
+		playEffectReveal = function() end,
 		hasSettingsRemote = function()
 			return false
 		end,
@@ -2051,6 +2112,24 @@ local function checkBoothModals(clientSources: Sources, width: number, height: n
 	assert(held.Visible and not emptyCopy.Visible and not list.Visible, "held-only inventory must show the held card")
 	query(held, "Text", "Sell $" .. heldPrice).Activated:Fire()
 	assert(requests.sells[1].mode == "carried" and requests.sells[1].slotIndex == nil, "held button must sell carried")
+	local heldAction = query(held, "Text", "Sell $" .. heldPrice)
+	raw.carrying.effect = "Fizzy"
+	hud.update(normalize(raw))
+	assert(
+		heldAction.Text == "Sell $" .. catalog.getSellPrice(milk, "Gold", "Fizzy"),
+		"Sell must refresh the held price on an effect-only change"
+	)
+	local heldEffect = query(held, "Text", "Fizzy")
+	assert(
+		heldEffect.Visible and heldEffect.TextColor3 == catalog.getEffect("Fizzy").color,
+		"held effect must use its catalog color"
+	)
+	raw.carrying.effect = "Unknown"
+	hud.update(normalize(raw))
+	assert(
+		not heldEffect.Visible and heldAction.Text == "Sell $" .. heldPrice,
+		"unknown held effect must clear the label and boost"
+	)
 
 	for slot = 10, 1, -1 do
 		local id = if slot == 2 then taro else milk
@@ -2066,7 +2145,8 @@ local function checkBoothModals(clientSources: Sources, width: number, height: n
 			"Normal",
 			"Normal",
 		})[slot]
-		table.insert(raw.pedestals, { slot = slot, bobaId = id, mutation = mutation })
+		local effect = ({ "Fizzy", "Stormy", "Frosty", "Spicy", "Unknown", true })[slot]
+		table.insert(raw.pedestals, { slot = slot, bobaId = id, mutation = mutation, effect = effect })
 	end
 	local state = normalize(raw)
 	hud.update(state)
@@ -2084,7 +2164,14 @@ local function checkBoothModals(clientSources: Sources, width: number, height: n
 				query(row, "Text", pedestal.mutation).BackgroundColor3 == catalog.getMutation(pedestal.mutation).color,
 				"Sell mutation badge must use catalog color"
 			)
-			local price = catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)
+			local effect = catalog.getEffect(pedestal.effect)
+			if effect then
+				assert(
+					query(row, "Text", effect.id).TextColor3 == effect.color,
+					"Sell row effect must use its catalog color"
+				)
+			end
+			local price = catalog.getSellPrice(pedestal.bobaId, pedestal.mutation, pedestal.effect)
 			total += price
 			local action = query(row, "Text", "Sell $" .. price)
 			if count == 2 then
@@ -2124,6 +2211,21 @@ local function checkBoothModals(clientSources: Sources, width: number, height: n
 		rows[2].Parent == list and list.CanvasPosition == scrollPosition,
 		"held Boba updates must preserve Sell rows"
 	)
+	local changedEffect = table.clone(state.pedestalBobas)
+	changedEffect[1] = table.clone(changedEffect[1])
+	changedEffect[1].effect = "Stormy"
+	local effectOnly = table.clone(state)
+	effectOnly.pedestalBobas = changedEffect
+	hud.update(effectOnly)
+	local newRow = query(list, "LayoutOrder", 1)
+	assert(
+		newRow ~= rows[1] and query(newRow, "Text", "Stormy").Visible,
+		"Sell must refresh a pedestal effect-only change"
+	)
+	local newTotal = total
+		- catalog.getSellPrice(milk, "Normal", "Fizzy")
+		+ catalog.getSellPrice(milk, "Normal", "Stormy")
+	assert(sellAll.Text == "Sell All Cafe Bobas ($" .. newTotal .. ")", "Sell All must refresh the boosted total")
 	hud.update(empty)
 	assert(
 		rows[2].Parent == nil and list:FindFirstChild("Pedestal") == nil and not sellAll.Visible,
@@ -2175,9 +2277,24 @@ local function checkBoothModals(clientSources: Sources, width: number, height: n
 				query(chip, "Text", pedestal.mutation).BackgroundColor3 == catalog.getMutation(pedestal.mutation).color,
 				"Shaker chip mutation badge must use catalog color"
 			)
+			local effect = catalog.getEffect(pedestal.effect)
+			if effect then
+				assert(
+					query(chip, "Text", effect.id).TextColor3 == effect.color,
+					"Shaker chip effect must use its catalog color"
+				)
+			end
 		end
 	end
 	assert(chips[2].LayoutOrder > chips[10].LayoutOrder, "Shaker must group matching Bobas together")
+	hud.update(effectOnly)
+	local updatedChips = getChips()
+	assert(
+		updatedChips[1] ~= chips[1] and query(updatedChips[1], "Text", "Stormy").Visible,
+		"Shaker must refresh an effect-only change"
+	)
+	hud.update(state)
+	chips = getChips()
 
 	chips[10].Activated:Fire()
 	chips[3].Activated:Fire()
@@ -2580,6 +2697,89 @@ local function checkRushAnimation(clientSources: Sources)
 	assert(rush.Visible and title.TextTransparency == 0, "Old Rush fade and timer must leave the new banner visible")
 	hud.destroy()
 	assert(next(services.timers) == nil, "HUD teardown must cancel Rush tweens and timers")
+end
+
+local function checkEffectLayout(hud: any, hudGui: any, services: any, hudArea: any, drop: any?, device: any?)
+	local hudLayer = query(hudGui, "Name", "HUD")
+	local messages = query(hudGui, "Name", "Messages")
+	local menu = query(hudGui, "Name", "MenuArea")
+	local rush = query(messages, "Name", "RushHourBanner")
+	local toast = query(messages, "Name", "Toast")
+	local reveal = query(messages, "Name", "EffectReveal")
+	local tutorialLabel = query(hudLayer, "Name", "TutorialBanner")
+	local function checkRevealBounds()
+		local bounds = rect(reveal, hudArea)
+		assert(reveal.Visible and contains(hudArea, bounds), "effect reveal must fit the HUD safe area")
+		assert(
+			math.abs(bounds.x + bounds.width / 2 - (hudArea.x + hudArea.width / 2)) < 0.01,
+			"effect reveal must be top-center"
+		)
+		for _, label in { rush, tutorialLabel, toast } do
+			if label.Visible then
+				local neighbor = rect(label, hudArea)
+				assert(separate(bounds, neighbor), "effect reveal must clear " .. label.Name)
+				if label ~= toast or toast.Position.Y.Scale == 0 then
+					assert(bounds.y > neighbor.y + neighbor.height, "effect reveal must stack below " .. label.Name)
+				end
+			end
+		end
+		for _, neighbor in menuGeometry(menu, rect(menu, hudArea), isPhone(hudArea)) do
+			assert(separate(bounds, neighbor), "effect reveal must clear the menu")
+		end
+		assert(not drop or not drop.Visible or separate(bounds, rect(drop, device)), "effect reveal must clear Drop")
+		return bounds
+	end
+	hud.update(normalize({ isRushHour = true }))
+	hud.showToast("Welcome")
+	services.advance(0.17)
+	assert(
+		rush.Visible and tutorialLabel.Visible and toast.Visible,
+		"reveal geometry must exercise the full message stack"
+	)
+	checkRevealBounds()
+	services.inSafeZone = true
+	hud.update(normalize({ carrying = true, isRushHour = true }))
+	assert(
+		tutorialLabel.Visible and tutorialLabel.Text == "Place on an empty pedestal in YOUR CAFE!",
+		"safe-zone tutorial must show with the reveal"
+	)
+	local stacked = checkRevealBounds()
+	hud.openModal("Sell")
+	syncModalGeometry(hudGui, hudArea)
+	local modalLayer = query(hudGui, "Name", "Modals")
+	local sellRoot = query(modalLayer, "Name", "SELL BOBASModal")
+	local body = query(sellRoot, "Name", "Body")
+	local bodyBounds = rect(body, rect(sellRoot, rect(modalLayer, hudArea)))
+	local close =
+		rect(query(query(body, "Name", "Header"), "Text", "X"), rect(query(body, "Name", "Header"), bodyBounds))
+	checkTouchTarget(close)
+	assert(contains(hudArea, close) and separate(close, checkRevealBounds()), "effect reveal must clear the fixed X")
+	assert(
+		rect(query(body, "Name", "Content"), bodyBounds).height >= 44,
+		"effect reveal must leave a usable scroll window"
+	)
+	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	services.advance(2.85)
+	local withoutToast = checkRevealBounds()
+	assert(not toast.Visible and withoutToast.y < stacked.y, "effect reveal must reflow when a toast expires")
+	hud.update(normalize({ tutorialDone = true, carrying = true, isRushHour = true }))
+	assert(
+		not tutorialLabel.Visible and checkRevealBounds().y < withoutToast.y,
+		"effect reveal must reflow when the tutorial ends"
+	)
+end
+
+local function checkNotchedEffectLayout(clientSources: Sources)
+	local hud, gui, services = startHUD(clientSources, 812, 375, 58)
+	local area = screenAreas(812, 375, 58)
+	local reveal = query(query(gui, "Name", "Messages"), "Name", "EffectReveal")
+	hud.update(normalize({ tutorialDone = true }))
+	hud.setChaseClearance(107)
+	hud.showEffectReveal("matcha_cream_boba", "Stormy")
+	assert(not reveal.Visible, "effect reveal must defer during the chase on notched phones")
+	hud.setChaseClearance(0)
+	checkEffectLayout(hud, gui, services, area)
+	hud.destroy()
 end
 
 local function checkUrgency(
@@ -3175,6 +3375,25 @@ local function checkUrgency(
 	step(1)
 	assert(edge.Visible, "positive Z must activate at the default boundary")
 
+	local reveal = query(messages, "Name", "EffectReveal")
+	hud.update(normalize({ tutorialDone = true }))
+	hud.showEffectReveal("classic_milk_tea", "Stormy")
+	assert(banner.Visible and badge.Visible and not reveal.Visible, "effect reveal must wait for RUN!! and chase text")
+	root.Position = vector(0, 0, 0)
+	step(1)
+	checkEffectLayout(hud, hudGui, services, hudArea, drop, device)
+	root.Position = vector(0, 0, 1)
+	step(1)
+	assert(banner.Visible and badge.Visible and not reveal.Visible, "an active reveal must yield to chase text")
+	root.Position = vector(0, 0, 0)
+	step(1)
+	services.advance(3.25)
+	assert(reveal.Visible, "reveal interrupted by chase must get a full hold")
+	services.advance(0.5)
+	assert(not reveal.Visible, "interrupted reveal must finish after the chase")
+	root.Position = vector(0, 0, 1)
+	step(1)
+
 	urgency.destroy()
 	assert(render == nil and gui.Parent == nil, "destroy must unbind animation and remove the GUI")
 	assert(
@@ -3292,7 +3511,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local hud, gui, hudServices, newInstance, environment, _, _, modules = startHUD(clientSources, 375, 667)
 	local playerGui = gui.Parent
 	hud.destroy()
-	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
+	local normalizeSnapshot, normalizeBoba = loadNormalizer(clientSources["init.client.luau"])
 	assert(
 		normalizeSnapshot(nil).isRushHour == false
 			and normalizeSnapshot({ isRushHour = false }).isRushHour == false
@@ -3349,7 +3568,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local clientScript = newInstance("LocalScript")
 	local player = newInstance("Player")
 	player.WaitForChild = function(_, name)
-		assert(name == "PlayerGui", "UpdateSetting lookup must not yield")
+		assert(name == "PlayerGui", "only PlayerGui may use a blocking lookup at startup")
 		return playerGui
 	end
 	player:SetAttribute("CameraShakeEnabled", false)
@@ -3383,6 +3602,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local wiring = luau.load(string.sub(source, bindingStart), {
 		environment = {
 			normalize = normalizeSnapshot,
+			normalizeBoba = normalizeBoba,
 			styleCollectSigns = function()
 				return function() end
 			end,
@@ -3408,6 +3628,7 @@ local function checkRemoteBinding(clientSources: Sources)
 						pulseCash = hud.pulseCash,
 						pulseIncome = hud.pulseIncome,
 						pulseSpeed = hud.pulseSpeed,
+						showEffectReveal = hud.showEffectReveal,
 						setShakeEnabled = function(value)
 							lastHudShake = value
 							hud.setShakeEnabled(value)
@@ -3849,6 +4070,111 @@ local function checkRemoteBinding(clientSources: Sources)
 	assert(#sent == 3, "Sound toggles must not send UpdateSetting")
 	toast.OnClientEvent:Fire("Deposited Classic Milk Tea!")
 	assert(playback:FindFirstChild("Place"), "re-enabling Sound must restore action cues")
+	for _, sound in playback:GetChildren() do
+		sound.Ended:Fire()
+	end
+
+	local reveal = query(query(gui, "Name", "Messages"), "Name", "EffectReveal")
+	local effectRemote = namedInstance(newInstance, newFolder, "RemoteEvent", "EffectRevealed")
+	newFolder.ChildAdded:Fire(effectRemote)
+	assert(effectRemote.OnClientEvent:count() == 1, "late EffectRevealed must bind once")
+	local function fireEffect(effect: string, mutation: any)
+		effectRemote.OnClientEvent:Fire({ bobaId = "classic_milk_tea", effect = effect, mutation = mutation })
+	end
+	for _, invalid in
+		{
+			false,
+			42,
+			"Fizzy",
+			{},
+			{ bobaId = 1, effect = "Fizzy" },
+			{ bobaId = "unknown", effect = "Fizzy" },
+			{ bobaId = "classic_milk_tea" },
+			{ bobaId = "classic_milk_tea", effect = "unknown" },
+			{ bobaId = "classic_milk_tea", effect = 2 },
+			{ bobaId = "classic_milk_tea", effect = {} },
+		}
+	do
+		effectRemote.OnClientEvent:Fire(invalid)
+		assert(not reveal.Visible, "malformed reveal payload must show nothing")
+		expectSilence("malformed reveal payload must play no cue")
+	end
+	effectRemote.OnClientEvent:Fire(nil)
+	assert(not reveal.Visible, "absent reveal payload must show nothing")
+	local title, multiplier = query(reveal, "Name", "Title"), query(reveal, "Name", "Multiplier")
+	local scale = query(reveal, "ClassName", "UIScale")
+	assert(
+		reveal.BackgroundTransparency == 1 and not reveal.Active and not reveal.Interactable,
+		"reveal layer must be transparent and pass input through"
+	)
+	for _, line in { title, multiplier } do
+		assert(
+			line.Font == roblox.Enum.Font.FredokaOne
+				and line.BackgroundTransparency == 1
+				and line.BorderSizePixel == 0
+				and not line.Interactable
+				and query(line, "ClassName", "UIStroke").Color == theme.Palette.outline,
+			"effect reveal must use transparent outlined FredokaOne text"
+		)
+	end
+	local examples = {
+		{ effect = "Fizzy", mutation = "Gold", multiplier = "1.25x cash" },
+		{ effect = "Frosty", multiplier = "2x cash" },
+		{ effect = "Spicy", mutation = "Unknown", multiplier = "3x cash" },
+		{ effect = "Stormy", mutation = false, multiplier = "4.5x cash" },
+	}
+	local revealStarted = hudServices.now()
+	for _, example in examples do
+		fireEffect(example.effect, example.mutation)
+	end
+	local function checkRevealCopy(effectId: string, expectedMultiplier: string)
+		assert(reveal.Visible, "queued reveal must display every effect")
+		assert(
+			string.gsub(title.Text, "<[^>]+>", "") == "Nice! Your Classic Milk Tea has the " .. effectId .. " effect!",
+			"reveal copy must match the queued effect"
+		)
+		local color, name = string.match(title.Text, '<font color="#(%x+)">(%a+)</font>')
+		assert(
+			title.RichText
+				and name == effectId
+				and string.lower(color) == string.lower(catalog.getEffect(effectId).color:ToHex()),
+			"reveal effect name must use its catalog color"
+		)
+		assert(multiplier.Text == expectedMultiplier, "reveal must format the cash multiplier cleanly")
+	end
+	for _, example in examples do
+		checkRevealCopy(example.effect, example.multiplier)
+		takeCue("ShakeSuccess")
+		assert(
+			scale.Scale < 1 and title.TextTransparency == 0 and multiplier.TextTransparency == 0,
+			"each reveal must start small and opaque"
+		)
+		hudServices.advance(revealStarted + 0.17 - hudServices.now())
+		assert(scale.Scale > 1, "reveal must pop above its resting scale")
+		hudServices.advance(revealStarted + 0.31 - hudServices.now())
+		assert(scale.Scale == 1, "reveal must settle to its resting scale")
+		hudServices.advance(revealStarted + 3.29 - hudServices.now())
+		checkRevealCopy(example.effect, example.multiplier)
+		assert(
+			title.TextTransparency == 0 and hudServices.tweenGoals[title] == nil,
+			"reveal must hold opaque for three seconds after settling"
+		)
+		hudServices.advance(revealStarted + 3.35 - hudServices.now())
+		local titleFade = hudServices.tweenGoals[title]
+		local cashFade = hudServices.tweenGoals[multiplier]
+		assert(
+			titleFade and titleFade.TextTransparency == 1 and cashFade and cashFade.TextTransparency == 1,
+			"both reveal lines must fade out before advancing the queue"
+		)
+		hudServices.advance(revealStarted + 3.66 - hudServices.now())
+		revealStarted += 3.65
+	end
+	assert(not reveal.Visible, "reveal must hide after the queue drains")
+	soundToggle.Activated:Fire()
+	fireEffect("Fizzy", nil)
+	checkRevealCopy("Fizzy", "1.25x cash")
+	expectSilence("Sound OFF must mute the effect reveal cue")
+	fireEffect("Stormy", nil)
 
 	local beforeTeardown = toasts
 	clientScript.Destroying:Fire()
@@ -3860,6 +4186,14 @@ local function checkRemoteBinding(clientSources: Sources)
 	)
 	toast.OnClientEvent:Fire("Welcome")
 	assert(toasts == beforeTeardown, "script teardown must disconnect remote listeners")
+	assert(
+		effectRemote.OnClientEvent:count() == 0 and not reveal.Visible,
+		"teardown must disconnect the reveal and hide it"
+	)
+	assert(hudServices.tweenGoals[scale] == nil, "teardown must cancel the reveal animation")
+	assert(next(hudServices.timers) == nil, "teardown must cancel reveal timers")
+	hudServices.advance(10)
+	assert(not reveal.Visible, "teardown must cancel queued reveals and timers")
 end
 
 checkArrows(sources)
@@ -3959,7 +4293,9 @@ checkRotation(sources)
 checkCollectSigns(sources)
 checkArrowTrail(sources)
 checkRushAnimation(sources)
+checkNotchedEffectLayout(sources)
 checkUrgency(sources, 375, 667, 36, true)
+checkUrgency(sources, 375, 667, 58)
 checkUrgency(sources, 667, 375)
 checkUrgency(sources, 667, 375, 58)
 checkUrgency(sources, 812, 375, 48)
@@ -4328,6 +4664,127 @@ end
 local function checkPortraitBoothModals(clientSources: Sources)
 	checkBoothModals(clientSources, 375, 667)
 end
+
+for _, regression in
+	{
+		{
+			"effect = if effect then effect.id else nil",
+			"effect = nil",
+			"normalization must keep valid carried effects",
+		},
+		{ ", effect = boba.effect", "", "normalization must keep valid pedestal effects" },
+		{
+			"effect = if effect then effect.id else nil",
+			'effect = rawget(entry, "effect")',
+			"normalization must drop invalid effects",
+		},
+	}
+do
+	reject("init.client.luau", regression[1], regression[2], regression[3], checkEffectNormalization)
+end
+reject(
+	"UITheme.luau",
+	"\n\t\t\tor old.effect ~= boba.effect",
+	"",
+	"pedestal effect changes must be detected",
+	checkEffectNormalization
+)
+reject(
+	"SellModal.luau",
+	"\n\t\t\t\tor previousCarried.effect ~= carried.effect",
+	"",
+	"Sell must refresh the held price on an effect-only change",
+	checkPortraitBoothModals
+)
+reject(
+	"SellModal.luau",
+	"pedestal.mutation, pedestal.effect)",
+	"pedestal.mutation)",
+	"missing Sell $75",
+	checkPortraitBoothModals
+)
+reject(
+	"SellModal.luau",
+	"total += price",
+	"total += Catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)",
+	"missing Sell All Cafe Bobas",
+	checkPortraitBoothModals
+)
+reject(
+	"SellModal.luau",
+	"effectName.TextColor3 = effect.color",
+	"effectName.TextColor3 = palette.tile",
+	"Sell row effect must use its catalog color",
+	checkPortraitBoothModals
+)
+reject(
+	"ShakerModal.luau",
+	"effectName.TextColor3 = effect.color",
+	"effectName.TextColor3 = palette.tile",
+	"Shaker chip effect must use its catalog color",
+	checkPortraitBoothModals
+)
+
+for _, regression in
+	{
+		{ 'remote.Name == "EffectRevealed"', 'remote.Name == "Toast"', "missing EffectRevealed listener" },
+		{
+			"local boba = normalizeBoba(payload)",
+			'local boba = normalizeBoba(payload) or { bobaId = "classic_milk_tea", effect = "Fizzy" }',
+			"malformed reveal payload must show nothing",
+		},
+		{ 'sound.play("ShakeSuccess")', "", "expected only ShakeSuccess to play" },
+		{
+			'sound.play("ShakeSuccess")',
+			'sound.setEnabled(true)\n\t\tsound.play("ShakeSuccess")',
+			"Sound OFF must mute the effect reveal cue",
+		},
+	}
+do
+	reject("init.client.luau", regression[1], regression[2], regression[3], checkRemoteBinding)
+end
+for _, regression in
+	{
+		{ '"%gx cash"', '"%.2fx cash"', "reveal must format the cash multiplier cleanly" },
+		{ "effect.color:ToHex()", '"FFFFFF"', "reveal effect name must use its catalog color" },
+		{ "revealPop:Play()", "", "reveal must pop above its resting scale" },
+		{
+			"local REVEAL_HOLD_TIME = 3",
+			"local REVEAL_HOLD_TIME = 2.8",
+			"reveal must hold opaque for three seconds after settling",
+		},
+		{
+			"TweenService:Create(revealCash, revealFadeInfo, { TextTransparency = 1 })",
+			"TweenService:Create(revealCash, revealFadeInfo, { TextTransparency = 0 })",
+			"both reveal lines must fade out before advancing the queue",
+		},
+		{
+			"table.insert(revealQueue, { bobaName",
+			"if reveal.Visible then return end\n\t\t\t\ttable.insert(revealQueue, { bobaName",
+			"queued reveal must display every effect",
+		},
+		{ "task.cancel(revealTimer)", "", "teardown must cancel reveal timers" },
+	}
+do
+	reject("HUDController.luau", regression[1], regression[2], regression[3], checkRemoteBinding)
+end
+for _, regression in
+	{
+		{
+			"nextReveal and chaseClearance == 0 and not reveal.Visible",
+			"nextReveal and not reveal.Visible",
+			"effect reveal must defer during the chase",
+		},
+		{
+			"revealTop += toastHeight + (if compactLandscape then 3 else Theme.MessageGap)",
+			"revealTop += 0",
+			"effect reveal must clear Toast",
+		},
+	}
+do
+	reject("HUDController.luau", regression[1], regression[2], regression[3], checkNotchedEffectLayout)
+end
+
 reject(
 	"SellModal.luau",
 	'requestSell({ mode = "slot", slotIndex = slot })',
@@ -4358,7 +4815,7 @@ reject(
 )
 reject(
 	"UITheme.luau",
-	" or old.mutation ~= boba.mutation",
+	"\n\t\t\tor old.mutation ~= boba.mutation",
 	"",
 	"Shaker must drop a selected slot that becomes Galaxy",
 	checkPortraitBoothModals

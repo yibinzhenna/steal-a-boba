@@ -1,7 +1,7 @@
 --!strict
 
 export type Discoveries = { [string]: { [string]: boolean } }
-export type CarriedBoba = { bobaId: string, mutation: string }
+export type CarriedBoba = { bobaId: string, mutation: string, effect: string? }
 export type PedestalBoba = CarriedBoba & { slot: number }
 export type SettingKey = "cameraShake" | "gearVisible"
 export type Settings = { cameraShake: boolean, gearVisible: boolean }
@@ -43,7 +43,12 @@ function Theme.samePedestalBobas(previous: { PedestalBoba }?, current: { Pedesta
 	-- State normalization sorts pedestal Bobas by slot.
 	for index, boba in current do
 		local old = previous[index]
-		if old.slot ~= boba.slot or old.bobaId ~= boba.bobaId or old.mutation ~= boba.mutation then
+		if
+			old.slot ~= boba.slot
+			or old.bobaId ~= boba.bobaId
+			or old.mutation ~= boba.mutation
+			or old.effect ~= boba.effect
+		then
 			return false
 		end
 	end
