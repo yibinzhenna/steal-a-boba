@@ -2,6 +2,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
@@ -212,7 +213,64 @@ local function normalize(payload: unknown): Theme.Snapshot
 	}
 end
 
+local function styleCollectSigns()
+	local signs: { [TextLabel]: { limit: UITextSizeConstraint, wasScaled: boolean } } = {}
+	local function style(candidate: Instance)
+		local sign = candidate.Parent
+		local zone = sign and sign.Parent
+		local base = zone and zone.Parent
+		local bases = base and base.Parent
+		local map = bases and bases.Parent
+		if
+			not candidate:IsA("TextLabel")
+			or signs[candidate]
+			or not sign
+			or not sign:IsA("BillboardGui")
+			or sign.Name ~= "PendingCashSign"
+			or not zone
+			or zone.Name ~= "CollectZone"
+			or not base
+			or not string.match(base.Name, "^Base_%d+$")
+			or not bases
+			or bases.Name ~= "Bases"
+			or not map
+			or map.Name ~= "Map"
+			or map.Parent ~= Workspace
+		then
+			return
+		end
+		local wasScaled = candidate.TextScaled
+		local limit = Theme.fitText(candidate, 32)
+		signs[candidate] = { limit = limit, wasScaled = wasScaled }
+	end
+	local function release(label: TextLabel)
+		local entry = signs[label]
+		if entry then
+			signs[label] = nil
+			entry.limit:Destroy()
+			label.TextScaled = entry.wasScaled
+		end
+	end
+	local added = Workspace.DescendantAdded:Connect(style)
+	local removing = Workspace.DescendantRemoving:Connect(function(descendant)
+		if descendant:IsA("TextLabel") then
+			release(descendant)
+		end
+	end)
+	for _, descendant in Workspace:GetDescendants() do
+		style(descendant)
+	end
+	return function()
+		added:Disconnect()
+		removing:Disconnect()
+		for label in signs do
+			release(label)
+		end
+	end
+end
+
 local events: { [string]: RemoteEvent } = {}
+local stopCollectSigns = styleCollectSigns()
 local player = Players.LocalPlayer
 local function isShakeEnabled(): boolean
 	return player:GetAttribute("CameraShakeEnabled") ~= false
@@ -368,6 +426,8 @@ bindExistingFolder()
 
 script.Destroying:Connect(function()
 	shakeChanged:Disconnect()
+	stopCollectSigns()
+	hud.destroy()
 	folderAdded:Disconnect()
 	folderRemoved:Disconnect()
 	unbindFolder()

@@ -20,25 +20,24 @@ function ShakerModal.create(parent: Instance, requestShake: (Payload) -> ())
 	Theme.fitText(subtitle, 17)
 
 	local list = Theme.scrollList(content, "ShakeChoices", palette.index)
-	list.Position = UDim2.fromOffset(0, 44)
-	list.Size = UDim2.new(1, 0, 1, -129)
+
 	local helper = Theme.label(list, "Place 3+ of the same Boba on your pedestals to shake!", 18)
 	helper.Size = UDim2.new(1, 0, 0, 42)
 	helper.TextWrapped = true
 	Theme.fitText(helper, 18)
 
 	local readout = Theme.label(content, "", 18)
+	readout.TextWrapped = true
 	readout.TextXAlignment = Enum.TextXAlignment.Left
-	readout.Position = UDim2.new(0, 0, 1, -80)
+
 	readout.Size = UDim2.new(1, -128, 0, 28)
 	Theme.fitText(readout, 18)
 	local target = Theme.mutationBadge(content, "", palette.tile)
 	target.AnchorPoint = Vector2.new(1, 0)
-	target.Position = UDim2.new(1, 0, 1, -79)
+
 	target.Size = UDim2.fromOffset(120, 26)
 	local shake = Theme.button(content, "SHAKE!", palette.muted, 25)
-	shake.AnchorPoint = Vector2.new(0, 1)
-	shake.Position = UDim2.fromScale(0, 1)
+
 	shake.Size = UDim2.new(1, 0, 0, 46)
 
 	local chips: { Chip } = {}
@@ -46,6 +45,19 @@ function ShakerModal.create(parent: Instance, requestShake: (Payload) -> ())
 	local selectedBobaId: string? = nil
 	local selectedSlots: { number } = {}
 	local previousPedestals: { Theme.PedestalBoba }? = nil
+
+	local function layout()
+		local phone = Theme.isPhone(root.AbsoluteSize)
+		local listHeight = if phone then #chips * 63 + (if helper.Visible then 49 else 0) + 8 else 150
+		list.ScrollingEnabled = not phone
+		list.Position = UDim2.fromOffset(0, 44)
+		list.Size = UDim2.new(1, 0, 0, listHeight)
+		readout.Position = UDim2.fromOffset(0, 49 + listHeight)
+		target.Position = UDim2.new(1, 0, 0, 50 + listHeight)
+		shake.Position = UDim2.fromOffset(0, 83 + listHeight)
+	end
+	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+	layout()
 
 	local function refreshSelection()
 		local slots: { number } = {}
@@ -173,6 +185,7 @@ function ShakerModal.create(parent: Instance, requestShake: (Payload) -> ())
 		end
 		helper.Visible = not canFuse
 		clearSelection()
+		layout()
 	end
 
 	return { root = root, close = close, update = update, clearSelection = clearSelection }

@@ -15,16 +15,19 @@ function ShopModal.create(parent: Instance, requestUpgrade: () -> ())
 	local title = Theme.label(speed, "", 26)
 	title.Position = UDim2.fromOffset(14, 9)
 	title.Size = UDim2.new(1, -192, 0, 34)
+	Theme.fitText(title, 26)
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	local comparison = Theme.label(speed, "", 20)
 	comparison.Position = UDim2.fromOffset(14, 45)
 	comparison.Size = title.Size
+	Theme.fitText(comparison, 20)
 	comparison.TextXAlignment = Enum.TextXAlignment.Left
 
 	local button = Theme.button(speed, "Upgrade", palette.shop, 22)
 	button.AnchorPoint = Vector2.new(1, 0.5)
 	button.Position = UDim2.new(1, -10, 0.5, 0)
 	button.Size = UDim2.fromOffset(152, 55)
+	Theme.fitText(button, 22)
 	button.Activated:Connect(requestUpgrade)
 
 	local function update(snapshot: Theme.Snapshot)

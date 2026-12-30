@@ -4,6 +4,7 @@ local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Theme = require(script.Parent.UITheme)
@@ -80,7 +81,9 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 	gui.Name = "HeistUrgency"
 	gui.ResetOnSpawn = false
 	gui.ScreenInsets = Enum.ScreenInsets.None
+	gui.ClipToDeviceSafeArea = false
 	gui.DisplayOrder = -1
+	gui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
 	gui.Parent = player:WaitForChild("PlayerGui")
 
 	local edges = {
@@ -99,6 +102,7 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 	banner.BackgroundTransparency = 0
 	banner.Visible = false
 	banner.Active = false
+	Theme.fitText(banner, 30)
 	Theme.round(banner, 21)
 	Theme.outline(banner, 3).Color = BRIGHT_CRIMSON
 
@@ -112,15 +116,40 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 	badge.BackgroundTransparency = 0
 	badge.Visible = false
 	badge.Active = false
+	Theme.fitText(badge, 16)
 	Theme.round(badge, 12)
 	Theme.outline(badge, 2).Color = CRIMSON
 
-	local drop = Theme.button(gui, "Drop", Theme.Palette.red, 24)
+	local controls = Instance.new("ScreenGui")
+	controls.Name = "HeistControls"
+	controls.ResetOnSpawn = false
+	controls.DisplayOrder = gui.DisplayOrder
+	controls.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+	controls.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+	controls.Parent = gui.Parent
+	local drop = Theme.button(controls, "Drop", Theme.Palette.red, 24)
 	drop.Name = "DropBoba"
 	drop.Font = Enum.Font.GothamBlack
 	drop.AnchorPoint = Vector2.new(0.5, 1)
-	drop.Position = UDim2.new(0.5, 0, 1, -86)
-	drop.Size = UDim2.fromOffset(124, 46)
+	local function layoutDrop()
+		local size = controls.AbsoluteSize
+		local topLeft, bottomRight = GuiService:GetGuiInset()
+		-- Reconstruct the core UI width to select the same layout as the HUD.
+		local width = math.min(size.X, gui.AbsoluteSize.X - topLeft.X - bottomRight.X)
+		local portrait = width < Theme.PhoneWidth
+		local rise = Theme.BackpackZone.height
+		if UserInputService.TouchEnabled then
+			rise = if portrait then Theme.ThumbstickZone.portraitHeight + 8 else rise + 3
+		end
+		drop.Position = UDim2.new(0.5, 0, 1, -rise)
+		drop.Size = if UserInputService.TouchEnabled
+			then UDim2.fromOffset(104, Theme.MinTouchTarget)
+			else UDim2.fromOffset(124, 46)
+	end
+	controls:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutDrop)
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutDrop)
+	local insetChanged = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layoutDrop)
+	layoutDrop()
 	drop.Active = true
 	drop.Visible = false
 
@@ -299,6 +328,8 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			clearShake(camera)
 			restoreFov(camera)
 			setChaseClearance(0)
+			insetChanged:Disconnect()
+			controls:Destroy()
 			gui:Destroy()
 		end,
 	}

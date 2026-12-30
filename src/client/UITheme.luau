@@ -26,6 +26,7 @@ export type Snapshot = {
 }
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 
 local Theme = {}
@@ -63,12 +64,27 @@ Theme.Palette = table.freeze({
 	red = rgb(240, 64, 72),
 })
 Theme.Font = (Enum.Font :: any).FredokaOne or Enum.Font.GothamBlack
-Theme.CompactWidth = 550
+Theme.MinTouchTarget = 44
+Theme.PhoneWidth = 550
+Theme.PhoneHeight = 480
 Theme.MenuGutter = 129
-Theme.CompactMenuHeight = 59
 Theme.BannerHeight = 35
 Theme.ToastHeight = 38
 Theme.MessageGap = 7
+Theme.JumpZone = table.freeze({ width = 112, height = 112 })
+Theme.ThumbstickZone = table.freeze({ widthFraction = 0.4, portraitHeight = 210, landscapeHeight = 126 })
+Theme.BackpackZone = table.freeze({ widthFraction = 0.4, height = 86 })
+
+function Theme.isPhone(size: Vector2): boolean
+	return size.X < Theme.PhoneWidth or size.Y < Theme.PhoneHeight
+end
+
+function Theme.thumbstickHeight(size: Vector2): number
+	return if size.X < Theme.PhoneWidth
+		then Theme.ThumbstickZone.portraitHeight
+		else Theme.ThumbstickZone.landscapeHeight
+end
+
 Theme.Gear = table.freeze({
 	table.freeze({ id = "BobaStrawBat", name = "Boba Straw Bat" }),
 	table.freeze({ id = "TapiocaTrap", name = "Tapioca Trap" }),
@@ -141,12 +157,13 @@ function Theme.label(parent: Instance, text: string, size: number): TextLabel
 	return label
 end
 
-function Theme.fitText(gui: TextLabel | TextButton, maxSize: number)
+function Theme.fitText(gui: TextLabel | TextButton, maxSize: number): UITextSizeConstraint
 	(gui :: any).TextScaled = true
 	local limit = Instance.new("UITextSizeConstraint")
-	limit.MinTextSize = 10
+	limit.MinTextSize = 12
 	limit.MaxTextSize = maxSize
 	limit.Parent = gui
+	return limit
 end
 
 function Theme.searchBox(parent: Instance): TextBox
@@ -233,7 +250,11 @@ function Theme.button(parent: Instance, text: string, color: Color3, textSize: n
 			tween:Cancel()
 			tween:Destroy()
 		end
-		local target = if not button.Interactable then 1 elseif pressed then 0.94 elseif hovered then 1.035 else 1
+		local target = if UserInputService.TouchEnabled or not button.Interactable
+			then 1
+			elseif pressed then 0.94
+			elseif hovered then 1.035
+			else 1
 		local nextTween = TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad), { Scale = target })
 		tween = nextTween
 		nextTween:Play()
@@ -332,6 +353,7 @@ local function modalHeader(body: Frame, title: string, color: Color3): (Frame, T
 	heading.Position = UDim2.fromOffset(18, 0)
 	heading.Size = UDim2.new(1, -100, 1, 0)
 	heading.TextXAlignment = Enum.TextXAlignment.Left
+	Theme.fitText(heading, 34)
 	local close = Theme.button(header, "X", Theme.Palette.red, 26)
 	close.AnchorPoint = Vector2.new(1, 0.5)
 	close.Position = UDim2.new(1, -7, 0.5, 0)
@@ -363,7 +385,7 @@ function Theme.modal(
 	color: Color3,
 	width: number,
 	height: number
-): (Frame, Frame, Frame, TextButton, Frame)
+): (Frame, Frame, ScrollingFrame, TextButton)
 	local root = Instance.new("Frame")
 	root.Name = title .. "Modal"
 	root.Size = UDim2.fromScale(1, 1)
@@ -377,35 +399,54 @@ function Theme.modal(
 	body.Position = UDim2.fromScale(0.5, 0.5)
 	body.Size = UDim2.fromOffset(width, height)
 	body.BackgroundTransparency = 0.08
-	local scale = Instance.new("UIScale")
-	scale.Parent = body
-	local function resize()
-		local available = root.AbsoluteSize
-		local compact = available.X < Theme.CompactWidth
-		local left = if compact then 10 else Theme.MenuGutter
-		local top = if compact
-			then Theme.CompactMenuHeight + 3 + Theme.BannerHeight + Theme.ToastHeight + 2 * Theme.MessageGap
-			else 6
-		local bodyHeight = body.Size.Y.Offset
-		scale.Scale =
-			math.clamp(math.min((available.X - left - 10) / width, (available.Y - top - 6) / bodyHeight), 0.1, 1.2)
-		body.Position = UDim2.fromOffset(
-			math.max(available.X / 2, left + width * scale.Scale / 2),
-			math.max(available.Y / 2, top + bodyHeight * scale.Scale / 2)
-		)
-	end
-	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
-	body:GetPropertyChangedSignal("Size"):Connect(resize)
-	resize()
-
 	local header, close = modalHeader(body, title, color)
-	local content = Instance.new("Frame")
+	local content = Instance.new("ScrollingFrame")
 	content.Name = "Content"
 	content.BackgroundTransparency = 1
-	content.Position = UDim2.fromOffset(16, 75)
-	content.Size = UDim2.new(1, -32, 1, -87)
+	content.BorderSizePixel = 0
+	content.CanvasSize = UDim2.fromOffset(0, 0)
+	content.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	content.ScrollingDirection = Enum.ScrollingDirection.Y
+	content.ScrollBarThickness = 6
+	content.VerticalScrollBarInset = Enum.ScrollBarInset.Always
+	local padding = Instance.new("UIPadding")
+	padding.PaddingLeft = UDim.new(0, 4)
+	padding.PaddingRight = UDim.new(0, 4)
+	padding.PaddingTop = UDim.new(0, 4)
+	padding.PaddingBottom = UDim.new(0, 4)
+	padding.Parent = content
 	content.Parent = body
-	return root, header, content, close, body
+
+	local preferredHeight = height
+	local wasPhone: boolean? = nil
+	local function resize()
+		local available = root.AbsoluteSize
+		local phone = Theme.isPhone(available)
+		if phone ~= wasPhone then
+			content.CanvasPosition = Vector2.zero
+			wasPhone = phone
+		end
+		local left = if phone then 8 else Theme.MenuGutter
+		local headerHeight = if phone then 52 else 66
+		local bodyWidth = math.max(1, math.min(width, available.X - left - 8))
+		local targetHeight = if phone then math.max(preferredHeight, headerHeight + 10 + 150) else preferredHeight
+		local bodyHeight = math.max(1, math.min(targetHeight, available.Y - (if phone then 8 else 12)))
+		-- Leave room for the outlines inside the scrolling window.
+		content.Position = UDim2.fromOffset(if phone then 10 else 16, headerHeight + (if phone then 5 else 6))
+		content.Size = UDim2.new(1, if phone then -20 else -32, 1, -headerHeight - (if phone then 10 else 12))
+		header.Size = UDim2.new(1, 0, 0, headerHeight)
+		close.Size = if phone then UDim2.fromOffset(48, 46) else UDim2.fromOffset(62, 55)
+		body.Size = UDim2.fromOffset(bodyWidth, bodyHeight)
+		body.Position = UDim2.fromOffset(math.max(available.X / 2, left + bodyWidth / 2), available.Y / 2)
+	end
+	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+	root:GetAttributeChangedSignal("PreferredHeight"):Connect(function()
+		local value = root:GetAttribute("PreferredHeight")
+		preferredHeight = if type(value) == "number" then value else height
+		resize()
+	end)
+	resize()
+	return root, header, content, close
 end
 
 function Theme.bobaViewport(parent: Instance, assetName: string, silhouette: boolean): ViewportFrame?

@@ -763,6 +763,7 @@ local function mockInstances(viewport: Vector2)
 				"Destroying",
 				"AncestryChanged",
 				"DescendantAdded",
+				"DescendantRemoving",
 				"Triggered",
 				"ChildAdded",
 				"ChildRemoved",
@@ -787,24 +788,238 @@ end
 
 local function rect(node: any, parent: any)
 	local size = node.Size
-	local width, height = parent.width * size.X.Scale + size.X.Offset, parent.height * size.Y.Scale + size.Y.Offset
+	local inherited = parent.factor or 1
+	local scale = inherited
+	local width = parent.width * size.X.Scale + size.X.Offset * inherited
+	local height = parent.height * size.Y.Scale + size.Y.Offset * inherited
 	for _, child in node:GetChildren() do
 		if child.ClassName == "UISizeConstraint" then
-			width = math.min(width, child.MaxSize.X)
-			height = math.min(height, child.MaxSize.Y)
+			width = math.min(width, child.MaxSize.X * inherited)
+			height = math.min(height, child.MaxSize.Y * inherited)
+		elseif child.ClassName == "UIScale" then
+			scale *= child.Scale or 1
 		end
 	end
+	width *= scale / inherited
+	height *= scale / inherited
 	return {
-		x = parent.x + parent.width * node.Position.X.Scale + node.Position.X.Offset - width * node.AnchorPoint.X,
-		y = parent.y + parent.height * node.Position.Y.Scale + node.Position.Y.Offset - height * node.AnchorPoint.Y,
+		x = parent.x
+			+ parent.width * node.Position.X.Scale
+			+ node.Position.X.Offset * inherited
+			- width * node.AnchorPoint.X,
+		y = parent.y
+			+ parent.height * node.Position.Y.Scale
+			+ node.Position.Y.Offset * inherited
+			- height * node.AnchorPoint.Y,
 		width = width,
 		height = height,
+		factor = scale,
 	}
 end
 
-local function startHUD(clientSources: Sources, width: number, height: number)
-	local viewport = roblox.Vector2.new(width, height)
-	local newInstance = mockInstances(viewport)
+local function contains(outer: any, inner: any): boolean
+	return inner.x >= outer.x - 0.01
+		and inner.y >= outer.y - 0.01
+		and inner.x + inner.width <= outer.x + outer.width + 0.01
+		and inner.y + inner.height <= outer.y + outer.height + 0.01
+end
+
+local function separate(a: any, b: any): boolean
+	return a.x + a.width <= b.x or b.x + b.width <= a.x or a.y + a.height <= b.y or b.y + b.height <= a.y
+end
+
+local function checkTouchTarget(bounds: any)
+	assert(bounds.width >= 44 and bounds.height >= 44, "touch target must be at least 44px")
+end
+
+local function checkReadable(node: any)
+	local limit = query(node, "ClassName", "UITextSizeConstraint")
+	assert(
+		node.TextScaled and limit.MinTextSize >= 12 and limit.MaxTextSize >= limit.MinTextSize,
+		"readable " .. node.Name
+	)
+end
+
+local function checkNativeZones(bounds: any, safe: any, label: string)
+	local bottom = safe.y + safe.height
+	local thumbHeight = if safe.width < 550 then 210 else 126
+	for name, zone in
+		{
+			["jump-button"] = { x = safe.x + safe.width - 112, y = bottom - 112, width = 112, height = 112 },
+			thumbstick = { x = safe.x, y = bottom - thumbHeight, width = safe.width * 0.4, height = thumbHeight },
+			Backpack = { x = safe.x + safe.width * 0.3, y = bottom - 86, width = safe.width * 0.4, height = 86 },
+		}
+	do
+		assert(separate(bounds, zone), label .. " overlaps the native " .. name)
+	end
+end
+
+local function menuGeometry(menu: any, bounds: any, phone: boolean): { any }
+	local layout = menu:FindFirstChildWhichIsA("UIListLayout")
+	if phone then
+		assert(not layout, "phone menu must use explicit slots")
+	else
+		assert(
+			layout
+				and layout.VerticalAlignment == roblox.Enum.VerticalAlignment.Center
+				and layout.FillDirection ~= roblox.Enum.FillDirection.Horizontal,
+			"desktop menu must be a centered left stack"
+		)
+	end
+	local count = 0
+	for _, child in menu:GetChildren() do
+		if child.ClassName == "TextButton" then
+			count += 1
+		end
+	end
+	assert(count == 5, "menu must have five buttons")
+	local result = {}
+	for index, text in { "Shop", "Index", "Rebirth", "Codes", "Settings" } do
+		local button = query(menu, "Text", text)
+		assert(button.LayoutOrder == index, "menu button order")
+		local buttonBounds = rect(button, bounds)
+		checkTouchTarget(buttonBounds)
+		checkReadable(button)
+		table.insert(result, buttonBounds)
+	end
+	if not phone then
+		assert(bounds.x == 12 and bounds.width == 100, "desktop menu left gutter")
+		local step = result[1].height + layout.Padding.Offset
+		local height = step * 4 + result[1].height
+		for index, buttonBounds in result do
+			buttonBounds.y = bounds.y + (bounds.height - height) / 2 + (index - 1) * step
+		end
+	end
+	return result
+end
+
+local function checkModalGeometry(body: any, bounds: any, touch: boolean, phone: boolean)
+	local header = query(body, "Name", "Header")
+	local content = query(body, "Name", "Content")
+	local close = query(header, "Text", "X")
+	local headerBounds, contentBounds = rect(header, bounds), rect(content, bounds)
+	local xBounds = rect(close, headerBounds)
+	assert(contains(bounds, headerBounds) and contains(headerBounds, xBounds), "fixed X must fit its header")
+	assert(
+		contains(bounds, contentBounds) and separate(headerBounds, contentBounds),
+		"scroll area must clear fixed header"
+	)
+	assert(
+		content.ClassName == "ScrollingFrame"
+			and content.AutomaticCanvasSize == roblox.Enum.AutomaticSize.Y
+			and content.ScrollingDirection == roblox.Enum.ScrollingDirection.Y
+			and content.CanvasSize == roblox.UDim2.fromOffset(0, 0),
+		"all modals need vertically scrolling content"
+	)
+	if touch then
+		checkTouchTarget(xBounds)
+		assert(contentBounds.height >= 44, "scroll window must expose a full touch target")
+	end
+	if phone then
+		assert(contentBounds.height >= 150, "phone modal needs at least 150px of visible scroll content")
+	end
+	local function checkChildren(parent: any, window: any)
+		local scrolls = parent.ClassName == "ScrollingFrame"
+			and parent.ScrollingEnabled ~= false
+			and parent.AutomaticCanvasSize == roblox.Enum.AutomaticSize.Y
+		local layout = parent:FindFirstChildWhichIsA("UIListLayout")
+		local padding = parent:FindFirstChildWhichIsA("UIPadding")
+		local inner = table.clone(window)
+		if padding then
+			inner.x += padding.PaddingLeft and padding.PaddingLeft.Offset or 0
+			inner.y += padding.PaddingTop and padding.PaddingTop.Offset or 0
+			inner.width -= (padding.PaddingLeft and padding.PaddingLeft.Offset or 0) + (padding.PaddingRight and padding.PaddingRight.Offset or 0)
+		end
+		if parent.VerticalScrollBarInset == roblox.Enum.ScrollBarInset.Always then
+			inner.width -= parent.ScrollBarThickness
+		end
+		local cursor = inner.y
+		for _, child in parent:GetChildren() do
+			if not child:IsA("GuiObject") and child.ClassName ~= "TextBox" then
+				continue
+			end
+			-- Grid entries have their geometry set by UIGridLayout and contain no actions.
+			if parent:FindFirstChildWhichIsA("UIGridLayout") then
+				break
+			end
+			local childBounds = rect(child, inner)
+			if layout and layout.FillDirection ~= roblox.Enum.FillDirection.Horizontal then
+				childBounds.y = cursor
+				if child.Visible then
+					cursor += childBounds.height + layout.Padding.Offset
+				end
+			end
+			if child.ClassName == "TextButton" or child.ClassName == "TextBox" then
+				assert(
+					childBounds.x >= inner.x - 0.1 and childBounds.x + childBounds.width <= inner.x + inner.width + 0.1,
+					"horizontal clipping of " .. child.Text
+				)
+				if touch then
+					checkTouchTarget(childBounds)
+					assert(
+						not scrolls or window.height >= childBounds.height - 12,
+						"scroll window must expose a usable action"
+					)
+				end
+				if child.Visible then
+					assert(
+						childBounds.y >= window.y - 0.1
+							and (scrolls or childBounds.y + childBounds.height <= window.y + window.height + 0.1),
+						"vertical clipping of " .. child.Text
+					)
+				end
+			end
+			checkChildren(child, childBounds)
+		end
+	end
+	checkChildren(content, contentBounds)
+end
+
+local function screenAreas(width: number, height: number, topInset: number?)
+	local touch = width < 900
+	local left, right = if width == 812 then 44 else 0, if width == 812 then 24 else 0
+	local bottom = if width == 812 then 21 elseif touch then 12 else 0
+	local top = topInset or (if width == 812 then 48 else 36)
+	local device = { x = left, y = 0, width = width - left - right, height = height - bottom }
+	local core = { x = left, y = top, width = device.width, height = device.height - top }
+	return core, device, touch
+end
+
+local function isPhone(area: any): boolean
+	return area.width < 550 or area.height < 480
+end
+
+local function checkOpenModalToast(gui: any, area: any, root: any)
+	local modals = query(gui, "Name", "Modals")
+	local messages = query(gui, "Name", "Messages")
+	local toast = query(messages, "Name", "Toast")
+	local toastBounds = rect(toast, rect(messages, area))
+	local body = query(root, "Name", "Body")
+	local bodyBounds = rect(body, rect(root, rect(modals, area)))
+	local header = query(body, "Name", "Header")
+	local close = rect(query(header, "Text", "X"), rect(header, bodyBounds))
+	assert(root.Visible and toast.Visible and toast.Text ~= "", "toast must show while a modal is open")
+	assert(messages.ZIndex > modals.ZIndex, "toast must layer above open modals")
+	assert(not messages.Active and not toast.Active and not toast.Interactable, "toast must pass input through")
+	assert(contains(area, toastBounds) and separate(toastBounds, close), "toast must fit and clear the fixed X")
+	local menu = query(gui, "Name", "MenuArea")
+	for _, button in menuGeometry(menu, rect(menu, area), isPhone(area)) do
+		assert(separate(toastBounds, button), "modal toast must clear the menu")
+	end
+end
+
+local function syncModalGeometry(gui: any, area: any)
+	local layer = query(gui, "Name", "Modals")
+	local bounds = rect(layer, area)
+	for _, root in layer:GetChildren() do
+		root.AbsoluteSize = roblox.Vector2.new(bounds.width, bounds.height)
+		root:GetPropertyChangedSignal("AbsoluteSize"):Fire()
+	end
+end
+
+local function startHUD(clientSources: Sources, width: number, height: number, topInset: number?)
+	local core, device, touch = screenAreas(width, height, topInset)
+	local newInstance = mockInstances(roblox.Vector2.new(core.width, core.height))
 	local replicated = newInstance("ReplicatedStorage")
 	replicated.Shared = { BobaCatalog = "Catalog" }
 	local services: { [string]: any } = {
@@ -814,7 +1029,16 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 				return {}
 			end,
 		},
-		UserInputService = { InputBegan = signal() },
+		UserInputService = { InputBegan = signal(), TouchEnabled = touch },
+		GuiService = {
+			GetGuiInset = function()
+				return roblox.Vector2.new(core.x, core.y),
+					roblox.Vector2.new(width - core.x - core.width, height - device.height)
+			end,
+			GetPropertyChangedSignal = function()
+				return signal()
+			end,
+		},
 		RunService = { Heartbeat = signal() },
 	}
 	local modules: { [string]: any } = { Catalog = catalog }
@@ -882,6 +1106,7 @@ local function startHUD(clientSources: Sources, width: number, height: number)
 		end,
 	})
 	local gui = query(playerGui, "Name", "BobaHUD")
+	syncModalGeometry(gui, core)
 	return hud, gui, services, newInstance, environment, shakeChanges, requests
 end
 
@@ -1083,9 +1308,10 @@ local function checkDisplayText(text: string)
 	assert(not string.find(string.lower(text), "%f[%a]barista"), "displayed text must use Bobarista")
 end
 
-local function checkHUD(clientSources: Sources, width: number, height: number, minVerticalButtonHeight: number?)
-	local hud, gui, services, _, _, shakeChanges, requests = startHUD(clientSources, width, height)
-	local area = { x = 0, y = 0, width = width, height = height }
+local function checkHUD(clientSources: Sources, width: number, height: number, topInset: number?)
+	local hud, gui, services, _, _, shakeChanges, requests = startHUD(clientSources, width, height, topInset)
+	local area, device, touch = screenAreas(width, height, topInset)
+	local phone = isPhone(area)
 	local menu = query(gui, "Name", "MenuArea")
 	local modals = query(gui, "Name", "Modals")
 	local messages = query(gui, "Name", "Messages")
@@ -1110,23 +1336,9 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 		assert(root.Active ~= true, root.Name .. " must let clicks pass through")
 		local body = query(root, "Name", "Body")
 		modalBodies[body] = true
-		if
-			title == shopTitle
-			or title == speedShopTitle
-			or title == "GEAR SHOP"
-			or title == sellTitle
-			or title == shakerTitle
-		then
-			local bounds = rect(body, rect(root, area))
-			local scale = query(body, "ClassName", "UIScale").Scale
-			local scaledWidth, scaledHeight = bounds.width * scale, bounds.height * scale
-			local x = bounds.x + (bounds.width - scaledWidth) * body.AnchorPoint.X
-			local y = bounds.y + (bounds.height - scaledHeight) * body.AnchorPoint.Y
-			assert(
-				x >= 0 and y >= 0 and x + scaledWidth <= width and y + scaledHeight <= height,
-				root.Name .. " must fit in the viewport"
-			)
-		end
+		local bounds = rect(body, rect(root, rect(modals, area)))
+		assert(contains(area, bounds), root.Name .. " must fit in the safe viewport")
+		assert(separate(rect(menu, area), bounds), root.Name .. " must clear the menu")
 	end
 	local function checkLayers(parent: any, parentRect: any)
 		for _, child in parent:GetChildren() do
@@ -1138,10 +1350,8 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 			local childRect = nil
 			if parentRect and not modalBodies[child] then
 				childRect = rect(child, parentRect)
-				local coversScreen = childRect.x <= 0
-					and childRect.y <= 0
-					and childRect.x + childRect.width >= width
-					and childRect.y + childRect.height >= height
+				local coversScreen = contains(childRect, area)
+					or (parent.Parent == modals and contains(childRect, parentRect))
 				assert(not coversScreen or child.BackgroundTransparency == 1, "full-screen backdrop " .. name)
 				assert(not coversScreen or child.Active ~= true, "full-screen HUD layer intercepts input: " .. name)
 			end
@@ -1158,70 +1368,39 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	local plus = query(speedRow, "Text", "+")
 	local speedButton = rect(plus, rect(speedRow, stats))
 	local rush = rect(query(footerNode, "Text", "Rush Hour --:--"), footer)
-	local bandLeft, bandRight = width * 0.3, width * 0.7
-	local statsRight = stats.x + stats.width
-	assert(stats.x >= 0 and statsRight <= bandLeft, "stats intrude into Backpack band at width " .. width)
-	assert(
-		speedButton.x >= 0 and speedButton.x + speedButton.width <= bandLeft,
-		"speed button intrudes into Backpack band at width " .. width
-	)
-	assert(
-		rush.x >= bandRight and rush.x + rush.width <= width,
-		"Rush Hour intrudes into Backpack band at width " .. width
-	)
-	assert(statsRight <= rush.x, "stats overlap Rush Hour at width " .. width)
+	assert(contains(area, stats) and contains(area, rush) and separate(stats, rush), "stats and Rush Hour must fit")
+	if touch then
+		checkTouchTarget(speedButton)
+		checkNativeZones(stats, device, "stats")
+		checkNativeZones(speedButton, device, "Speed +")
+		checkNativeZones(rush, device, "Rush Hour")
+	else
+		assert(stats.x + stats.width <= width * 0.3 and rush.x >= width * 0.7, "desktop stats must clear Backpack")
+		assert(footer.y + footer.height == area.y + area.height - 10, "desktop footer must keep its native position")
+	end
 
-	local function checkMenu(modalOpen: boolean)
+	local function checkMenu()
 		local menuRect = rect(menu, area)
-		local layout = query(menu, "ClassName", "UIListLayout")
-		local horizontal = modalOpen and width < 550
-		local direction = if horizontal
-			then roblox.Enum.FillDirection.Horizontal
-			else roblox.Enum.FillDirection.Vertical
-		assert(
-			layout.FillDirection == direction
-				and menuRect.x == (if horizontal then 10 else 12)
-				and menuRect.y == (if horizontal then 7 else 12),
-			if modalOpen
-				then "menu must use the layout for this viewport while a modal is open"
-				else "menu must stay a left vertical stack while no modal is open"
-		)
-		assert(
-			menuRect.x + menuRect.width <= width and menuRect.y + menuRect.height <= height,
-			"menu area must stay within the viewport"
-		)
-		local buttons = 0
-		for _, child in menu:GetChildren() do
-			if child.ClassName == "TextButton" then
-				buttons += 1
-			end
-		end
-		assert(buttons == 5, "menu must have five buttons")
-		local extent = if horizontal then menuRect.width else menuRect.height
-		local padding = layout.Padding.Scale * extent + layout.Padding.Offset
-		assert(padding >= 0, "menu buttons must not overlap")
-		local total = padding * (buttons - 1)
-		local minHeight = if horizontal then 44 else minVerticalButtonHeight or 44
-		for index, label in { "Shop", "Index", "Rebirth", "Codes", "Settings" } do
-			local button = query(menu, "Text", label)
-			local bounds = rect(button, menuRect)
+		local buttons = menuGeometry(menu, menuRect, phone)
+		assert(contains(area, menuRect), "menu area must stay within the viewport")
+		for index, bounds in buttons do
+			assert(contains(menuRect, bounds), "five-button menu must fit without clipping")
+			assert(separate(bounds, footer), "menu must clear the footer")
 			assert(
-				button.LayoutOrder == index and bounds.width >= 44 and bounds.height >= minHeight,
-				"menu button order and size"
+				separate(bounds, rect(tutorial, area)) and separate(bounds, rect(toast, area)),
+				"menu must clear tutorial and toast"
 			)
-			assert(bounds.width <= menuRect.width and bounds.height <= menuRect.height, "menu button must fit its row")
-			total += if horizontal then bounds.width else bounds.height
-		end
-		assert(total <= extent, "five-button menu must fit without clipping")
-		if not horizontal then
-			assert(layout.VerticalAlignment == roblox.Enum.VerticalAlignment.Center, "vertical menu must be centered")
-			local stackBottom = menuRect.y + (menuRect.height + total) / 2
-			assert(stackBottom < stats.y, "vertical menu must clear the bottom-left stats")
+			for previous = 1, index - 1 do
+				assert(separate(bounds, buttons[previous]), "menu buttons must not overlap")
+			end
+			if touch then
+				checkNativeZones(bounds, device, "menu")
+			end
 		end
 		return menuRect
 	end
 
-	checkMenu(false)
+	checkMenu()
 	local shopButton = query(menu, "Text", "Shop")
 	local shopRoot = query(modals, "Name", shopTitle .. "Modal")
 	local shopBody = query(shopRoot, "Name", "Body")
@@ -1245,10 +1424,10 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	end
 	shopButton.Activated:Fire()
 	assert(shopRoot.Visible, "Shop button must open the Coming Soon modal")
-	checkMenu(true)
+	checkMenu()
 	shopButton.Activated:Fire()
 	assert(not shopRoot.Visible, "Shop button must close its open modal")
-	checkMenu(false)
+	checkMenu()
 	shopButton.Activated:Fire()
 	shopX.Activated:Fire()
 	assert(not shopRoot.Visible, "X must close the modal")
@@ -1292,9 +1471,10 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	query(menu, "Text", "Index").Activated:Fire()
 	assert(not settingsRoot.Visible, "opening Index must close Settings")
 	hud.showToast("Welcome")
-	local menuRect = checkMenu(true)
+	checkOpenModalToast(gui, area, query(modals, "Name", "IndexModal"))
+	local menuRect = checkMenu()
 	if width < 550 then
-		local banner = query(messages, "Name", "TutorialBanner")
+		local banner = tutorial
 		local bannerRect = rect(banner, area)
 		assert(menuRect.y + menuRect.height < bannerRect.y, "compact menu overlaps the tutorial banner")
 		assert(bannerRect.y + bannerRect.height < rect(toast, area).y, "compact banner overlaps toast")
@@ -1307,16 +1487,25 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	local contentRect = rect(indexContent, rect(indexBody, area))
 	local track = query(indexContent, "Name", "Progress")
 	local trackRect = rect(track, contentRect)
-	local tabBottom = contentRect.y
+	local tabs = {}
+	local searchRect = rect(query(indexContent, "Name", "Search"), contentRect)
+	local gridRect = rect(query(indexContent, "Name", "BobaGrid"), contentRect)
 	for _, mutation in mutations do
 		local tab = rect(query(indexContent, "Text", mutation), contentRect)
+		assert(tab.x >= contentRect.x and tab.x + tab.width <= contentRect.x + contentRect.width, "Index tab width")
 		assert(
-			tab.y >= tabBottom and tab.y + tab.height <= contentRect.y + contentRect.height,
-			"Index tabs overlap or overflow"
+			separate(tab, trackRect) and separate(tab, searchRect) and separate(tab, gridRect),
+			"Index tabs overlap content"
 		)
-		assert(tab.x + tab.width < trackRect.x, "Index tabs overlap the milestone bar")
-		tabBottom = tab.y + tab.height
+		for _, previous in tabs do
+			assert(separate(previous, tab), "Index tabs overlap")
+		end
+		if not phone then
+			assert(contains(contentRect, tab) and tab.x + tab.width < trackRect.x, "desktop Index sidebar")
+		end
+		table.insert(tabs, tab)
 	end
+
 	hud.update(normalize({ index = { Gold = { classic_milk_tea = true, matcha_latte = true, taro_pearl = true } } }))
 	query(indexContent, "Text", "Gold").Activated:Fire()
 	local target = math.ceil(0.75 * #catalog.Bobas)
@@ -1361,7 +1550,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	plus.Activated:Fire()
 	assert(speedRoot.Visible, "Speed + must open SpeedShop")
 	assert(requests.upgrades == 0, "Speed + must not request an upgrade")
-	checkMenu(true)
+	checkMenu()
 	query(speedUpgrade, "Text", "Speed Level 1")
 	query(speedUpgrade, "Text", "Speed 16 → 18")
 	local upgrade = query(speedUpgrade, "Text", "Upgrade $100")
@@ -1443,7 +1632,11 @@ local function checkHUD(clientSources: Sources, width: number, height: number, m
 	plus.Activated:Fire()
 	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
 	assert(not speedRoot.Visible, "Escape must close SpeedShop")
-	checkMenu(false)
+	checkMenu()
+	syncModalGeometry(gui, area)
+	for body in modalBodies do
+		checkModalGeometry(body, rect(body, rect(body.Parent, rect(modals, area))), touch, isPhone(area))
+	end
 end
 
 local function checkBoothModals(clientSources: Sources, width: number, height: number)
@@ -1473,16 +1666,17 @@ local function checkBoothModals(clientSources: Sources, width: number, height: n
 			"pedestals must be reachable by vertical scrolling"
 		)
 		local body = content.Parent
-		local size = rect(content, rect(body, { x = 0, y = 0, width = width, height = height }))
+		local size = rect(content, rect(body, screenAreas(width, height)))
 		local bounds, button = rect(list, size), rect(footer, size)
-		local scale = query(body, "ClassName", "UIScale").Scale
 		assert(
-			bounds.width * scale >= 250
-				and bounds.height * scale >= 88
+			bounds.width >= 250
+				and bounds.height >= 88
 				and bounds.y + bounds.height < button.y
-				and button.y + button.height <= size.y + size.height,
+				and (list.ScrollingEnabled == false or button.y + button.height <= size.y + size.height + 8),
 			"scrolling list and action must fit without overlap"
 		)
+		local area, _, touch = screenAreas(width, height)
+		checkModalGeometry(body, rect(body, rect(body.Parent, rect(modals, area))), touch, isPhone(area))
 	end
 	local function escape()
 		services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
@@ -1846,7 +2040,7 @@ local function checkBooths(clientSources: Sources)
 	assert(hud.openModal("Unknown") == false, "unknown modal key must return false")
 	expectModal(speedShopTitle .. "Modal", "unknown modal key must preserve the active modal")
 	assert(
-		query(menu, "ClassName", "UIListLayout").FillDirection == roblox.Enum.FillDirection.Horizontal,
+		not menu:FindFirstChildWhichIsA("UIListLayout") and menu.Size.Y.Offset == 48,
 		"booth opening must use the compact layout"
 	)
 
@@ -1934,13 +2128,19 @@ local function checkBooths(clientSources: Sources)
 	listener.destroy()
 end
 
-local function checkUrgency(clientSources: Sources, viewportWidth: number?, viewportHeight: number?, topInset: number?)
+local rejected = 0
+local function checkUrgency(
+	clientSources: Sources,
+	viewportWidth: number?,
+	viewportHeight: number?,
+	topInset: number?,
+	testTouchRegressions: boolean?
+)
 	local width, height = viewportWidth or 375, viewportHeight or 667
 	local insetY = topInset or 36
-	local hud, hudGui, services, newInstance, environment = startHUD(clientSources, width, height)
+	local hud, hudGui, services, newInstance, environment = startHUD(clientSources, width, height, insetY)
+	local hudArea, device, touch = screenAreas(width, height, insetY)
 	local hudLayer = query(hudGui, "Name", "HUD")
-	hudLayer.AbsoluteSize = roblox.Vector2.new(width, height - insetY)
-	hudLayer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
 	local playerGui = hudGui.Parent
 	local function child(class: string, name: string, parent: any): any
 		local item = newInstance(class)
@@ -1968,11 +2168,7 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 		return playerGui
 	end
 	services.Players = { LocalPlayer = player }
-	services.GuiService = {
-		GetGuiInset = function()
-			return roblox.Vector2.new(0, insetY)
-		end,
-	}
+
 	local requests = 0
 	local remote = newInstance("RemoteEvent")
 	remote.FireServer = function(self, ...)
@@ -2017,7 +2213,18 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 	local gui = query(playerGui, "Name", "HeistUrgency")
 	local banner = query(gui, "Name", "RunBanner")
 	local badge = query(banner, "Name", "BaristaWarning")
-	local drop = query(gui, "Name", "DropBoba")
+	local controls = query(playerGui, "Name", "HeistControls")
+	assert(controls.ScreenInsets == roblox.Enum.ScreenInsets.DeviceSafeInsets, "Drop needs hardware safe insets")
+	assert(
+		gui.ScreenInsets == roblox.Enum.ScreenInsets.None
+			and gui.ClipToDeviceSafeArea == false
+			and controls.DisplayOrder < (hudGui.DisplayOrder or 0),
+		"vignette must remain full screen with urgency under modals"
+	)
+	gui.AbsoluteSize = roblox.Vector2.new(width, height)
+	controls.AbsoluteSize = roblox.Vector2.new(device.width, device.height)
+	controls:GetPropertyChangedSignal("AbsoluteSize"):Fire()
+	local drop = query(controls, "Name", "DropBoba")
 	local edge = query(gui, "Name", "UrgencyEdgeTop")
 	assert(gui.DisplayOrder == -1 and (hudGui.DisplayOrder or 0) == 0, "open modals must layer above urgency")
 	assert(not gui.ResetOnSpawn and not banner.Visible and not drop.Visible, "urgency must persist and start hidden")
@@ -2140,8 +2347,7 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 	assert(camera.CFrame ~= pose, "micro-shake must start inside 40 studs")
 	local bannerBounds = rect(banner, viewport)
 	local badgeBounds = rect(badge, bannerBounds)
-	local dropBounds = rect(drop, viewport)
-	local hudArea = { x = 0, y = insetY, width = width, height = height - insetY }
+	local dropBounds = rect(drop, device)
 	local menu = query(hudGui, "Name", "MenuArea")
 	local messages = query(hudGui, "Name", "Messages")
 	local toast = query(messages, "Name", "Toast")
@@ -2184,41 +2390,82 @@ local function checkUrgency(clientSources: Sources, viewportWidth: number?, view
 		"toast alone must clear the chase stack and fit on screen"
 	)
 	hud.update(empty)
-	if width < theme.CompactWidth then
-		hud.openModal("GearShop")
-		local strip = rect(menu, hudArea)
-		local tutorial = checkMessages(messages)
-		assert(
-			badgeBounds.y + badgeBounds.height < strip.y and strip.y + strip.height < tutorial.y,
-			"compact menu strip must clear the chase stack and tutorial"
-		)
-		services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
-	end
+	hud.openModal("GearShop")
+	syncModalGeometry(hudGui, hudArea)
+	checkOpenModalToast(hudGui, hudArea, query(query(hudGui, "Name", "Modals"), "Name", "GEAR SHOPModal"))
+	checkMessages(hudLayer)
+	services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
 	local footer = query(hudLayer, "Name", "Footer")
 	local footerBounds = rect(footer, hudArea)
+	local statsNode = query(footer, "Name", "Stats")
+	local row = query(statsNode, "Name", "SpeedRow")
+	local plus = query(row, "Text", "+")
+	local statsBounds = rect(statsNode, footerBounds)
+	local rowBounds = rect(row, statsBounds)
 	for _, layer in { hudLayer, menu, footer, messages, query(hudGui, "Name", "Modals") } do
 		assert(layer.BackgroundTransparency == 1 and layer.Active == false, "HUD layers must let Drop receive taps")
 	end
-	for _, bounds in { bannerBounds, badgeBounds, dropBounds } do
+	checkReadable(banner)
+	checkReadable(badge)
+	local tutorial = rect(query(hudLayer, "Name", "TutorialBanner"), hudArea)
+	local toastBounds = rect(toast, hudArea)
+	local neighbors = menuGeometry(menu, rect(menu, hudArea), isPhone(hudArea))
+	for _, bounds in neighbors do
 		assert(
-			bounds.x >= 0 and bounds.x + bounds.width <= width and bounds.y >= 0 and bounds.y + bounds.height <= height,
-			"urgency controls must fit on screen"
+			separate(bounds, tutorial) and separate(bounds, toastBounds),
+			"compact menu strip must clear the chase stack and tutorial"
 		)
-		for _, hudBounds in
+	end
+	table.insert(neighbors, statsBounds)
+	table.insert(neighbors, rect(query(footer, "Text", "Rush Hour --:--"), footerBounds))
+	for _, bounds in { bannerBounds, badgeBounds, dropBounds, tutorial, toastBounds } do
+		assert(contains(device, bounds), "urgency controls and messages must fit in the safe area")
+		for _, hudBounds in neighbors do
+			assert(separate(bounds, hudBounds), "gameplay menu and stats must clear the urgency controls")
+		end
+		if touch then
+			checkNativeZones(bounds, device, "urgency")
+		end
+	end
+	assert(separate(dropBounds, toastBounds) and separate(dropBounds, tutorial), "messages must clear Drop")
+	local function checkTouchControls()
+		local checkedDrop, checkedPlus = rect(drop, device), rect(plus, rowBounds)
+		for _, target in { checkedDrop, checkedPlus } do
+			assert(contains(device, target), "touch control must be inside safe area")
+			checkTouchTarget(target)
+			checkNativeZones(target, device, "touch control")
+		end
+		assert(separate(checkedDrop, checkedPlus), "Drop and Speed + must not overlap")
+	end
+	if touch then
+		checkTouchControls()
+	else
+		assert(
+			drop.Position.Y.Offset == -86 and dropBounds.width == 124,
+			"desktop Drop must keep its original placement"
+		)
+	end
+	if testTouchRegressions then
+		assert(touch, "touch regression checks require a touch viewport")
+		-- Move the real Drop into each reserved corner, then shrink the real Speed +.
+		local savedPosition, savedSize = drop.Position, plus.Size
+		for _, mutation in
 			{
-				rect(menu, hudArea),
-				rect(query(footer, "Name", "Stats"), footerBounds),
-				rect(query(footer, "Text", "Rush Hour --:--"), footerBounds),
+				{ roblox.UDim2.new(1, -53, 1, -8), nil, "jump-button" },
+				{ roblox.UDim2.new(0, 53, 1, -8), nil, "thumbstick" },
+				{ savedPosition, roblox.UDim2.fromOffset(43, 44), "44px" },
 			}
 		do
+			drop.Position = mutation[1]
+			plus.Size = mutation[2] or savedSize
+			local ok, reason = pcall(checkTouchControls)
 			assert(
-				bounds.x + bounds.width < hudBounds.x
-					or hudBounds.x + hudBounds.width < bounds.x
-					or bounds.y + bounds.height < hudBounds.y
-					or hudBounds.y + hudBounds.height < bounds.y,
-				"gameplay menu and stats must clear the urgency controls"
+				not ok and string.find(tostring(reason), mutation[3], 1, true),
+				"touch checker accepted " .. mutation[3]
 			)
+			rejected += 1
 		end
+		drop.Position, plus.Size = savedPosition, savedSize
 	end
 
 	local model = child("Model", "BaristaModel", baristas)
@@ -2407,6 +2654,9 @@ local function checkRemoteBinding(clientSources: Sources)
 	local wiring = luau.load(string.sub(source, bindingStart), {
 		environment = {
 			normalize = normalize,
+			styleCollectSigns = function()
+				return function() end
+			end,
 			Players = { LocalPlayer = player },
 			ReplicatedStorage = replicated,
 			Remotes = { Definitions = definitions },
@@ -2419,6 +2669,7 @@ local function checkRemoteBinding(clientSources: Sources)
 					payloadCallbacks.ShakeBobas = deps.requestShake
 					return {
 						openModal = openModal,
+						destroy = function() end,
 						setShakeEnabled = function(value)
 							lastHudShake = value
 						end,
@@ -2576,19 +2827,118 @@ local function checkRemoteBinding(clientSources: Sources)
 end
 
 checkArrows(sources)
+local function checkRotation(clientSources: Sources)
+	local hud, gui, services = startHUD(clientSources, 375, 667)
+	local hudLayer = query(gui, "Name", "HUD")
+	local menu = query(gui, "Name", "MenuArea")
+	local modals = query(gui, "Name", "Modals")
+	local index = query(modals, "Name", "IndexModal")
+	local body = query(index, "Name", "Body")
+	local content = query(body, "Name", "Content")
+	local grid = query(content, "Name", "BobaGrid")
+	assert(gui.ScreenInsets == roblox.Enum.ScreenInsets.CoreUISafeInsets, "HUD needs both topbar and hardware insets")
+	hud.openModal("Index")
+	hud.setChaseClearance(88)
+	for _, resolution in { { 375, 667, 36 }, { 667, 375, 58 }, { 812, 375, 48 }, { 1280, 720, 36 } } do
+		local area, _, touch = screenAreas(resolution[1], resolution[2], resolution[3])
+		local phone = isPhone(area)
+		services.UserInputService.TouchEnabled = touch
+		hudLayer.AbsoluteSize = roblox.Vector2.new(area.width, area.height)
+		hudLayer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
+		syncModalGeometry(gui, area)
+		assert(
+			index.Visible and grid.ScrollingEnabled == not phone,
+			"rotation must keep the Index open and reflow its grid"
+		)
+		local menuBounds = rect(menu, area)
+		menuGeometry(menu, menuBounds, phone)
+		for _, root in modals:GetChildren() do
+			local modalBody = query(root, "Name", "Body")
+			local bounds = rect(modalBody, rect(root, rect(modals, area)))
+			assert(contains(area, bounds) and separate(menuBounds, bounds), "rotation must fit the modal and menu")
+			checkModalGeometry(modalBody, bounds, touch, phone)
+		end
+	end
+end
+
+local function checkCollectSigns(clientSources: Sources)
+	local newInstance = mockInstances(roblox.Vector2.zero)
+	local workspace = newInstance("Workspace")
+	local environment = table.clone(roblox)
+	environment.Workspace = workspace
+	environment.Instance = { new = newInstance }
+	local source = clientSources["init.client.luau"]
+	local first = assert(string.find(source, "local function styleCollectSigns", 1, true))
+	local last = assert(string.find(source, "local events:", first, true))
+	local themeEnvironment = table.clone(environment)
+	themeEnvironment.game = {
+		GetService = function()
+			return {}
+		end,
+	}
+	environment.Theme = luau.load(clientSources["UITheme.luau"], { environment = themeEnvironment })()
+	local function child(class: string, name: string, parent: any): any
+		local instance = newInstance(class)
+		instance.Name, instance.Parent = name, parent
+		return instance
+	end
+	local bases = child("Folder", "Bases", child("Folder", "Map", workspace))
+	local function signLabel(number: number): any
+		local base = child("Model", "Base_" .. number, bases)
+		local zone = child("Part", "CollectZone", base)
+		local sign = child("BillboardGui", "PendingCashSign", zone)
+		local label = child("TextLabel", "TextLabel", sign)
+		label.Text = "COLLECT $123"
+		label.TextScaled = false
+		sign.Enabled = false
+		return label
+	end
+	local existing = signLabel(1)
+	local stop =
+		luau.load(string.sub(source, first, last - 1) .. "return styleCollectSigns()", { environment = environment })()
+	checkReadable(existing)
+	local streamed = signLabel(2)
+	workspace.DescendantAdded:Fire(streamed)
+	checkReadable(streamed)
+	assert(
+		streamed.Text == "COLLECT $123" and streamed.Parent.Enabled == false,
+		"client styling must preserve server copy and visibility"
+	)
+	streamed.Text = "COLLECT $456"
+	workspace.DescendantRemoving:Fire(streamed)
+	assert(
+		not streamed:FindFirstChildWhichIsA("UITextSizeConstraint") and not streamed.TextScaled,
+		"stream-out must release local styling"
+	)
+	stop()
+	assert(
+		not existing:FindFirstChildWhichIsA("UITextSizeConstraint") and not existing.TextScaled,
+		"client teardown must release existing signs"
+	)
+	workspace.DescendantAdded:Fire(streamed)
+	assert(not streamed.TextScaled and streamed.Text == "COLLECT $456", "client teardown must disconnect sign watcher")
+end
+
+checkRotation(sources)
+checkCollectSigns(sources)
 checkArrowTrail(sources)
-checkUrgency(sources)
+checkUrgency(sources, 375, 667, 36, true)
 checkUrgency(sources, 667, 375)
 checkUrgency(sources, 667, 375, 58)
+checkUrgency(sources, 812, 375, 48)
 checkUrgency(sources, 1280, 720)
 checkHUD(sources, 1280, 720)
-checkHUD(sources, 667, 375)
+checkHUD(sources, 667, 375, 36)
+checkHUD(sources, 667, 375, 58)
 checkHUD(sources, 375, 667)
-checkHUD(sources, 667, 339) -- 375px landscape with a 36px top inset
-checkHUD(sources, 667, 317, 39) -- 375px landscape with a 58px top inset
+checkHUD(sources, 375, 667, 58)
+checkHUD(sources, 812, 375)
+checkHUD(sources, 812, 375, 58)
+checkHUD(sources, 800, 600)
 checkBoothModals(sources, 1280, 720)
 checkBoothModals(sources, 667, 375)
 checkBoothModals(sources, 375, 667)
+checkBoothModals(sources, 812, 375)
 checkBooths(sources)
 checkRemoteBinding(sources)
 
@@ -2598,7 +2948,6 @@ local function replace(source: string, before: string, after: string): string
 	return string.sub(source, 1, lo - 1) .. after .. string.sub(source, hi + 1)
 end
 
-local rejected = 0
 local function reject(file: string, before: string, after: string, reason: string, behavior: ((Sources) -> ())?)
 	local changed = table.clone(sources)
 	changed[file] = replace(changed[file], before, after)
@@ -2955,7 +3304,7 @@ for _, mutation in
 			"RUN!! and Drop must show immediately",
 		},
 		{ "WARNING_RANGE = 45", "WARNING_RANGE = 35", "chase badge must round the distance inside 45 studs" },
-		{ "1, -86)", "1, -50)", "Drop must clear the native Backpack bar" },
+		{ "1, -rise)", "1, -50)", "Drop must clear the native Backpack bar" },
 		{ "drop.Visible = carrying", "drop.Visible = true", "carry end must hide urgency and Drop" },
 		{ "now - lastDropAt < DROP_DEBOUNCE", "false", "Drop must debounce double taps" },
 		{ "initialFov + 8", "initialFov + 6", "runway carry must immediately add eight FOV" },
@@ -2991,23 +3340,14 @@ reject(
 	"RUN!! must be centered",
 	checkUrgency
 )
-reject(
-	"UITheme.luau",
-	"Theme.CompactWidth = 550",
-	"Theme.CompactWidth = 700",
-	"menu must use the layout",
-	function(changed)
-		checkHUD(changed, 667, 375)
-	end
-)
 for _, mutation in
 	{
 		{
-			"active ~= nil and hud.AbsoluteSize.X < Theme.CompactWidth",
-			"hud.AbsoluteSize.X < Theme.CompactWidth",
-			"menu must stay a left vertical stack while no modal is open",
+			"menu.Parent = if phone then nil else menuArea",
+			"menu.Parent = menuArea",
+			"phone menu must use explicit slots",
 		},
-		{ "0.2, -6, 0, 44", "0.25, -6, 0, 44", "five-button menu must fit without clipping" },
+		{ "local step = buttonWidth + 8", "local step = buttonWidth - 8", "menu buttons must not overlap" },
 		{ 'bindModal("Settings", 5, palette.settings, settings)', "", "menu must have five buttons" },
 		{
 			"setShakeEnabled(shakeEnabled)\n\tshakeToggle.Activated",
@@ -3041,7 +3381,7 @@ reject(
 	"Settings must update urgency, the local attribute and its displayed state",
 	checkRemoteBinding
 )
-reject("HUDController.luau", "messageTop + toastTop", "toastTop", "messageTop + toastTop")
+reject("HUDController.luau", "messageTop + toastTop", "toastTop", "menu must clear tutorial and toast")
 reject(
 	"IndexModal.luau",
 	'string.format(" Bobas  (%d / %d)", progress, milestoneTarget)',
@@ -3112,16 +3452,16 @@ reject(
 reject("HeistUrgency.luau", "local top = 12", "local top = 56", "RUN!! must sit just below the topbar", checkUrgency)
 reject(
 	"HUDController.luau",
-	"local messageTop = chaseClearance +",
-	"local messageTop =",
+	"then chaseClearance + 62",
+	"then 62",
 	"tutorial and toast must clear the chase stack",
 	checkUrgency
 )
 reject(
 	"HUDController.luau",
-	"UDim2.fromOffset(10, 7 + menuOffset)",
-	"UDim2.fromOffset(10, 7)",
-	"compact menu strip must clear the chase stack",
+	"chaseClearance + 7 else 7",
+	"7 else 7",
+	"gameplay menu and stats must clear the urgency controls",
 	checkUrgency
 )
 reject(
@@ -3134,7 +3474,7 @@ reject(
 
 print(
 	string.format(
-		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375 and 375x667, booth, arrow, urgency and remote behavior, and %d negative cases",
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375 and 800x600, booth, arrow, urgency and remote behavior, and %d negative cases",
 		#files,
 		rejected
 	)

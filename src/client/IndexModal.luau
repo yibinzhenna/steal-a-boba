@@ -13,25 +13,19 @@ local IndexModal = {}
 function IndexModal.create(parent: Instance)
 	local root, header, content, close = Theme.modal(parent, "Index", palette.index, 630, 372)
 	local subtitle = Theme.label(header, "", 23)
-	subtitle.Position = UDim2.fromOffset(126, 0)
-	subtitle.Size = UDim2.fromOffset(150, 66)
+	Theme.fitText(subtitle, 23)
 	subtitle.TextXAlignment = Enum.TextXAlignment.Left
 
 	local search = Theme.searchBox(content)
-	search.Position = UDim2.fromOffset(140, 2)
-	search.Size = UDim2.new(1, -249, 0, 52)
 	local count = Theme.label(content, "0 / " .. #Catalog.Bobas, 23)
 	count.AnchorPoint = Vector2.new(1, 0)
-	count.Position = UDim2.fromScale(1, 0)
-	count.Size = UDim2.fromOffset(102, 48)
 
 	local tabs: { TextButton } = {}
 	local tabStrokes: { UIStroke } = {}
 	for index, id in mutationOrder do
 		local mutation = assert(Catalog.getMutation(id))
 		local tab = Theme.button(content, id, mutation.color, 20)
-		tab.Position = UDim2.fromOffset(1, 2 + (index - 1) * 56)
-		tab.Size = UDim2.fromOffset(122, 51)
+		Theme.fitText(tab, 20)
 		local selection = Theme.outline(tab, 2)
 		selection.Color = Color3.new(1, 1, 1)
 		selection.Enabled = false
@@ -43,8 +37,6 @@ function IndexModal.create(parent: Instance)
 	grid.Name = "BobaGrid"
 	grid.BackgroundTransparency = 1
 	grid.BorderSizePixel = 0
-	grid.Position = UDim2.fromOffset(136, 61)
-	grid.Size = UDim2.new(1, -136, 1, -104)
 	grid.CanvasSize = UDim2.fromOffset(0, 0)
 	grid.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	grid.ScrollingDirection = Enum.ScrollingDirection.Y
@@ -53,7 +45,6 @@ function IndexModal.create(parent: Instance)
 	grid.Parent = content
 
 	local layout = Instance.new("UIGridLayout")
-	layout.CellSize = UDim2.new(1 / 3, -9, 0, 90)
 	layout.CellPadding = UDim2.fromOffset(9, 8)
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
 	layout.Parent = grid
@@ -89,10 +80,39 @@ function IndexModal.create(parent: Instance)
 	empty.Visible = false
 
 	local track, fill, milestone = Theme.progress(content, palette.index, 20)
-	track.AnchorPoint = Vector2.new(0, 1)
-	track.Position = UDim2.new(0, 140, 1, 0)
-	track.Size = UDim2.new(1, -140, 0, 34)
 
+	Theme.fitText(milestone, 20)
+	local matches = #Catalog.Bobas
+	local function resize()
+		local phone = Theme.isPhone(root.AbsoluteSize)
+		subtitle.Position = UDim2.fromOffset(if phone then 100 else 126, 0)
+		subtitle.Size = UDim2.new(0, if phone then 92 else 150, 1, 0)
+		search.Position = UDim2.fromOffset(if phone then 0 else 140, if phone then 112 else 2)
+		search.Size = UDim2.new(1, if phone then -85 else -249, 0, 52)
+		count.Position = UDim2.new(1, 0, 0, if phone then 112 else 0)
+		count.Size = UDim2.fromOffset(if phone then 78 else 102, 48)
+		for index, tab in tabs do
+			if phone then
+				tab.Position = UDim2.new(((index - 1) % 3) / 3, 2, 0, 2 + math.floor((index - 1) / 3) * 54)
+				tab.Size = UDim2.new(1 / 3, -8, 0, 48)
+			else
+				tab.Position = UDim2.fromOffset(1, 2 + (index - 1) * 56)
+				tab.Size = UDim2.fromOffset(122, 51)
+			end
+		end
+		grid.Position = UDim2.fromOffset(if phone then 0 else 136, if phone then 211 else 61)
+		grid.Size = UDim2.new(
+			1,
+			if phone then 0 else -136,
+			0,
+			if phone then math.ceil(math.max(matches, 1) / 2) * 98 + 4 else 181
+		)
+		grid.ScrollingEnabled = not phone
+		layout.CellSize = if phone then UDim2.new(0.5, -9, 0, 90) else UDim2.new(1 / 3, -9, 0, 90)
+		track.Position = UDim2.fromOffset(if phone then 0 else 140, if phone then 170 else 246)
+		track.Size = UDim2.new(1, if phone then 0 else -140, 0, 34)
+	end
+	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
 	local selected = 1
 	local discoveries: Theme.Discoveries = {}
 	local function render(retryPreviews: boolean)
@@ -100,7 +120,7 @@ function IndexModal.create(parent: Instance)
 		local known = discoveries[mutationId] or {}
 		local query = string.lower(search.Text)
 		local discovered = 0
-		local matches = 0
+		matches = 0
 		for index, boba in Catalog.Bobas do
 			local entry = cards[index]
 			local unlocked = known[boba.id] == true
@@ -135,6 +155,7 @@ function IndexModal.create(parent: Instance)
 		end
 
 		empty.Visible = matches == 0
+		resize()
 		subtitle.Text = mutationId
 		subtitle.TextColor3 = assert(Catalog.getMutation(mutationId)).color
 		count.Text = string.format("%d / %d", discovered, #Catalog.Bobas)

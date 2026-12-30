@@ -1,5 +1,6 @@
 --!strict
 
+local GuiService = game:GetService("GuiService")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
@@ -42,6 +43,9 @@ function HUDController.start(deps: Deps)
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "BobaHUD"
 	gui.ResetOnSpawn = false
+	-- Core UI insets combine the hardware safe area and the Roblox topbar.
+	gui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+	gui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Parent = deps.playerGui
 
@@ -76,11 +80,11 @@ function HUDController.start(deps: Deps)
 	local plus = Theme.button(speedRow, "+", palette.shop, 28)
 	plus.AnchorPoint = Vector2.new(1, 0)
 	plus.Position = UDim2.fromScale(1, 0)
-	plus.Size = UDim2.fromOffset(44, 44)
+	plus.Size = UDim2.fromOffset(Theme.MinTouchTarget, Theme.MinTouchTarget)
 
 	local cash = Theme.label(stats, "$0", 29)
 	cash.Position = UDim2.fromOffset(0, 44)
-	cash.Size = UDim2.new(0.62, 0, 0, 24)
+	cash.Size = UDim2.new(1, 0, 0, 24)
 	cash.TextColor3 = palette.cash
 	cash.TextXAlignment = Enum.TextXAlignment.Left
 	Theme.fitText(cash, 29)
@@ -120,6 +124,8 @@ function HUDController.start(deps: Deps)
 
 	local toast = Theme.label(messages, "", 20)
 	toast.Name = "Toast"
+	toast.Active = false
+	toast.Interactable = false
 	toast.AnchorPoint = Vector2.new(0.5, 0)
 	toast.Size = UDim2.new(0.68, 0, 0, Theme.ToastHeight)
 	toast.BackgroundColor3 = palette.body
@@ -146,16 +152,18 @@ function HUDController.start(deps: Deps)
 	shopMessage.Position = UDim2.fromOffset(0, 42)
 	shopMessage.Size = UDim2.new(1, 0, 0, 54)
 	shopMessage.TextWrapped = true
+	Theme.fitText(shopMessage, 22)
 	local shopDismiss = Theme.button(shopContent, "Close", palette.shop, 22)
 	shopDismiss.AnchorPoint = Vector2.new(0.5, 0)
 	shopDismiss.Position = UDim2.new(0.5, 0, 0, 106)
-	shopDismiss.Size = UDim2.fromOffset(144, 44)
+	shopDismiss.Size = UDim2.fromOffset(144, Theme.MinTouchTarget)
 	local shop: Modal = { root = shopRoot, close = shopClose, update = function() end }
 	local indexModal = IndexModal.create(modalLayer)
 	local rebirth = RebirthModal.create(modalLayer, deps.requestRebirth)
 	local codesRoot, _, codesContent, codesClose = Theme.modal(modalLayer, "Codes", palette.codes, 340, 156)
 	local codesMessage = Theme.label(codesContent, "Codes coming soon!", 26)
-	codesMessage.Size = UDim2.fromScale(1, 1)
+	codesMessage.Size = UDim2.new(1, 0, 0, 56)
+	Theme.fitText(codesMessage, 26)
 	local codes: Modal = { root = codesRoot, close = codesClose, update = function() end }
 	local settingsRoot, _, settingsContent, settingsClose =
 		Theme.modal(modalLayer, "Settings", palette.settings, 340, 156)
@@ -189,35 +197,66 @@ function HUDController.start(deps: Deps)
 
 	local chaseClearance = 0
 	local function layout()
-		local compact = active ~= nil and hud.AbsoluteSize.X < Theme.CompactWidth
-		local menuOffset = if hud.AbsoluteSize.X < Theme.CompactWidth then chaseClearance else 0
-		menuArea.Position = if compact
-			then UDim2.fromOffset(10, 7 + menuOffset)
-			else UDim2.fromOffset(12, 12 + menuOffset)
-		menuArea.Size = if compact then UDim2.new(1, -20, 0, 44) else UDim2.new(0, 100, 1, -107 - menuOffset)
-		local modalOffset = if compact then chaseClearance else 0
-		modalLayer.Position = UDim2.fromOffset(0, modalOffset)
-		modalLayer.Size = UDim2.new(1, 0, 1, -modalOffset)
-		menu.FillDirection = if compact then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical
-		-- The top bar and safe-area insets can reduce the height available on short screens.
-		local buttonHeight, padding = 44, 7
-		if not compact and #menuButtons > 1 then
-			local available = hud.AbsoluteSize.Y + menuArea.Size.Y.Offset
-			local gaps = #menuButtons - 1
-			padding = math.clamp(math.floor((available - buttonHeight * #menuButtons) / gaps), 3, padding)
-			buttonHeight = math.clamp(math.floor((available - padding * gaps) / #menuButtons), 0, buttonHeight)
+		local size = hud.AbsoluteSize
+		local phone = Theme.isPhone(size)
+		local portrait = phone and size.X < Theme.PhoneWidth
+		local touch = UserInputService.TouchEnabled
+		local controlBottom = if touch
+			then math.max(Theme.thumbstickHeight(size), Theme.JumpZone.height, Theme.BackpackZone.height) + 8
+			else 10
+		footer.Position = UDim2.new(0, 12, 1, -controlBottom)
+		stats.Size = if phone then UDim2.fromOffset(if portrait then 112 else 132, 84) else UDim2.new(0.3, -8, 1, 0)
+		rush.Size = if phone then UDim2.fromOffset(if portrait then 108 else 128, 44) else UDim2.new(0.3, -8, 0, 44)
+		local bannerHeight = if phone and not portrait then 24 else Theme.BannerHeight
+		local toastHeight = if phone and not portrait then 29 else Theme.ToastHeight
+		local messageWidth = if phone and not portrait then math.min(410, size.X - 304) else size.X - 24
+		banner.Size = if phone
+			then UDim2.fromOffset(messageWidth, bannerHeight)
+			elseif touch then UDim2.fromOffset(math.min(size.X * 0.86, size.X - 240), bannerHeight)
+			else UDim2.new(0.86, 0, 0, bannerHeight)
+		toast.Size = if phone then UDim2.fromOffset(messageWidth, toastHeight) else UDim2.new(0.68, 0, 0, toastHeight)
+		local menuTop = if portrait then chaseClearance + 7 else 7
+		menuArea.Position = if phone then UDim2.fromOffset(10, menuTop) else UDim2.fromOffset(12, 12)
+		menuArea.Size = if phone
+			then UDim2.new(1, -20, 0, 48)
+			elseif touch then UDim2.fromOffset(
+				100,
+				math.max(248, size.Y - controlBottom - footer.Size.Y.Offset - 20)
+			)
+			else UDim2.new(0, 100, 1, -107)
+		menu.Parent = if phone then nil else menuArea
+		menu.Padding = UDim.new(0, 7)
+		for index, button in menuButtons do
+			if phone then
+				local buttonWidth = if portrait then math.floor((size.X - 52) / 5) else 62
+				local step = buttonWidth + 8
+				local x = if portrait or index <= 3
+					then (index - 1) * step
+					else size.X - 20 - buttonWidth - (5 - index) * step
+				button.Position = UDim2.fromOffset(x, 0)
+				button.Size = UDim2.fromOffset(buttonWidth, 48)
+			else
+				button.Position = UDim2.fromOffset(0, 0)
+				button.Size = UDim2.fromOffset(100, 44)
+			end
 		end
-		menu.Padding = UDim.new(0, padding)
-		for _, button in menuButtons do
-			button.Size = if compact then UDim2.new(0.2, -6, 0, 44) else UDim2.fromOffset(100, buttonHeight)
-		end
-		local messageTop = chaseClearance + (if compact then Theme.CompactMenuHeight else 0)
-		banner.Parent = if compact then messages else hud
+		local messageTop = if portrait
+			then chaseClearance + 62
+			elseif phone then math.max(chaseClearance, 56)
+			else chaseClearance
 		banner.Position = UDim2.new(0.5, 0, 0, messageTop + 3)
-		local toastTop = if banner.Visible then 3 + Theme.BannerHeight + Theme.MessageGap else Theme.MessageGap
-		toast.Position = UDim2.new(0.5, 0, 0, messageTop + toastTop)
+		local toastTop = if banner.Visible then 3 + bannerHeight + Theme.MessageGap else Theme.MessageGap
+		toast.Position = if phone
+				and not portrait
+				and active
+			then UDim2.new(0.5, 0, 1, -toastHeight - 8)
+			else UDim2.new(0.5, 0, 0, messageTop + toastTop)
+		local modalTop = if portrait then messageTop + toastTop + toastHeight + 2 elseif phone then 56 else 0
+		modalLayer.Position = UDim2.fromOffset(0, modalTop)
+		modalLayer.Size = UDim2.new(1, 0, 1, -modalTop)
 	end
 	hud:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+	local insetChanged = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layout)
 
 	local function updateBadge()
 		if badge then
@@ -318,6 +357,8 @@ function HUDController.start(deps: Deps)
 	gui.Destroying:Connect(function()
 		escape:Disconnect()
 		clock:Disconnect()
+		insetChanged:Disconnect()
+		menu:Destroy()
 		toastGeneration += 1
 	end)
 
@@ -339,6 +380,9 @@ function HUDController.start(deps: Deps)
 	render(snapshot)
 
 	return {
+		destroy = function()
+			gui:Destroy()
+		end,
 		openModal = openModal,
 		setChaseClearance = function(pixels: number)
 			chaseClearance = pixels
