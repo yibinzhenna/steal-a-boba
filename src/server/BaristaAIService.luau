@@ -13,6 +13,7 @@ local TRAP_SECONDS_BY_ZONE =
 local TRAP_SPEED_MULTIPLIER = assert(trap and trap.kind == "hit" and trap.trapSpeedMultiplier, "Missing trap speed")
 
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
+type CatalogZone = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog).Zones[1])
 type StateService = typeof(require(script.Parent.PlayerStateService))
 type Runway = typeof(require(script.Parent.RunwayService))
 type SwingResult = "stunned" | "alreadyStunned" | "ineligible"
@@ -48,7 +49,7 @@ type Barista = {
 	state: BaristaState,
 	homePosition: Vector3,
 	homeCFrame: CFrame,
-	walkSpeed: number,
+	chaseSpeed: number,
 	lastBonkAt: number?,
 	wakeUntil: number?,
 	target: Carrier?,
@@ -64,7 +65,7 @@ local BONK_DISTANCE = 5
 local BONK_COOLDOWN = 1.5
 local TUMBLE_DURATION = 0.6
 local HOME_DISTANCE = 2
-local CHASE_SPEED_MULTIPLIER = 1.18
+local CHASE_TO_RETURN_SPEED_RATIO = 1.18
 local STRIDE_CYCLE = 2 * math.pi
 local PHASE_SPEED: { [string]: number } = { sleeping = 1.8, chasing = 9, returning = 6 }
 
@@ -101,10 +102,6 @@ function BaristaAIService.computeStrideAngles(phase: number, state: BaristaState
 		torsoLean = lean,
 		headPitch = head,
 	}
-end
-
-function BaristaAIService.chaseSpeed(walkSpeed: number): number
-	return walkSpeed * CHASE_SPEED_MULTIPLIER
 end
 
 function BaristaAIService.decideTarget(
@@ -360,10 +357,10 @@ end
 
 local function movementSpeed(barista: Barista): number
 	if barista.state == "chasing" then
-		local speed = BaristaAIService.chaseSpeed(barista.walkSpeed)
+		local speed = barista.chaseSpeed
 		return if barista.trapActive then speed * TRAP_SPEED_MULTIPLIER else speed
 	end
-	return barista.walkSpeed
+	return barista.chaseSpeed / CHASE_TO_RETURN_SPEED_RATIO
 end
 
 local function updateEffects(barista: Barista, now: number, stateChanged: boolean?)
@@ -423,7 +420,13 @@ local function isSpawned(model: Model): boolean
 	return ok and parented
 end
 
-local function spawnBarista(zone: Instance, index: number, template: Model, folder: Folder, runway: Runway): Barista?
+local function spawnBarista(
+	zone: Instance,
+	entry: CatalogZone,
+	template: Model,
+	folder: Folder,
+	runway: Runway
+): Barista?
 	local home = resolveHome(zone)
 	if not home then
 		return nil
@@ -432,7 +435,7 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 	local model = template:Clone()
 	local humanoid = model:FindFirstChildOfClass("Humanoid")
 	local root = model:FindFirstChild("HumanoidRootPart")
-	local speed = if index == 1 then 9 else 12 + index * 1.5
+	local speed = entry.chaseSpeed / CHASE_TO_RETURN_SPEED_RATIO
 	if humanoid and humanoid.WalkSpeed ~= speed then
 		humanoid.WalkSpeed = speed
 	end
@@ -494,11 +497,11 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 		root = if rigged and root and root:IsA("BasePart") then root else nil,
 		stunActive = false,
 		trapActive = false,
-		trapSeconds = TRAP_SECONDS_BY_ZONE[index] or TRAP_SECONDS,
+		trapSeconds = TRAP_SECONDS_BY_ZONE[entry.index] or TRAP_SECONDS,
 		state = "sleeping",
 		homePosition = homePosition,
 		homeCFrame = homeCFrame,
-		walkSpeed = speed,
+		chaseSpeed = entry.chaseSpeed,
 		lastBonkAt = nil,
 		givenUp = {},
 		strideJoints = if rigged then cacheStrideJoints(model) else nil,
@@ -566,7 +569,7 @@ function BaristaAIService.init(
 		local zone = mapRunway and mapRunway:FindFirstChild(entry.id)
 		local template = templates and templates:FindFirstChild(entry.id)
 		if zone and template and template:IsA("Model") then
-			local barista = spawnBarista(zone, entry.index, template, folder, runway)
+			local barista = spawnBarista(zone, entry, template, folder, runway)
 			if barista then
 				table.insert(baristas, barista)
 			end
@@ -692,7 +695,7 @@ function BaristaAIService.init(
 				end
 			elseif horizontalOffset(barista.zone.position, barista.homePosition).Magnitude > HOME_DISTANCE then
 				setState(barista, "returning", now)
-				moveBarista(barista, barista.homePosition, step, barista.walkSpeed)
+				moveBarista(barista, barista.homePosition, step, movementSpeed(barista))
 			else
 				setState(barista, "sleeping", now)
 			end

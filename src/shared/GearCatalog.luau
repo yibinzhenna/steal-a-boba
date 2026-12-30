@@ -12,19 +12,28 @@ type HitGear = {
 	trapSpeedMultiplier: number?,
 	trapSecondsByZone: { number }?,
 }
-type Shoe = { id: string, kind: "speed", price: number, ownedByDefault: boolean, speedMultiplier: number }
+type Shoe = { id: string, name: string, kind: "speed", price: number, ownedByDefault: boolean, speedMultiplier: number }
 type Gear = HitGear | Shoe
 
-local function shoe(id: string, price: number, multiplier: number): Shoe
-	local entry: Shoe = { id = id, kind = "speed", price = price, ownedByDefault = false, speedMultiplier = multiplier }
+local function shoe(id: string, name: string, price: number, multiplier: number): Shoe
+	local entry: Shoe = {
+		id = id,
+		name = name,
+		kind = "speed",
+		price = price,
+		ownedByDefault = false,
+		speedMultiplier = multiplier,
+	}
 	return table.freeze(entry)
 end
 
 local shoes = table.freeze({
-	shoe("Sneakers", 500, 1.1),
-	shoe("RunningShoes", 2500, 1.25),
-	shoe("RocketBoots", 10000, 1.4),
-	shoe("GalaxyKicks", 50000, 1.6),
+	shoe("Sneakers", "Sneakers", 1500, 1.1),
+	shoe("RunningShoes", "Running Shoes", 15000, 1.2),
+	shoe("RocketBoots", "Rocket Boots", 30000, 1.3),
+	shoe("GalaxyKicks", "Galaxy Kicks", 60000, 1.42),
+	shoe("CometKicks", "Comet Kicks", 120000, 1.55),
+	shoe("BobaBlitz", "Boba Blitz", 500000, 1.7),
 })
 local entries: { [string]: Gear } = {
 	BobaStrawBat = { id = "BobaStrawBat", kind = "hit", price = 0, ownedByDefault = true, stunSeconds = 1 },

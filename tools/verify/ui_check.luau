@@ -449,6 +449,8 @@ local function checkGearNormalization(clientSources: Sources)
 	local default = normalizeGear(nil)
 	assert(default.ownedGear.BobaStrawBat and default.ownedGear.TapiocaTrap, "default hit gears must be owned")
 	assert(default.equippedShoe == nil, "default equipped shoe must be nil")
+	local top = normalizeGear({ speedLevel = 15, walkSpeed = 61.2 })
+	assert(top.speedLevel == 15 and top.walkSpeed == 61.2, "normalization must preserve the top speed and level")
 	for _, shoe in gearCatalog.getShoes() do
 		assert(default.ownedGear[shoe.id] == false, "default shoes must be unowned")
 		local state = normalizeGear({ ownedGear = { [shoe.id] = true }, equippedShoe = shoe.id })
@@ -1088,10 +1090,12 @@ local function checkModalGeometry(body: any, bounds: any, touch: boolean, phone:
 	assert(
 		content.ClassName == "ScrollingFrame"
 			and content.AutomaticCanvasSize == roblox.Enum.AutomaticSize.Y
-			and content.ScrollingDirection == roblox.Enum.ScrollingDirection.Y
-			and content.CanvasSize == roblox.UDim2.fromOffset(0, 0),
+			and content.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
 		"all modals need vertically scrolling content"
 	)
+	if body.Parent.Name ~= "GEAR SHOPModal" then
+		assert(content.CanvasSize == roblox.UDim2.fromOffset(0, 0), "modal content must size its canvas automatically")
+	end
 	if touch then
 		checkTouchTarget(xBounds)
 		assert(contentBounds.height >= 44, "scroll window must expose a full touch target")
@@ -2002,7 +2006,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	checkMenu()
 	query(speedUpgrade, "Text", "Speed Level 1")
 	query(speedUpgrade, "Text", "Speed 16 → 18")
-	local upgrade = query(speedUpgrade, "Text", "Upgrade $100")
+	local upgrade = query(speedUpgrade, "Text", "Upgrade $400")
 	upgrade.Activated:Fire()
 	assert(requests.upgrades == 1, "Upgrade must call requestUpgrade once")
 	local gearTexts = {
@@ -2015,6 +2019,8 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		["Running Shoes"] = true,
 		["Rocket Boots"] = true,
 		["Galaxy Kicks"] = true,
+		["Comet Kicks"] = true,
+		["Boba Blitz"] = true,
 	}
 	for _, child in speedRoot:GetDescendants() do
 		assert(not gearTexts[child.Text], "SpeedShop must contain no gear content")
@@ -2046,22 +2052,22 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			and gearContent.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
 		"GearShop must scroll vertically to fit its cards"
 	)
-	hud.update(normalize({ cash = 50000, ownedGear = { BobaStrawBat = true, TapiocaTrap = true } }))
+	hud.update(normalize({ cash = 500000, ownedGear = { BobaStrawBat = true, TapiocaTrap = true } }))
 	local batCard = query(gearContent, "Name", "BobaStrawBat")
 	local trapCard = query(gearContent, "Name", "TapiocaTrap")
 	for _, hit in
 		{
-			{ batCard, "Boba Straw Bat", "Stuns", gearCatalog.getGear("BobaStrawBat").stunSeconds },
-			{ trapCard, "Tapioca Trap", "Traps", gearCatalog.getGear("TapiocaTrap").trapSeconds },
+			{ batCard, "Boba Straw Bat", "Stuns for 1s, once per chase" },
+			{ trapCard, "Tapioca Trap", "Slows for 1.2-2s, once per chase" },
 		}
 	do
 		checkReadable(query(hit[1], "Text", hit[2]))
-		checkReadable(query(hit[1], "Text", string.format("%s Bobaristas for %gs", hit[3], hit[4])))
+		checkReadable(query(hit[1], "Text", hit[3]))
 		query(hit[1], "Text", "Owned")
 	end
 	local shoes = gearCatalog.getShoes()
-	local shoeNames = { "Sneakers", "Running Shoes", "Rocket Boots", "Galaxy Kicks" }
-	local prices = { "Buy $500", "Buy $2.5K", "Buy $10K", "Buy $50K" }
+	local shoeNames = { "Sneakers", "Running Shoes", "Rocket Boots", "Galaxy Kicks", "Comet Kicks", "Boba Blitz" }
+	local prices = { "Buy $1.5K", "Buy $15K", "Buy $30K", "Buy $60K", "Buy $120K", "Buy $500K" }
 	local cards, buttons = {}, {}
 	local lastBottom = rect(query(gearContent, "Text", "Speed Gears"), gearWindow).y + 28
 	local buttonCount = 0
@@ -2112,10 +2118,15 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			"shoe names must fit beside the button"
 		)
 		assert(buttonBounds.width == 112, "shoe button must reserve room for buy and equip captions")
-		bounds.y -= math.max(0, lastBottom - (gearWindow.y + gearWindow.height))
+		local scrollLimit = math.max(0, gearContent.CanvasSize.Y.Offset - gearWindow.height)
+		bounds.y -= math.clamp(lastBottom - (gearWindow.y + gearWindow.height), 0, scrollLimit)
 		assert(contains(gearWindow, bounds), "every shoe card must fit in the scroll window")
 	end
-	assert(lastBottom > gearWindow.y + gearWindow.height, "scroll must reach the bottom shoe")
+	assert(
+		lastBottom > gearWindow.y + gearWindow.height
+			and gearContent.CanvasSize.Y.Offset >= lastBottom - gearWindow.y + padding.PaddingBottom.Offset,
+		"the canvas must scroll past the last shoe card with bottom padding"
+	)
 	local scrollPosition = roblox.Vector2.new(0, 40)
 	gearContent.CanvasPosition = scrollPosition
 
@@ -2185,13 +2196,14 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		{
 			{ level = 1, id = "Sneakers", speed = 16 * 1.1, current = "17.6", next = "19.8" },
 			{ level = 1, id = "Sneakers", speed = 16 * 1.1 * 0.75, current = "13.2", next = "14.85", carrying = true },
-			{ level = 4, id = "RocketBoots", speed = 23 * 1.4, current = "32.2", next = "36.4" },
+			{ level = 4, id = "RocketBoots", speed = 23 * 1.3, current = "29.9", next = "33.8" },
+			{ level = 14, id = "BobaBlitz", speed = 35 * 1.7, current = "59.5", next = "61.2" },
 			{
 				level = 4,
 				id = "RunningShoes",
-				speed = 23 * 1.25 * 0.75,
-				current = "21.56",
-				next = "24.38",
+				speed = 23 * 1.2 * 0.75,
+				current = "20.7",
+				next = "23.4",
 				carrying = true,
 			},
 		}
@@ -2208,8 +2220,14 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	hud.update(normalize({ speedLevel = 2 }))
 	query(speedUpgrade, "Text", "Speed Level 2")
 	query(speedUpgrade, "Text", "Speed 18 → 20")
-	assert(tostring(upgrade.Text) == "Upgrade $300", "SpeedShop must update the Cash cost")
-	hud.update(normalize({ speedLevel = #catalog.SpeedLevels }))
+	assert(tostring(upgrade.Text) == "Upgrade $900", "SpeedShop must update the Cash cost")
+	hud.update(normalize({ speedLevel = 14, equippedShoe = "BobaBlitz", walkSpeed = 35 * 1.7 }))
+	query(speedUpgrade, "Text", "Speed Level 14")
+	assert(tostring(upgrade.Text) == "Upgrade $300K" and upgrade.Interactable, "level 14 can upgrade")
+	hud.update(normalize({ speedLevel = 15, equippedShoe = "BobaBlitz", walkSpeed = 61.2 }))
+	query(speedUpgrade, "Text", "Speed Level 15")
+	query(speedUpgrade, "Text", "Speed 61.2")
+	query(speedRow, "Text", "Speed 61.2")
 	assert(tostring(upgrade.Text) == "MAX" and not upgrade.Interactable, "max Speed must disable Upgrade")
 
 	local otherModals: { [string]: string } =

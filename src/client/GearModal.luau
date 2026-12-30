@@ -7,13 +7,6 @@ local palette = Theme.Palette
 
 export type Payload = { gearId: string? }
 
-local shoeNames: { [string]: string } = {
-	Sneakers = "Sneakers",
-	RunningShoes = "Running Shoes",
-	RocketBoots = "Rocket Boots",
-	GalaxyKicks = "Galaxy Kicks",
-}
-
 local GearModal = {}
 
 function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), requestEquip: (Payload) -> ())
@@ -50,10 +43,20 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 		local card = cardAt(gear.id, 38 + (index - 1) * 70)
 		cardLabel(card, gear.name, 6, 25, 22)
 		local entry = GearCatalog.getGear(gear.id)
+		local effect: string?
 		if entry and entry.kind == "hit" then
-			local effect = if entry.stunSeconds
-				then string.format("Stuns Bobaristas for %gs", entry.stunSeconds)
-				else string.format("Traps Bobaristas for %gs", entry.trapSeconds or 0)
+			if entry.stunSeconds then
+				effect = string.format("Stuns for %gs, once per chase", entry.stunSeconds)
+			elseif entry.trapSecondsByZone then
+				local durations = entry.trapSecondsByZone
+				effect = string.format(
+					"Slows for %g-%gs, once per chase",
+					math.min(table.unpack(durations)),
+					math.max(table.unpack(durations))
+				)
+			end
+		end
+		if effect then
 			local effectLabel = cardLabel(card, effect, 32, 22, 16)
 			effectLabel.Size = UDim2.new(1, -24, 0, 22)
 		end
@@ -71,11 +74,14 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 
 	section("Speed Gears", 178)
 	local shoes = GearCatalog.getShoes()
+	local firstShoeY, cardStep = 212, 70
+	-- Reserve space through the last offset-positioned card, including the modal's vertical padding.
+	content.CanvasSize = UDim2.fromOffset(0, firstShoeY + #shoes * cardStep + 8)
 	local buttons: { [string]: TextButton } = {}
 	for index, shoe in shoes do
 		local id = shoe.id
-		local card = cardAt(id, 212 + (index - 1) * 70)
-		cardLabel(card, shoeNames[id], 6, 25, 22)
+		local card = cardAt(id, firstShoeY + (index - 1) * cardStep)
+		cardLabel(card, shoe.name, 6, 25, 22)
 		cardLabel(card, string.format("%gx Speed", shoe.speedMultiplier), 32, 22, 17)
 
 		local button = Theme.button(card, "", palette.shop, 19)
