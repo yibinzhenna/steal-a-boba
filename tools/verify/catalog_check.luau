@@ -261,16 +261,44 @@ end
 assert(catalog.getEffect("unknown") == nil and catalog.getEffect(nil) == nil, "Invalid effect lookup")
 
 local events = luau.load(fs.readFile("src/shared/EventCatalog.luau"), catalogEnv)()
-local expectedEvents = { SodaShower = "Soda Shower", SnowDay = "Snow Day" }
-assert(table.isfrozen(events) and table.isfrozen(events.Events) and #events.Events == 2, "Expected two frozen events")
+local expectedEvents = {
+	SodaShower = { name = "Soda Shower", weight = 2 },
+	SnowDay = { name = "Snow Day", weight = 2 },
+	HeatWave = { name = "Heat Wave", weight = 1, incomeMultiplier = 1.5 },
+	WindyDay = { name = "Windy Day", weight = 1, walkSpeedMultiplier = 1.2 },
+	FoggyMorning = { name = "Foggy Morning", weight = 1, fogGiveUpDistance = 70 },
+	SugarRush = { name = "Sugar Rush", weight = 1, sellMultiplier = 2 },
+	LuckyRainbow = { name = "Lucky Rainbow", weight = 1, shakeBonus = 0.15 },
+	MeteorShower = { name = "Meteor Shower", weight = 0.5, incomeMultiplier = 2, mutationWeightMultiplier = 4 },
+}
+local modifiers = {
+	{ field = "incomeMultiplier", helper = events.getIncomeMultiplier, neutral = 1 },
+	{ field = "walkSpeedMultiplier", helper = events.getWalkSpeedMultiplier, neutral = 1 },
+	{ field = "sellMultiplier", helper = events.getSellMultiplier, neutral = 1 },
+	{ field = "shakeBonus", helper = events.getShakeBonus, neutral = 0 },
+	{ field = "mutationWeightMultiplier", helper = events.getMutationWeightMultiplier, neutral = 1 },
+	{ field = "fogGiveUpDistance", helper = events.getFogGiveUpDistance, neutral = nil },
+}
+assert(table.isfrozen(events) and table.isfrozen(events.Events) and #events.Events == 8, "Expected eight frozen events")
 for _, event in events.Events do
 	assert(table.isfrozen(event) and event == events.getEvent(event.id), "Frozen event lookup")
-	assert(expectedEvents[event.id] == event.name, "Unexpected weather event")
+	local expected = assert(expectedEvents[event.id], "Unexpected weather event")
+	assert(event.name == expected.name and event.weight == expected.weight, event.id)
+	for _, modifier in modifiers do
+		assert(event[modifier.field] == expected[modifier.field], event.id .. " catalog " .. modifier.field)
+		assert(
+			modifier.helper(event.id) == (expected[modifier.field] or modifier.neutral),
+			event.id .. " helper " .. modifier.field
+		)
+	end
 	expectedEvents[event.id] = nil
 	assert(type(event.description) == "string" and #event.description > 0, "Missing event description")
-	assert(typeof(event.color) == "Color3" and event.weight > 0 and event.weight < math.huge, "Invalid event data")
+	assert(typeof(event.color) == "Color3", "Invalid event color")
 end
 assert(events.getEvent(nil) == nil and events.getEvent("unknown") == nil, "Invalid event lookup")
+for _, modifier in modifiers do
+	assert(modifier.helper(nil) == modifier.neutral and modifier.helper("unknown") == modifier.neutral, modifier.field)
+end
 
 -- Exercise the floor with a low-income Boba fixture because every live price exceeds $10.
 local lowIncomeSource, replaced = string.gsub(catalogSource, "baseIncome = baseIncome,", "baseIncome = 0.5,", 1)

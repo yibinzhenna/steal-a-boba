@@ -1,6 +1,7 @@
 --!strict
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type StateService = typeof(require(script.Parent.PlayerStateService))
@@ -144,9 +145,9 @@ function BaseService.depositState(state: PlayerState, slot: number)
 	playerState.recalcStats(state)
 end
 
-function BaseService.accrueIncome(state: PlayerState, seconds: number)
+function BaseService.accrueIncome(state: PlayerState, seconds: number, eventId: string?)
 	-- Earnings accumulate in a pending bank until the player collects whole cash.
-	state.pendingCash += state.incomePerSec * seconds
+	state.pendingCash += state.incomePerSec * EventCatalog.getIncomeMultiplier(eventId) * seconds
 end
 
 function BaseService.formatPendingCash(pendingCash: number): (string, boolean)
@@ -498,6 +499,7 @@ function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
 		playerState.sendToast(player, "Choose which Boba to sell.", "warning")
 		return
 	end
+	price *= EventCatalog.getSellMultiplier(playerState.getActiveEvent())
 	state.cash += price
 	playerState.recalcStats(state)
 	if mode == "carried" then
@@ -584,7 +586,8 @@ function BaseService.shakeBobas(player: Player, payload: { [string]: unknown }, 
 	end
 
 	local roll = if rng then rng() elseif shakeRng then shakeRng() else math.random()
-	local success = roll < catalog.getShakeSuccessChance(selection.count)
+	local bonus = EventCatalog.getShakeBonus(playerState.getActiveEvent())
+	local success = roll < math.min(1, catalog.getShakeSuccessChance(selection.count) + bonus)
 	local result = if success then nextMutation.id else mutation.id
 	for index = #state.pedestals, 1, -1 do
 		local slot = state.pedestals[index].slot
@@ -803,10 +806,11 @@ function BaseService.init(
 				continue
 			end
 			lastTick += seconds
+			local activeEvent = playerState.getActiveEvent()
 			for _, player in players:GetPlayers() do
 				local state = playerState.getState(player)
 				if state and playerState.isReady(player) then
-					BaseService.accrueIncome(state, seconds)
+					BaseService.accrueIncome(state, seconds, activeEvent)
 					updatePendingCashSign(getOwnedBase(player, state.baseId), state.pendingCash)
 				end
 			end

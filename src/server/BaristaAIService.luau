@@ -1,6 +1,8 @@
 --!strict
 
-local GearCatalog = require(game:GetService("ReplicatedStorage").Shared.GearCatalog)
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
+local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 
 local bat = GearCatalog.getGear("BobaStrawBat")
 local trap = GearCatalog.getGear("TapiocaTrap")
@@ -11,7 +13,7 @@ type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type StateService = typeof(require(script.Parent.PlayerStateService))
 type Runway = typeof(require(script.Parent.RunwayService))
 
-type Carrier = { player: Player, position: Vector3, carrying: boolean, originZoneId: string? }
+type Carrier = { player: Player, position: Vector3, carrying: boolean, originZoneId: string?, pickupId: string }
 type Zone = { id: string, position: Vector3, minZ: number?, maxZ: number? }
 type BaristaState = "sleeping" | "chasing" | "returning"
 type FreezeEffect = "stunned" | "trapped"
@@ -43,6 +45,8 @@ type Barista = {
 	walkSpeed: number,
 	lastBonkAt: number?,
 	wakeUntil: number?,
+	target: Carrier?,
+	givenUp: { [Player]: string },
 	strideJoints: StrideJoints?,
 	stridePhase: number,
 }
@@ -97,13 +101,23 @@ function BaristaAIService.chaseSpeed(walkSpeed: number): number
 	return walkSpeed * CHASE_SPEED_MULTIPLIER
 end
 
-function BaristaAIService.decideTarget(baristaZone: Zone, carriers: { Carrier }, safeZoneZ: number): (Carrier?, number)
+function BaristaAIService.decideTarget(
+	baristaZone: Zone,
+	carriers: { Carrier },
+	safeZoneZ: number,
+	giveUpDistance: number?,
+	givenUp: { [Player]: string }?
+): (Carrier?, number)
 	local nearest: Carrier?
 	local minDistance = math.huge
 	local minZ, maxZ = baristaZone.minZ, baristaZone.maxZ
 	for _, carrier in carriers do
 		local z = carrier.position.Z
-		if not carrier.carrying or not playerState.isOnRunway(z, safeZoneZ) then
+		if
+			not carrier.carrying
+			or not playerState.isOnRunway(z, safeZoneZ)
+			or (givenUp and givenUp[carrier.player] == carrier.pickupId)
+		then
 			continue
 		end
 		local inZone = if carrier.originZoneId ~= nil
@@ -111,12 +125,46 @@ function BaristaAIService.decideTarget(baristaZone: Zone, carriers: { Carrier },
 			else minZ ~= nil and maxZ ~= nil and z > minZ and z <= maxZ
 		if inZone then
 			local distance = (carrier.position - baristaZone.position).Magnitude
-			if distance < minDistance then
+			if distance < minDistance and (not giveUpDistance or distance <= giveUpDistance) then
 				nearest, minDistance = carrier, distance
 			end
 		end
 	end
 	return nearest, minDistance
+end
+
+local function targetForBarista(
+	barista: Barista,
+	carriers: { Carrier },
+	carriersByPlayer: { [Player]: Carrier },
+	safeZoneZ: number,
+	giveUpDistance: number?
+): (Carrier?, number)
+	for player, pickupId in barista.givenUp do
+		local current = carriersByPlayer[player]
+		if not current or not current.carrying or current.pickupId ~= pickupId then
+			barista.givenUp[player] = nil
+		end
+	end
+
+	local previous = barista.target
+	if giveUpDistance and previous then
+		local current = carriersByPlayer[previous.player]
+		if
+			current
+			and current.carrying
+			and current.pickupId == previous.pickupId
+			and playerState.isOnRunway(current.position.Z, safeZoneZ)
+		then
+			local distance = (current.position - barista.zone.position).Magnitude
+			if distance <= giveUpDistance then
+				return current, distance
+			end
+			barista.givenUp[current.player] = current.pickupId
+			return nil, math.huge
+		end
+	end
+	return BaristaAIService.decideTarget(barista.zone, carriers, safeZoneZ, giveUpDistance, barista.givenUp)
 end
 
 function BaristaAIService.canContactBonk(distance: number, now: number, lastBonkAt: number?): boolean
@@ -455,6 +503,7 @@ local function spawnBarista(zone: Instance, index: number, template: Model, fold
 		homeCFrame = homeCFrame,
 		walkSpeed = speed,
 		lastBonkAt = nil,
+		givenUp = {},
 		strideJoints = if rigged then cacheStrideJoints(model) else nil,
 		stridePhase = 0,
 	}
@@ -538,6 +587,7 @@ function BaristaAIService.init(
 
 	local elapsed = 0
 	local carriers: { Carrier } = {}
+	local carriersByPlayer: { [Player]: Carrier } = {}
 	local chaseTime: { [Player]: number } = {}
 	runService.Heartbeat:Connect(function(delta)
 		elapsed += delta
@@ -553,7 +603,9 @@ function BaristaAIService.init(
 		local step = elapsed
 		elapsed = 0
 		local safeZoneZ = playerState.getSafeZoneZ(map)
+		local giveUpDistance = EventCatalog.getFogGiveUpDistance(playerState.getActiveEvent())
 		table.clear(carriers)
+		table.clear(carriersByPlayer)
 		table.clear(chaseTime)
 		for _, player in players:GetPlayers() do
 			local state = playerState.getState(player)
@@ -561,12 +613,15 @@ function BaristaAIService.init(
 			local root = carried and playerState.getLivingRoot(player)
 			if carried and root then
 				local boba = catalog.getBoba(carried.bobaId)
-				table.insert(carriers, {
+				local carrier: Carrier = {
 					player = player,
 					position = root.Position,
 					carrying = true,
 					originZoneId = boba and boba.zoneId,
-				})
+					pickupId = carried.pickupId,
+				}
+				table.insert(carriers, carrier)
+				carriersByPlayer[player] = carrier
 			end
 		end
 		for _, barista in baristas do
@@ -585,7 +640,7 @@ function BaristaAIService.init(
 			if updateFreeze(barista, now) then
 				continue
 			end
-			local target, distance = BaristaAIService.decideTarget(barista.zone, carriers, safeZoneZ)
+			local target, distance = targetForBarista(barista, carriers, carriersByPlayer, safeZoneZ, giveUpDistance)
 			if target and BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt) then
 				if runway.dropCarriedBoba(target.player, "barista", CFrame.new(target.position), BONK_COOLDOWN) then
 					barista.lastBonkAt = now
@@ -594,6 +649,7 @@ function BaristaAIService.init(
 					target = nil
 				end
 			end
+			barista.target = target
 			if target then
 				local speed = BaristaAIService.chaseSpeed(barista.walkSpeed)
 				if barista.state == "sleeping" then

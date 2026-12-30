@@ -12,8 +12,8 @@ local Tuning = table.freeze({
 	durationSeconds = 60,
 	fizzyChance = 0.25,
 	frostyChance = 0.35,
-	spicyChaseSeconds = 10,
-	spicyChance = 0.5,
+	spicyChaseSeconds = 15,
+	spicyChance = 0.15,
 	stormChance = 0.35,
 })
 

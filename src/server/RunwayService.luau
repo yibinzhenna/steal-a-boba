@@ -1,5 +1,6 @@
 --!strict
 
+local EventCatalog = require(game:GetService("ReplicatedStorage").Shared.EventCatalog)
 local EventService = require(script.Parent.EventService)
 
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
@@ -115,12 +116,13 @@ function RunwayService.pickBoba(zoneId: string, isRushHour: boolean, rng: Rng): 
 	return bobas[weightedIndex(weights, rng)]
 end
 
-function RunwayService.pickMutation(isRushHour: boolean, rng: Rng): Mutation
+function RunwayService.pickMutation(isRushHour: boolean, rng: Rng, eventId: string?): Mutation
 	local weights = MUTATION_WEIGHTS
-	if isRushHour then
+	local multiplier = if isRushHour then 3 else EventCatalog.getMutationWeightMultiplier(eventId)
+	if multiplier ~= 1 then
 		weights = table.clone(weights)
 		for index = 2, #weights do
-			weights[index] *= 3
+			weights[index] *= multiplier
 		end
 	end
 	return catalog.Mutations[weightedIndex(weights, rng)]
@@ -483,6 +485,20 @@ local function padTop(pad: BasePart): CFrame
 	return pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0)
 end
 
+local function spawnFreshPickup(zone: Zone, pad: BasePart, isRushHour: boolean, replacement: Pickup?): Pickup?
+	local boba = RunwayService.pickBoba(zone.id, isRushHour, math.random)
+	if not boba then
+		return nil
+	end
+	local eventId = weather.getState()
+	local mutation = RunwayService.pickMutation(isRushHour, math.random, eventId)
+	local pickup = spawnPickup(zone, boba.id, mutation.id, padTop(pad), pad, replacement)
+	if pickup and weather.rollFizzy() then
+		RunwayService.awardPickupEffect(pickup.carrying.pickupId, "Fizzy")
+	end
+	return pickup
+end
+
 local function fillZones(isRushHour: boolean)
 	for _, zone in zones do
 		local count = zonePopulation(zone)
@@ -491,16 +507,8 @@ local function fillZones(isRushHour: boolean)
 			if count >= cap then
 				break
 			end
-			if isUsablePad(zone, pad) and not pickupOnPad(pad) then
-				local boba = RunwayService.pickBoba(zone.id, isRushHour, math.random)
-				local mutation = RunwayService.pickMutation(isRushHour, math.random)
-				local pickup = boba and spawnPickup(zone, boba.id, mutation.id, padTop(pad), pad)
-				if pickup then
-					count += 1
-					if weather.rollFizzy() then
-						RunwayService.awardPickupEffect(pickup.carrying.pickupId, "Fizzy")
-					end
-				end
+			if isUsablePad(zone, pad) and not pickupOnPad(pad) and spawnFreshPickup(zone, pad, isRushHour) then
+				count += 1
 			end
 		end
 	end
@@ -821,6 +829,8 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	if not state or not playerState.isReady(player) or not character or not root then
 		return
 	end
+	-- Meteor Shower may replace this pickup when the event window opens.
+	weather.update()
 	local pickup = findPickup(payload)
 	if
 		not pickup
@@ -837,7 +847,6 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 		return
 	end
 
-	weather.update()
 	pickup.claimed = true
 	local carrying = pickup.carrying
 	local model = RunwayService.cloneBoba(carrying.bobaId, carrying.mutation)
@@ -1210,6 +1219,28 @@ function RunwayService.init(
 			for id, pickup in pickups do
 				if isLivePickup(pickup) and not pickup.carrying.effect and weather.rollFizzy() then
 					RunwayService.awardPickupEffect(id, "Fizzy")
+				end
+			end
+		end,
+	})
+	weather.registerHooks("WindyDay", {
+		onStart = playerState.applyAllWalkSpeeds,
+		onEnd = playerState.applyAllWalkSpeeds,
+	})
+	weather.registerHooks("MeteorShower", {
+		onStart = function()
+			for _, zone in zones do
+				for _, pad in zone.pads do
+					local pickup = pickupOnPad(pad)
+					if
+						pickup
+						and isUsablePad(zone, pad)
+						and isLivePickup(pickup)
+						and pickup.carrying.mutation == "Normal"
+						and not pickup.carrying.effect
+					then
+						spawnFreshPickup(zone, pad, false, pickup)
+					end
 				end
 			end
 		end,
