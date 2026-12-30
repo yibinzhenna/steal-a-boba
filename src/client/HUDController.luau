@@ -11,13 +11,14 @@ local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local Theme = require(script.Parent.UITheme)
 local GearModal = require(script.Parent.GearModal)
 local IndexModal = require(script.Parent.IndexModal)
+local InventoryModal = require(script.Parent.InventoryModal)
 local RebirthModal = require(script.Parent.RebirthModal)
 local SellModal = require(script.Parent.SellModal)
 local ShakerModal = require(script.Parent.ShakerModal)
 local ShopModal = require(script.Parent.ShopModal)
 local palette = Theme.Palette
 
-type Deps = {
+type Deps = InventoryModal.Requests & {
 	playerGui: PlayerGui,
 	initial: Theme.Snapshot,
 	isInSafeZone: () -> boolean,
@@ -25,7 +26,6 @@ type Deps = {
 	requestRebirth: () -> (),
 	requestBuyGear: (GearModal.Payload) -> (),
 	requestEquipGear: (GearModal.Payload) -> (),
-	requestSell: (SellModal.Payload) -> (),
 	requestShake: (ShakerModal.Payload) -> (),
 	initialShakeEnabled: boolean,
 	setShakeEnabled: (boolean) -> (),
@@ -136,10 +136,6 @@ function HUDController.start(deps: Deps)
 	local messages = layer(gui, "Messages", 4)
 
 	local menuArea = layer(gui, "MenuArea", 3)
-	local menu = Instance.new("UIListLayout")
-	menu.VerticalAlignment = Enum.VerticalAlignment.Center
-	menu.SortOrder = Enum.SortOrder.LayoutOrder
-	menu.Parent = menuArea
 
 	local footer = layer(hud, "Footer", 1)
 	footer.AnchorPoint = Vector2.new(0, 1)
@@ -325,6 +321,7 @@ function HUDController.start(deps: Deps)
 	shopDismiss.Size = UDim2.fromOffset(144, Theme.MinTouchTarget)
 	local shop: Modal = { root = shopRoot, close = shopClose, update = function() end }
 	local indexModal = IndexModal.create(modalLayer)
+	local inventory = InventoryModal.create(modalLayer, deps)
 	local rebirth = RebirthModal.create(modalLayer, deps.requestRebirth)
 	local codesRoot, _, codesContent, codesClose = Theme.modal(modalLayer, "Codes", palette.codes, 340, 156)
 	local codesMessage = Theme.label(codesContent, "Codes coming soon!", 26)
@@ -460,11 +457,10 @@ function HUDController.start(deps: Deps)
 			then math.max(Theme.thumbstickHeight(size), Theme.JumpZone.height, Theme.BackpackZone.height) + 8
 			else 10
 		footer.Position = UDim2.new(0, 12, 1, -controlBottom)
-		local touchStackHeight = 5 * Theme.MinTouchTarget
-		local compactTouchStack = touch and not phone and size.Y - controlBottom - 132 - 20 < touchStackHeight + 28
-		local speedHeight = if phone or compactTouchStack then 44 else 46
-		local cashHeight = if phone then 34 elseif compactTouchStack then 47 else 52
-		local incomeHeight = if phone then 22 elseif compactTouchStack then 27 else 30
+		local compactStats = touch and not phone and size.Y - controlBottom < 400
+		local speedHeight = if phone or compactStats then 44 else 46
+		local cashHeight = if phone then 34 elseif compactStats then 47 else 52
+		local incomeHeight = if phone then 22 elseif compactStats then 27 else 30
 		local footerHeight = speedHeight + cashHeight + incomeHeight + 4
 		local hitSize = if touch then Theme.MinTouchTarget else 30
 		footer.Size = UDim2.new(1, -24, 0, footerHeight)
@@ -498,37 +494,84 @@ function HUDController.start(deps: Deps)
 		income.Position = UDim2.fromOffset(0, speedHeight + cashHeight + 4)
 		income.Size = UDim2.new(1, 0, 0, incomeHeight)
 		incomeLimit.MaxTextSize = if portrait then 19 elseif phone then 20 else 24
-		local bannerHeight = if compactLandscape then 24 else Theme.BannerHeight
-		local toastHeight = if compactLandscape then 29 else Theme.ToastHeight
+		local compactMessages = compactLandscape or (portrait and chaseClearance > 0)
+		local bannerHeight = if compactMessages then 24 else Theme.BannerHeight
+		local toastHeight = if compactMessages then 29 else Theme.ToastHeight
 		local messageWidth = if phone and not portrait then math.min(410, size.X - 304) else size.X - 24
-		local menuTop = if portrait then chaseClearance + 7 elseif phone then 7 elseif compactTouchStack then 2 else 12
-		local menuBottomGap = if compactTouchStack then 2 else 8
-		local menuHeight = size.Y - controlBottom - footerHeight - menuTop - menuBottomGap
-		menuArea.Position = UDim2.fromOffset(if phone then 10 else 12, menuTop)
-		menuArea.Size = if phone then UDim2.new(1, -20, 0, 48) else UDim2.fromOffset(92, menuHeight)
-		menu.Parent = if phone then nil else menuArea
-		menu.Padding = UDim.new(
-			0,
-			if compactTouchStack then math.clamp(math.floor((menuHeight - touchStackHeight) / 4), 0, 7) else 7
-		)
-		for index, button in menuButtons do
-			if phone then
-				local buttonWidth = if portrait then math.floor((size.X - 52) / 5) else 62
-				local step = buttonWidth + 8
-				local x = if portrait or index <= 3
-					then (index - 1) * step
-					else size.X - 20 - buttonWidth - (5 - index) * step
+		local gridButtonHeight = if phone or touch then Theme.MinTouchTarget else 38
+		local gridHeight = 2 * gridButtonHeight + Theme.MenuGap
+		local footerTop = size.Y - controlBottom - footerHeight
+		-- Portrait reserves space below the grid for messages and the scrollable modal.
+		-- Landscape uses the split row when the grid would crowd the footer or center controls.
+		local topLeft, bottomRight = GuiService:GetGuiInset()
+		local grid = not phone
+			or (portrait and size.X >= Theme.MenuGutter and size.Y >= 540 and footerTop >= 274)
+			or (
+				compactLandscape
+				and footerTop >= gridHeight + 20
+				and size.X >= 2 * Theme.MenuGutter + 336 + math.abs(topLeft.X - bottomRight.X)
+			)
+		local sideGrid = grid and not portrait
+		modalLayer:SetAttribute("SideMenu", sideGrid)
+		local menuTop = if portrait
+			then chaseClearance + (if compactMessages then 1 else 7)
+			elseif grid then math.max(7, (12 + footerTop - 8 - gridHeight) / 2)
+			else 7
+		-- On short tablets the centered chase badge can reach the top row of the grid.
+		if
+			not phone
+			and chaseClearance > 0
+			and size.X - math.abs(topLeft.X - bottomRight.X) < 2 * Theme.MenuGutter + 336
+		then
+			menuTop = math.max(menuTop, math.min(chaseClearance - 3, footerTop - gridHeight - 1))
+		end
+		local menuHeight = if grid then gridHeight else 48
+		menuArea.Position = UDim2.fromOffset(if grid then 12 else 10, menuTop)
+		menuArea.Size = if grid
+			then UDim2.fromOffset(Theme.MenuGridWidth, menuHeight)
+			else UDim2.new(1, -20, 0, menuHeight)
+		local menuEdge = Theme.MenuGutter
+		if grid then
+			for index, button in menuButtons do
+				local column = (index - 1) % 3
+				local row = math.floor((index - 1) / 3)
+				button.Position = UDim2.fromOffset(
+					column * (Theme.MenuButtonWidth + Theme.MenuGap),
+					row * (gridButtonHeight + Theme.MenuGap)
+				)
+				button.Size = UDim2.fromOffset(Theme.MenuButtonWidth, gridButtonHeight)
+			end
+		else
+			local buttonCount = #menuButtons
+			local menuGaps = math.max(1, buttonCount - 1)
+			local leftGroupCount = math.ceil(buttonCount / 2)
+			local portraitGap =
+				math.clamp(math.floor((size.X - 20 - buttonCount * Theme.MinTouchTarget) / menuGaps), 0, 8)
+			local buttonWidth = if portrait
+				then math.max(Theme.MinTouchTarget, math.floor((size.X - 20 - menuGaps * portraitGap) / buttonCount))
+				else 62
+			local step = buttonWidth + (if portrait then portraitGap else 8)
+			menuEdge = 10 + (leftGroupCount - 1) * step + buttonWidth
+			for index, button in menuButtons do
+				-- Preserve the existing phone row order.
+				local slot = if index == 2 then 3 elseif index == 3 then 2 else index
+				local x = if portrait or slot <= leftGroupCount
+					then (slot - 1) * step
+					else size.X - 20 - buttonWidth - (buttonCount - slot) * step
 				button.Position = UDim2.fromOffset(x, 0)
 				button.Size = UDim2.fromOffset(buttonWidth, 48)
-			else
-				button.Position = UDim2.fromOffset(0, 0)
-				button.Size = UDim2.fromOffset(92, if touch then Theme.MinTouchTarget else 38)
 			end
 		end
 		local messageTop = if portrait
-			then chaseClearance + 62
+			then menuTop + menuHeight + (if compactMessages then 3 else 7)
 			elseif phone then math.max(chaseClearance, 56)
 			else chaseClearance
+		local function gridMessageWidth(top: number, height: number, width: number): number
+			if sideGrid and top < menuTop + menuHeight + 4 and top + height > menuTop - 9 then
+				return math.max(1, math.min(width, size.X - 2 * menuEdge))
+			end
+			return width
+		end
 		-- Compact landscape needs the center lane for Drop while carrying.
 		local slotClear = active == nil and not (compactLandscape and (snapshot.carrying or chaseClearance > 0))
 		if not slotClear and rush.Visible then
@@ -547,60 +590,46 @@ function HUDController.start(deps: Deps)
 		local rushHeight = RUSH_HEIGHT
 		local titleHeight = 34
 		if compactLandscape then
-			-- Center the banner in the gap between the two groups of menu buttons.
-			local rebirthButton = menuButtons[3]
-			local menuEdge = menuArea.Position.X.Offset + rebirthButton.Position.X.Offset + rebirthButton.Size.X.Offset
 			rushWidth = size.X - 2 * menuEdge
+		end
+		if compactMessages then
 			rushHeight = 46
 			titleHeight = 20
 		end
+		local rushTop = if compactLandscape then 5 else messageTop + 5
+		rushWidth = gridMessageWidth(rushTop, rushHeight * RUSH_POP_SCALE, rushWidth)
 		rushTitle.Size = UDim2.new(1, 0, 0, titleHeight)
 		rushSubtitle.Position = UDim2.fromOffset(0, titleHeight)
 		rushSubtitle.Size = UDim2.new(1, 0, 0, rushHeight - titleHeight)
 		rush.Size = UDim2.fromOffset(math.min(436, (rushWidth - 8) / RUSH_POP_SCALE), rushHeight)
-		rush.Position = UDim2.new(0.5, 0, 0, if compactLandscape then 5 else messageTop + 5)
+		rush.Position = UDim2.new(0.5, 0, 0, rushTop)
 		if rush.Visible and not compactLandscape then
-			messageTop += math.ceil(RUSH_HEIGHT * RUSH_POP_SCALE) + 8
+			messageTop += math.ceil(rushHeight * RUSH_POP_SCALE) + 8
 		end
-		local bannerTop = messageTop + 3
-		local buttonHeight = if touch then Theme.MinTouchTarget else 38
-		local stackHeight = 5 * buttonHeight + 4 * menu.Padding.Offset
-		local stackTop = menuTop + (menuHeight - stackHeight) / 2
-		local bannerBottom = bannerTop + bannerHeight + 4
-		local bannerReachesMenu = size.X * 0.07 < 108
-		if not phone and bannerReachesMenu and bannerTop <= stackTop and bannerBottom > stackTop then
-			local roomBelow = menuTop + menuHeight - bannerBottom
-			if roomBelow >= 5 * buttonHeight then
-				local padding = math.min(menu.Padding.Offset, math.floor((roomBelow - 5 * buttonHeight) / 4))
-				menu.Padding = UDim.new(0, padding)
-				stackHeight = 5 * buttonHeight + 4 * padding
-				stackTop = menuTop + (menuHeight - stackHeight) / 2
-				-- Moving the top of the menu area moves its centered stack half as far.
-				local menuShift = math.max(0, 2 * (bannerBottom - stackTop))
-				menuArea.Position = UDim2.fromOffset(12, menuTop + menuShift)
-				menuArea.Size = UDim2.fromOffset(92, menuHeight - menuShift)
-				stackTop += menuShift / 2
-			end
-		end
-		local bannerBesideMenu = bannerTop < stackTop + stackHeight and bannerBottom > stackTop
-		local speedTop = size.Y - controlBottom - footerHeight
+		local bannerGap = if portrait and compactMessages then 2 else 3
+		local messageGap = if portrait and compactMessages then 4 else Theme.MessageGap
+		local bannerTop = messageTop + bannerGap
 		local speedLaneWidth = size.X - 2 * (12 + speedRow.Size.X.Offset + 4)
 		local function landscapeMessageWidth(top: number, height: number): number
-			if compactLandscape and top < speedTop + speedHeight and top + height > speedTop then
+			if compactLandscape and top < footerTop + speedHeight and top + height > footerTop then
 				return math.min(messageWidth, speedLaneWidth)
 			end
 			return messageWidth
 		end
 		banner.Size = if phone
 			then UDim2.fromOffset(landscapeMessageWidth(bannerTop, bannerHeight), bannerHeight)
-			elseif bannerBesideMenu then UDim2.fromOffset(math.min(size.X * 0.86, size.X - 216), bannerHeight)
-			else UDim2.new(0.86, 0, 0, bannerHeight)
+			else UDim2.new(gridMessageWidth(bannerTop, bannerHeight, size.X * 0.86) / size.X, 0, 0, bannerHeight)
 		banner.Position = UDim2.new(0.5, 0, 0, bannerTop)
-		local toastTop = if banner.Visible then 3 + bannerHeight + Theme.MessageGap else Theme.MessageGap
+		local toastTop = if banner.Visible then bannerGap + bannerHeight + messageGap else messageGap
 		local toastAtBottom = compactLandscape and active ~= nil
 		toast.Size = if phone
 			then UDim2.fromOffset(landscapeMessageWidth(toastTop + messageTop, toastHeight), toastHeight)
-			else UDim2.new(0.68, 0, 0, toastHeight)
+			else UDim2.new(
+				gridMessageWidth(messageTop + toastTop, toastHeight, size.X * 0.68) / size.X,
+				0,
+				0,
+				toastHeight
+			)
 		toast.Position = if toastAtBottom
 			then UDim2.new(0.5, 0, 1, -toastHeight - 8)
 			else UDim2.new(0.5, 0, 0, messageTop + toastTop)
@@ -617,7 +646,10 @@ function HUDController.start(deps: Deps)
 		revealCash.Position = UDim2.fromOffset(0, revealTitleHeight)
 		revealCash.Size = UDim2.new(1, 0, 0, revealCashHeight)
 		reveal.Position = UDim2.new(0.5, 0, 0, revealTop)
-		reveal.Size = UDim2.fromOffset(math.min(500, math.max(1, size.X - 24) / REVEAL_POP_SCALE), revealHeight)
+		reveal.Size = UDim2.fromOffset(
+			math.min(500, gridMessageWidth(revealTop, revealHeight * REVEAL_POP_SCALE, size.X - 24) / REVEAL_POP_SCALE),
+			revealHeight
+		)
 		local modalTop = if portrait or (not phone and chaseClearance > 0)
 			then messageTop + toastTop + toastHeight + 2
 			elseif phone then 56
@@ -683,6 +715,8 @@ function HUDController.start(deps: Deps)
 			active.root.Visible = false
 			if active == shaker then
 				shaker.clearSelection()
+			elseif active == inventory then
+				inventory.resetSell()
 			end
 			active = nil
 		end
@@ -734,13 +768,14 @@ function HUDController.start(deps: Deps)
 	end
 
 	bindModal("Shop", 1, palette.shop, shop)
-	local indexBadge = Theme.badge(bindModal("Index", 2, palette.index, indexModal))
+	bindModal("Inventory", 2, palette.inventory, inventory)
+	local indexBadge = Theme.badge(bindModal("Index", 3, palette.index, indexModal))
 	indexBadge.Size = UDim2.fromOffset(20, 20)
 	indexBadge.Position = UDim2.new(1, 5, 0, -5)
 	badge = indexBadge
-	bindModal("Rebirth", 3, palette.rebirth, rebirth)
-	bindModal("Codes", 4, palette.codes, codes)
-	bindModal("Settings", 5, palette.settings, settings)
+	bindModal("Rebirth", 4, palette.rebirth, rebirth)
+	bindModal("Codes", 5, palette.codes, codes)
+	bindModal("Settings", 6, palette.settings, settings)
 	shopDismiss.Activated:Connect(closeModal)
 	modals.GearShop = gearShop
 	gearShop.close.Activated:Connect(closeModal)
@@ -774,7 +809,6 @@ function HUDController.start(deps: Deps)
 		escape:Disconnect()
 		tutorialPosition:Disconnect()
 		insetChanged:Disconnect()
-		menu:Destroy()
 		if toastTimer then
 			task.cancel(toastTimer)
 		end

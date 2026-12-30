@@ -3,6 +3,15 @@
 export type Discoveries = { [string]: { [string]: boolean } }
 export type CarriedBoba = { bobaId: string, mutation: string, effect: string? }
 export type PedestalBoba = CarriedBoba & { slot: number }
+export type OwnedBoba = CarriedBoba & {
+	uid: number,
+	level: number,
+	xp: number,
+	xpToNext: number,
+	sellPrice: number,
+	incomePerSec: number,
+}
+export type EquippedBoba = OwnedBoba & { slot: number }
 export type SettingKey = "cameraShake" | "gearVisible"
 export type Settings = { cameraShake: boolean, gearVisible: boolean }
 export type SettingPayload = { key: SettingKey, value: boolean }
@@ -25,6 +34,9 @@ export type Snapshot = {
 	baseIndex: number?,
 	pedestals: { [number]: boolean },
 	pedestalBobas: { PedestalBoba },
+	equippedBobas: { EquippedBoba },
+	storage: { OwnedBoba },
+	storageCap: number,
 	unlockedZone: number,
 	trapCharges: number,
 	ownedGear: { [string]: boolean },
@@ -64,6 +76,7 @@ Theme.Palette = table.freeze({
 	outline = rgb(12, 14, 23),
 	shop = rgb(74, 205, 65),
 	index = rgb(64, 176, 251),
+	inventory = rgb(20, 167, 151),
 	rebirth = rgb(255, 190, 53),
 	codes = rgb(93, 112, 147),
 	settings = rgb(113, 82, 170),
@@ -80,7 +93,10 @@ Theme.Font = (Enum.Font :: any).FredokaOne or Enum.Font.GothamBlack
 Theme.MinTouchTarget = 44
 Theme.PhoneWidth = 550
 Theme.PhoneHeight = 480
-Theme.MenuGutter = 129
+Theme.MenuButtonWidth = 92
+Theme.MenuGap = 8
+Theme.MenuGridWidth = 3 * Theme.MenuButtonWidth + 2 * Theme.MenuGap
+Theme.MenuGutter = 12 + Theme.MenuGridWidth + 17
 Theme.BannerHeight = 35
 Theme.ToastHeight = 38
 Theme.MessageGap = 7
@@ -512,7 +528,7 @@ function Theme.modal(
 			content.CanvasPosition = Vector2.zero
 			wasPhone = phone
 		end
-		local left = if phone then 8 else Theme.MenuGutter
+		local left = if parent:GetAttribute("SideMenu") or not phone then Theme.MenuGutter else 8
 		local headerHeight = if phone then 52 else 66
 		local bodyWidth = math.max(1, math.min(width, available.X - left - 8))
 		local targetHeight = if phone then math.max(preferredHeight, headerHeight + 10 + 150) else preferredHeight
@@ -526,6 +542,7 @@ function Theme.modal(
 		body.Position = UDim2.fromOffset(math.max(available.X / 2, left + bodyWidth / 2), available.Y / 2)
 	end
 	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+	parent:GetAttributeChangedSignal("SideMenu"):Connect(resize)
 	root:GetAttributeChangedSignal("PreferredHeight"):Connect(function()
 		local value = root:GetAttribute("PreferredHeight")
 		preferredHeight = if type(value) == "number" then value else height
