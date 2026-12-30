@@ -32,7 +32,7 @@ type ShakeSelection = {
 	effect: string?,
 }
 
-local BASE_COUNT = 8
+local BASE_COUNT = 6
 local SLOT_COUNT = 10
 local DEPOSIT_DISTANCE = 20
 local PLACE_DISTANCE = 10

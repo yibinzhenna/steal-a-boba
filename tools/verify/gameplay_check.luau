@@ -382,7 +382,7 @@ local safeZone = make("Folder", "SafeZone", map)
 local line = part("SafeZoneLine", safeZone, 0, 0, boundary - 1)
 line:SetAttribute("SafeZoneZ", boundary)
 local bases = make("Folder", "Bases", map)
-for index = 1, 8 do
+for index = 1, 6 do
 	local base = make("Model", "Base_" .. index, bases)
 	part("SpawnPoint", base, index * 26, 0, -40)
 	part("CollectZone", base, index * 26, 0, -36)
@@ -396,7 +396,14 @@ for index = 1, 8 do
 end
 
 bases.Base_4.Pedestals.Pedestal_2.SlotAnchor:Destroy()
-bases.Base_8.CollectZone:Destroy()
+bases.Base_6.CollectZone:Destroy()
+do
+	local leftover = make("Model", "Base_7", bases)
+	part("CollectZone", leftover, 7 * 26, 0, -36)
+	local pedestal = make("Folder", "Pedestal_1", make("Folder", "Pedestals", leftover))
+	part("SlotAnchor", pedestal, 7 * 26 + 1, 1, -42)
+	make("TextLabel", "OwnerLabel", leftover).Text = "OPEN CAFE"
+end
 
 local studioPlacePrompt = make("ProximityPrompt", "PlacePrompt", bases.Base_1.Pedestals.Pedestal_5.SlotAnchor)
 local studioPendingSign = make("BillboardGui", "PendingCashSign", bases.Base_2.CollectZone)
@@ -590,8 +597,8 @@ local function checkPlacePrompts(base: any, enabled: boolean)
 	end
 end
 
-for _, base in bases:GetChildren() do
-	checkPlacePrompts(base, false)
+for index = 1, 6 do
+	checkPlacePrompts(bases["Base_" .. index], false)
 end
 expect(studioPlacePrompt.Triggered:ListenerCount() == 1, "The Studio PlacePrompt is reused and wired once")
 
@@ -746,7 +753,7 @@ local function makePlayer(index: number): any
 	return player
 end
 
-for index = 1, 9 do
+for index = 1, 7 do
 	local player = makePlayer(index)
 	local state = State.addPlayer(player)
 	if index == 2 then
@@ -755,13 +762,20 @@ for index = 1, 9 do
 	Base.assignPlayer(player, state)
 	local snapshot = State.getSnapshot(player)
 	expect(snapshot.cashPerSecond == 0 and snapshot.cashPerSecond == snapshot.incomePerSec, "Join reports zero income")
-	if index <= 8 then
+	if index <= 6 then
 		expect(state.baseId == "Base_" .. index, "Lowest free base assigned in order")
 		checkPlacePrompts(bases[state.baseId], true)
 	else
-		reject(state.baseId, "ninth player has no base")
+		reject(state.baseId, "seventh player has no base")
 		expect(toasts[player] == "All cafe bases are occupied.", "Unassigned player received toast")
 	end
+end
+do
+	local leftover = bases.Base_7
+	expect(leftover.OwnerLabel.Text == "OPEN CAFE", "Leftover base owner label is untouched")
+	expect(leftover.CollectZone.Touched:ListenerCount() == 0, "Leftover base has no collection handler")
+	reject(leftover:FindFirstChild("PendingCashSign", true), "leftover base has no pending cash sign")
+	reject(leftover:FindFirstChild("PlacePrompt", true), "leftover base has no place prompt")
 end
 expect(
 	studioPendingSign.Parent == bases.Base_2.CollectZone
@@ -770,9 +784,9 @@ expect(
 		and studioPendingSign:FindFirstChildOfClass("TextLabel").Text == "COLLECT $1",
 	"Claim reuses an existing sign and shows starting pending cash"
 )
-reject(bases.Base_8:FindFirstChild("PendingCashSign", true), "claim without a Collect Zone creates no sign")
+reject(bases.Base_6:FindFirstChild("PendingCashSign", true), "claim without a Collect Zone creates no sign")
 do
-	local withoutZone = players[8]
+	local withoutZone = players[6]
 	local state = State.getState(withoutZone)
 	state.pendingCash = 2.5
 	Base.collectCash(withoutZone)
@@ -791,8 +805,8 @@ reject(studioPendingSign.Parent, "released base no longer displays its pending c
 State.removePlayer(released)
 table.remove(players, 2)
 reject(State.getState(released), "player state removed")
-Base.assignPlayer(players[8], State.getState(players[8]))
-expect(State.getState(players[8]).baseId == "Base_2", "A released base is reusable")
+Base.assignPlayer(players[6], State.getState(players[6]))
+expect(State.getState(players[6]).baseId == "Base_2", "A released base is reusable")
 
 local player, attacker = players[1], players[2]
 local live = State.getState(player)

@@ -147,15 +147,15 @@ local function normalize(payload: unknown): Theme.Snapshot
 	local speedLevel = math.max(1, math.floor(numberField(data, "speedLevel", "SpeedLevel") or 1))
 	local speed = Catalog.getSpeedLevel(speedLevel)
 	local baseId: string? = matchingField(data, function(value)
-		return type(value) == "string" and string.match(value, "^Base_[1-8]$") ~= nil
+		return type(value) == "string" and string.match(value, "^Base_[1-6]$") ~= nil
 	end, "baseId", "BaseId")
 	local baseIndex: number? = matchingField(data, function(value)
-		return type(value) == "number" and value >= 1 and value <= 8 and value % 1 == 0
+		return type(value) == "number" and value >= 1 and value <= 6 and value % 1 == 0
 	end, "baseIndex", "BaseIndex")
 	if not baseIndex then
 		local baseName = baseId or rawget(data, "baseName")
 		if type(baseName) == "string" then
-			baseIndex = tonumber(string.match(baseName, "^Base_([1-8])$") or "")
+			baseIndex = tonumber(string.match(baseName, "^Base_([1-6])$") or "")
 		end
 	end
 
