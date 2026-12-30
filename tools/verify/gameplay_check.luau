@@ -3039,26 +3039,30 @@ do
 		reject(swing(position, 0.5, clock), "A swing with no Bobaristas in range misses")
 		expect(swing(position, 4, clock) == "ineligible" and not nearStun.Enabled, "A sleeping Bobarista takes no stun")
 		strideState.carrying = { bobaId = "unknown", pickupId = "stride-new" }
+		r15.Parent = nil
 		strideHeartbeat:Fire(0.2)
+		r15.Parent = spawned
+		r6:PivotTo(home * CFrame.new(2, 0, 0))
+		fallback:PivotTo(home * CFrame.new(3, 0, 0))
 		expect(
 			swing(position, 4, clock) == "stunned"
-				and nearStun.Enabled
-				and not middleStun.Enabled
+				and not nearStun.Enabled
+				and middleStun.Enabled
 				and not farStun.Enabled,
-			"A swing stuns the nearest Bobarista during the wake beat after it has slept"
+			"A nearer sleeping Bobarista does not block the nearest eligible one"
 		)
 		tick(1.01)
 		strideHeartbeat:Fire(0.05)
 		expect(
-			swing(position, 4, clock) == "ineligible"
+			swing(position, 4, clock) == "stunned"
 				and not nearStun.Enabled
 				and not middleStun.Enabled
-				and not farStun.Enabled,
-			"The nearest Bobarista uses up the swing after its stun expires and shields farther eligible ones"
+				and farStun.Enabled,
+			"A nearer Bobarista whose stun expired does not block a farther eligible one"
 		)
 		expect(
-			swing(r6:GetPivot().Position, 0.5, clock) == "stunned" and middleStun.Enabled,
-			"The farther Bobarista is eligible when targeted directly"
+			swing(position, 4, clock) == "alreadyStunned",
+			"A swing reports the used stun when no eligible Bobarista is in range"
 		)
 	end
 	r6Left:Destroy()
@@ -4657,12 +4661,26 @@ function persistence.verifyGear()
 	local otherZoneCarry =
 		{ bobaId = catalog.getBobasByZone(catalog.Zones[2].id)[1].id, mutation = "Normal", pickupId = "gear-test" }
 	local rigPos = rig:GetPivot().Position
+	rig:PivotTo(CFrame.new(rigPos + Vector3.new(4, 0, 0)))
+	steps(0.2)
+	expect(not aggro.Enabled and not sleep.Enabled, "A never-stunned Bobarista away from home starts returning")
+	movePlayer(shopper, rig:GetPivot().Position)
+	local beforeReturning = toastCounts[shopper]
+	attackerBat.Activated:Fire()
+	expect(
+		toastCounts[shopper] == beforeReturning and not dizzy.Enabled,
+		"A swing at a never-stunned returning Bobarista shows no toast"
+	)
+	rig:PivotTo(CFrame.new(rigPos))
 	movePlayer(shopper, rigPos + Vector3.new(-1, 0, 0))
 	movePlayer(carrierPlayer, rigPos + Vector3.new(6, 0, 0))
 	carriedByVictim.carrying = sample
 	steps(0.2)
 	steps(0.41)
 	expect(aggro.Enabled, "Bobarista chases the nearby carrier before either gear effect")
+	attackerBat.Activated:Fire()
+	expect(carriedByVictim.carrying and not dizzy.Enabled, "The quiet swing still consumes the bat cooldown")
+	tick(1.5)
 	attackerBat.Activated:Fire()
 	expect(not carriedByVictim.carrying and not dizzy.Enabled, "A non-carrier bonks the player before the Bobarista")
 
@@ -4702,15 +4720,22 @@ function persistence.verifyGear()
 	local beforeFallback = toastCounts[shopper]
 	attackerBat.Activated:Fire()
 	expect(
-		not dizzy.Enabled and not carriedByVictim.carrying and toastCounts[shopper] == beforeFallback + 2,
-		"An ineligible Bobarista warns the carrying swinger and falls through to a PvP bonk"
+		not dizzy.Enabled
+			and not carriedByVictim.carrying
+			and toastCounts[shopper] == beforeFallback + 1
+			and toasts[shopper] == "You knocked a Boba loose!",
+		"A carrying swinger falls through to a PvP bonk without a bat warning"
 	)
 	state.carrying = nil
 	steps(1.51)
-	expectBatWarning(secondBat, carrierPlayer, "A swing warns when the closest Bobarista is asleep")
+	local beforeSleeping = toastCounts[carrierPlayer]
+	secondBat.Activated:Fire()
 	expect(
-		sleep.Enabled and not dizzy.Enabled and not rig.PrimaryPart.Anchored,
-		"A bat leaves a sleeping Bobarista alone"
+		sleep.Enabled
+			and not dizzy.Enabled
+			and not rig.PrimaryPart.Anchored
+			and toastCounts[carrierPlayer] == beforeSleeping,
+		"A swing at a sleeping Bobarista shows no toast"
 	)
 
 	local trapToastCount = toastCounts[shopper] or 0
@@ -4863,7 +4888,7 @@ function persistence.verifyGear()
 	rig:PivotTo(CFrame.new(feet + Vector3.new(3, 2, 0)))
 	steps(0.2)
 	expect(not aggro.Enabled and not sleep.Enabled, "A Bobarista away from its nest starts returning")
-	expectBatWarning(attackerBat, shopper, "A swing warns when the closest Bobarista is returning")
+	expectBatWarning(attackerBat, shopper, "A returning Bobarista that was already stunned still triggers the warning")
 	expect(not dizzy.Enabled and secondPad.Parent == testTraps, "A returning Bobarista ignores both gear effects")
 	grabFromRunway(carrierPlayer, zoneId)
 	movePlayer(carrierPlayer, rig:GetPivot().Position + Vector3.new(7, 0, 0))

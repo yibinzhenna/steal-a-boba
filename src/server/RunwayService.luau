@@ -108,7 +108,7 @@ local effectWeld: WeldConstraint
 local carriedToolTemplate: Tool
 local rushHourSign: Instance?
 local rushHourTitles: { [SignLabel]: boolean } = {}
-type BaristaSwing = (Vector3, number, number) -> ("stunned" | "ineligible")?
+type BaristaSwing = (Vector3, number, number) -> ("stunned" | "alreadyStunned" | "ineligible")?
 local swingAtBarista: BaristaSwing?
 local players: Players
 local clock: () -> number = os.clock
@@ -1396,10 +1396,10 @@ local function swingBat(player: Player, tool: Tool)
 	local attacker = playerState.getState(player)
 	if (not target or (attacker and attacker.carrying)) and swingAtBarista then
 		local result = swingAtBarista(root.Position, BONK_DISTANCE, now)
-		if result == "ineligible" then
+		if result == "alreadyStunned" and not target then
 			playerState.sendToast(player, "That Bobarista can only take one bat hit per chase.", "warning")
 		end
-		if result == "stunned" or (result == "ineligible" and not target) then
+		if result == "stunned" or (result ~= nil and not target) then
 			return
 		end
 	end

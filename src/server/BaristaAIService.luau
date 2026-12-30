@@ -15,6 +15,7 @@ local TRAP_SPEED_MULTIPLIER = assert(trap and trap.kind == "hit" and trap.trapSp
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type StateService = typeof(require(script.Parent.PlayerStateService))
 type Runway = typeof(require(script.Parent.RunwayService))
+type SwingResult = "stunned" | "alreadyStunned" | "ineligible"
 
 type Carrier = { player: Player, position: Vector3, carrying: boolean, originZoneId: string?, pickupId: string }
 type Zone = { id: string, position: Vector3, minZ: number?, maxZ: number? }
@@ -554,7 +555,7 @@ function BaristaAIService.init(
 	assets: Instance,
 	folder: Folder,
 	consumeTrapAt: ((Vector3, number) -> boolean)?
-): (Vector3, number, number) -> ("stunned" | "ineligible")?
+): (Vector3, number, number) -> SwingResult?
 	playerState = stateService
 	local players = game:GetService("Players")
 	local runService = game:GetService("RunService")
@@ -705,22 +706,26 @@ function BaristaAIService.init(
 		end
 	end)
 
-	return function(position: Vector3, radius: number, now: number): ("stunned" | "ineligible")?
+	return function(position: Vector3, radius: number, now: number): SwingResult?
 		local nearest: Barista?
 		local minDistance = radius
+		local ineligible: SwingResult?
 		for _, barista in baristas do
 			if isSpawned(barista.model) then
 				local distance = (barista.model:GetPivot().Position - position).Magnitude
-				if distance <= radius and (not nearest or distance < minDistance) then
-					nearest, minDistance = barista, distance
+				if distance <= radius then
+					if barista.stunnedUntil ~= nil then
+						ineligible = "alreadyStunned"
+					elseif barista.state ~= "chasing" then
+						ineligible = ineligible or "ineligible"
+					elseif not nearest or distance < minDistance then
+						nearest, minDistance = barista, distance
+					end
 				end
 			end
 		end
 		if not nearest then
-			return nil
-		end
-		if nearest.state ~= "chasing" or nearest.stunnedUntil ~= nil then
-			return "ineligible"
+			return ineligible
 		end
 		nearest.stunnedUntil = now + STUN_SECONDS
 		updateEffects(nearest, now)
