@@ -7,6 +7,7 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local Theme = require(script.Parent.UITheme)
 local GearModal = require(script.Parent.GearModal)
 local IndexModal = require(script.Parent.IndexModal)
@@ -31,6 +32,7 @@ type Deps = {
 	isSoundEnabled: () -> boolean,
 	setSoundEnabled: (boolean) -> (),
 	playEffectReveal: () -> (),
+	playEventStart: () -> (),
 	hasSettingsRemote: () -> boolean,
 	requestSetting: (Theme.SettingPayload) -> (),
 }
@@ -39,6 +41,9 @@ type PendingSetting = { value: boolean, sent: boolean }
 type EffectReveal = { bobaName: string, effect: Catalog.Effect, playedCue: boolean }
 
 local HUDController = {}
+local RUSH_TITLE = "RUSH HOUR!"
+local RUSH_SUBTITLE = "2X+ MUTATIONS • MORE RARE BOBAS"
+local RUSH_COLOR = Color3.fromRGB(255, 200, 40)
 local RUSH_POP_SCALE = 1.08
 local RUSH_HEIGHT = 62
 local RUSH_POP_TIME = 0.16
@@ -198,10 +203,8 @@ function HUDController.start(deps: Deps)
 	local rushScale = Instance.new("UIScale")
 	rushScale.Scale = 1
 	rushScale.Parent = rush
-	local rushTitle, titleStroke = messageLine(rush, "RUSH HOUR!", 34, 0, 34)
-	local rushSubtitle, subtitleStroke = messageLine(rush, "2X+ MUTATIONS • MORE RARE BOBAS", 18, 34, 28)
-	rushTitle.TextColor3 = Color3.fromRGB(255, 200, 40)
-	rushSubtitle.TextColor3 = rushTitle.TextColor3
+	local rushTitle, titleStroke = messageLine(rush, "", 34, 0, 34)
+	local rushSubtitle, subtitleStroke = messageLine(rush, "", 18, 34, 28)
 	local popIn = TweenService:Create(rushScale, TweenInfo.new(RUSH_POP_TIME), { Scale = RUSH_POP_SCALE })
 	local settle = TweenService:Create(rushScale, TweenInfo.new(RUSH_SETTLE_TIME), { Scale = 1 })
 	local fadeInfo = TweenInfo.new(RUSH_FADE_TIME)
@@ -213,6 +216,15 @@ function HUDController.start(deps: Deps)
 	}
 	local rushTimer: thread? = nil
 	local rushPending = false
+	local eventPending: EventCatalog.Event? = nil
+	local showingEvent = false
+	local eventAnnounced = false
+	local function hideAnnouncement()
+		rush.Visible = false
+		rush.Name = "RushHourBanner"
+		showingEvent = false
+	end
+
 	local function stopRush()
 		if rushTimer then
 			task.cancel(rushTimer)
@@ -223,16 +235,26 @@ function HUDController.start(deps: Deps)
 		for _, tween in fades do
 			tween:Cancel()
 		end
-		rush.Visible = false
+		hideAnnouncement()
 	end
 
-	local function playRush(onFinished: () -> ())
+	local function playRush(onFinished: () -> (), event: EventCatalog.Event?)
+		showingEvent = event ~= nil
+		rush.Name = if event then "WeatherEventBanner" else "RushHourBanner"
+		rushTitle.Text = if event then event.name else RUSH_TITLE
+		rushSubtitle.Text = if event then event.description else RUSH_SUBTITLE
+		rushTitle.TextColor3 = if event then event.color else RUSH_COLOR
+		rushSubtitle.TextColor3 = rushTitle.TextColor3
 		rushScale.Scale = 0.78
 		rushTitle.TextTransparency = 0
 		rushSubtitle.TextTransparency = 0
 		titleStroke.Transparency = 0
 		subtitleStroke.Transparency = 0
 		rush.Visible = true
+		if event and not eventAnnounced then
+			eventAnnounced = true
+			deps.playEventStart()
+		end
 		popIn:Play()
 		rushTimer = task.delay(RUSH_POP_TIME, function()
 			settle:Play()
@@ -242,8 +264,12 @@ function HUDController.start(deps: Deps)
 				end
 				rushTimer = task.delay(RUSH_FADE_TIME, function()
 					rushTimer = nil
-					rushPending = false
-					rush.Visible = false
+					if showingEvent then
+						eventPending = nil
+					else
+						rushPending = false
+					end
+					hideAnnouncement()
 					onFinished()
 				end)
 			end)
@@ -433,14 +459,15 @@ function HUDController.start(deps: Deps)
 		local size = hud.AbsoluteSize
 		local phone = Theme.isPhone(size)
 		local portrait = phone and size.X < Theme.PhoneWidth
+		local compactLandscape = phone and not portrait
 		local touch = UserInputService.TouchEnabled
 		local controlBottom = if touch
 			then math.max(Theme.thumbstickHeight(size), Theme.JumpZone.height, Theme.BackpackZone.height) + 8
 			else 10
 		footer.Position = UDim2.new(0, 12, 1, -controlBottom)
 		stats.Size = if phone then UDim2.fromOffset(if portrait then 112 else 132, 84) else UDim2.new(0.3, -8, 1, 0)
-		local bannerHeight = if phone and not portrait then 24 else Theme.BannerHeight
-		local toastHeight = if phone and not portrait then 29 else Theme.ToastHeight
+		local bannerHeight = if compactLandscape then 24 else Theme.BannerHeight
+		local toastHeight = if compactLandscape then 29 else Theme.ToastHeight
 		local messageWidth = if phone and not portrait then math.min(410, size.X - 304) else size.X - 24
 		banner.Size = if phone
 			then UDim2.fromOffset(messageWidth, bannerHeight)
@@ -476,16 +503,19 @@ function HUDController.start(deps: Deps)
 			then chaseClearance + 62
 			elseif phone then math.max(chaseClearance, 56)
 			else chaseClearance
-		local compactLandscape = phone and not portrait
 		-- Compact landscape needs the center lane for Drop while carrying.
-		local rushCanShow = rushPending
-			and active == nil
-			and not (compactLandscape and (snapshot.carrying or chaseClearance > 0))
-		if rushCanShow and not rush.Visible then
-			playRush(layout)
-		elseif not rushCanShow and rush.Visible then
+		local slotClear = active == nil and not (compactLandscape and (snapshot.carrying or chaseClearance > 0))
+		if not slotClear and rush.Visible then
+			if not showingEvent then
+				rushPending = snapshot.isRushHour
+			end
 			stopRush()
-			rushPending = snapshot.isRushHour
+		elseif slotClear and not rush.Visible then
+			if rushPending then
+				playRush(layout, nil)
+			elseif eventPending then
+				playRush(layout, eventPending)
+			end
 		end
 		local rushWidth = messageWidth
 		local rushHeight = RUSH_HEIGHT
@@ -586,13 +616,19 @@ function HUDController.start(deps: Deps)
 		end
 	end
 
-	local function closeModal()
+	local function hideModal()
 		if active then
 			active.root.Visible = false
 			if active == shaker then
 				shaker.clearSelection()
 			end
 			active = nil
+		end
+	end
+
+	local function closeModal()
+		if active then
+			hideModal()
 			layout()
 		end
 	end
@@ -606,7 +642,7 @@ function HUDController.start(deps: Deps)
 		if active == modal then
 			return true
 		end
-		closeModal()
+		hideModal()
 		active = modal
 		layout()
 		if modal == indexModal then
@@ -727,9 +763,18 @@ function HUDController.start(deps: Deps)
 		update = function(state: Theme.Snapshot)
 			if receivedState and not snapshot.isRushHour and state.isRushHour then
 				rushPending = true
-				stopRush()
-			elseif not state.isRushHour and not rush.Visible then
+				if not showingEvent then
+					stopRush()
+				end
+			elseif not state.isRushHour and (not rush.Visible or showingEvent) then
 				rushPending = false
+			end
+			if receivedState and snapshot.activeEvent ~= state.activeEvent then
+				eventPending = EventCatalog.getEvent(state.activeEvent)
+				eventAnnounced = false
+				if showingEvent then
+					stopRush()
+				end
 			end
 			snapshot = state
 			syncSettings(state.settings)

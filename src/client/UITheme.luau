@@ -11,6 +11,8 @@ export type Snapshot = {
 	cash: number,
 	cashPerSecond: number,
 	isRushHour: boolean,
+	activeEvent: string?,
+	eventRemaining: number,
 	speedLevel: number,
 	walkSpeed: number,
 	rebirthTier: number,

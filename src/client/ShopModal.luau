@@ -2,6 +2,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local Theme = require(script.Parent.UITheme)
 local palette = Theme.Palette
@@ -39,6 +40,7 @@ function ShopModal.create(parent: Instance, requestUpgrade: () -> ())
 			local nextSpeed = nextLevel.walkSpeed
 				* GearCatalog.getSpeedMultiplier(snapshot.equippedShoe)
 				* (if snapshot.carrying then 0.75 else 1)
+				* EventCatalog.getWalkSpeedMultiplier(snapshot.activeEvent)
 			speedText ..= " → " .. Theme.formatSpeed(nextSpeed)
 		end
 		comparison.Text = speedText

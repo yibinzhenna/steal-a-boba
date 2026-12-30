@@ -3,6 +3,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local Theme = require(script.Parent.UITheme)
 local palette = Theme.Palette
 
@@ -62,6 +63,8 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 	Theme.fitText(empty, 23)
 	empty.TextWrapped = true
 
+	local pedestalPrices: { [TextButton]: number } = {}
+	local pedestalTotal = 0
 	local function updatePedestals(pedestals: { Theme.PedestalBoba })
 		for _, child in list:GetChildren() do
 			if child:IsA("GuiObject") then
@@ -69,7 +72,8 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 			end
 		end
 
-		local total = 0
+		table.clear(pedestalPrices)
+		pedestalTotal = 0
 		for _, pedestal in pedestals do
 			local boba = Catalog.getBoba(pedestal.bobaId)
 			local mutation = Catalog.getMutation(pedestal.mutation)
@@ -79,7 +83,7 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 			local slot = pedestal.slot
 			local effect = Catalog.getEffect(pedestal.effect)
 			local price = Catalog.getSellPrice(pedestal.bobaId, pedestal.mutation, pedestal.effect)
-			total += price
+			pedestalTotal += price
 
 			local row = Theme.panel(list, "Pedestal", palette.tile, 10, 3)
 			row.LayoutOrder = slot
@@ -106,7 +110,7 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 				Theme.fitText(effectName, 16)
 			end
 			local button = sellButton(row)
-			button.Text = string.format("Sell $%.0f", price)
+			pedestalPrices[button] = price
 			button.Activated:Connect(function()
 				if root.Visible then
 					requestSell({ mode = "slot", slotIndex = slot })
@@ -114,13 +118,13 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 			end)
 		end
 
-		list.Visible = total > 0
+		list.Visible = pedestalTotal > 0
 		sellAll.Visible = list.Visible
-		sellAll.Text = string.format("Sell All Cafe Bobas ($%.0f)", total)
 	end
 
 	local previousPedestals: { Theme.PedestalBoba }? = nil
 	local previousCarried: Theme.CarriedBoba? = nil
+	local previousMultiplier = 1
 	local function layout()
 		local phone = Theme.isPhone(root.AbsoluteSize)
 		local top = if held.Visible then 72 else 0
@@ -136,6 +140,9 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 	local function update(snapshot: Theme.Snapshot)
 		local pedestals = snapshot.pedestalBobas
 		local carried = snapshot.carriedBoba
+		local multiplier = EventCatalog.getSellMultiplier(snapshot.activeEvent)
+		local multiplierChanged = multiplier ~= previousMultiplier
+		previousMultiplier = multiplier
 		local pedestalsChanged = not Theme.samePedestalBobas(previousPedestals, pedestals)
 		local carriedChanged = if carried
 			then not previousCarried
@@ -143,13 +150,19 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 				or previousCarried.mutation ~= carried.mutation
 				or previousCarried.effect ~= carried.effect
 			else previousCarried ~= nil
-		if not pedestalsChanged and not carriedChanged then
+		if not pedestalsChanged and not carriedChanged and not multiplierChanged then
 			return
 		end
 
 		if pedestalsChanged then
 			previousPedestals = pedestals
 			updatePedestals(pedestals)
+		end
+		if pedestalsChanged or multiplierChanged then
+			for button, price in pedestalPrices do
+				button.Text = string.format("Sell $%.0f", price * multiplier)
+			end
+			sellAll.Text = string.format("Sell All Cafe Bobas ($%.0f)", pedestalTotal * multiplier)
 		end
 
 		previousCarried = carried
@@ -160,14 +173,18 @@ function SellModal.create(parent: Instance, requestSell: (Payload) -> ())
 		if carried and carriedInfo then
 			heldName.Text = "Held Boba: " .. carried.mutation .. " " .. carriedInfo.name
 			heldName.Size = UDim2.new(1, -146, 0, if effect then 39 else 56)
-			heldSell.Text =
-				string.format("Sell $%.0f", Catalog.getSellPrice(carried.bobaId, carried.mutation, carried.effect))
+			heldSell.Text = string.format(
+				"Sell $%.0f",
+				Catalog.getSellPrice(carried.bobaId, carried.mutation, carried.effect) * multiplier
+			)
 			if effect then
 				heldEffect.Text = effect.id
 				heldEffect.TextColor3 = effect.color
 			end
 		end
-		layout()
+		if pedestalsChanged or carriedChanged then
+			layout()
+		end
 		empty.Visible = not held.Visible and not list.Visible
 	end
 
