@@ -31,6 +31,21 @@ export type RebirthTier = { tier: number, requiredCash: number, cashMultiplier: 
 
 local rgb = Color3.fromRGB
 
+local StartingSlots = 4
+local MaxSlots = 10
+local SlotUnlockCosts: { [number]: number? } = table.freeze({
+	[5] = 1000,
+	[6] = 5000,
+	[7] = 15000,
+	[8] = 40000,
+	[9] = 100000,
+	[10] = 250000,
+})
+
+local function getSlotUnlockCost(slot: number): number?
+	return SlotUnlockCosts[slot]
+end
+
 local Zones: { Zone } = {
 	{
 		id = "Zone1_MilkTea",
@@ -50,7 +65,7 @@ local Zones: { Zone } = {
 		name = "Matcha",
 		rarities = { "Epic" },
 		baristaScale = 1.3,
-		chaseSpeed = 19.2,
+		chaseSpeed = 18.8,
 		recommendedSpeed = 25,
 		color = rgb(146, 209, 96),
 	},
@@ -61,7 +76,7 @@ local Zones: { Zone } = {
 		name = "Taro",
 		rarities = { "Legendary" },
 		baristaScale = 1.4,
-		chaseSpeed = 23.2,
+		chaseSpeed = 23.0,
 		recommendedSpeed = 32,
 		color = rgb(194, 160, 224),
 	},
@@ -72,7 +87,7 @@ local Zones: { Zone } = {
 		name = "Brown Sugar",
 		rarities = { "Mythic" },
 		baristaScale = 1.5,
-		chaseSpeed = 28.4,
+		chaseSpeed = 28.2,
 		recommendedSpeed = 41,
 		color = rgb(218, 146, 60),
 	},
@@ -83,7 +98,7 @@ local Zones: { Zone } = {
 		name = "Midnight Galaxy",
 		rarities = { "Secret" },
 		baristaScale = 1.6,
-		chaseSpeed = 33.0,
+		chaseSpeed = 32.8,
 		recommendedSpeed = 50,
 		color = rgb(62, 62, 128),
 	},
@@ -331,6 +346,10 @@ local function computeIncome(
 end
 
 return table.freeze({
+	StartingSlots = StartingSlots,
+	MaxSlots = MaxSlots,
+	SlotUnlockCosts = SlotUnlockCosts,
+	getSlotUnlockCost = getSlotUnlockCost,
 	Zones = table.freeze(Zones),
 	Bobas = table.freeze(Bobas),
 	Rarities = table.freeze(Rarities),

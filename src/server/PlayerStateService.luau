@@ -21,6 +21,7 @@ type PlayerProgress = {
 	rebirthLevel: number,
 	rebirthMulti: number,
 	unlockedZone: number,
+	unlockedSlots: number,
 	baseId: string?,
 	-- Each discovery is keyed by bobaId .. ":" .. mutation.
 	discovered: { [string]: boolean },
@@ -38,6 +39,7 @@ export type PlayerState = PlayerProgress & {
 	nextBobaUid: number,
 }
 export type Snapshot = PlayerProgress & {
+	nextSlotCost: number?,
 	carrying: CarryingSnapshot?,
 	pedestals: { BobaSnapshot & { slot: number } },
 	storage: { BobaSnapshot },
@@ -121,6 +123,7 @@ function PlayerStateService.createState(): PlayerState
 		rebirthLevel = rebirth.tier,
 		rebirthMulti = rebirth.cashMultiplier,
 		unlockedZone = 1,
+		unlockedSlots = catalog.StartingSlots,
 		carrying = nil,
 		baseId = nil,
 		pedestals = {},
@@ -268,6 +271,8 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		rebirthLevel = state.rebirthLevel,
 		rebirthMulti = state.rebirthMulti,
 		unlockedZone = state.unlockedZone,
+		unlockedSlots = state.unlockedSlots,
+		nextSlotCost = catalog.getSlotUnlockCost(state.unlockedSlots + 1),
 		carrying = if carrying
 			then {
 				bobaId = carrying.bobaId,

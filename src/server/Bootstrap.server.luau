@@ -225,6 +225,7 @@ connectTableAction("SellStoredBoba", Base.sellStoredBoba)
 connectTableAction("ShakeBobas", Base.shakeBobas)
 connectTableAction("BuyGear", Gear.buyGear)
 connectTableAction("UnlockZone", CoinWalls.unlockZone)
+connectTableAction("UnlockSlot", Base.unlockSlot)
 connectTableAction("EquipGear", Gear.equipGear)
 connectTableAction("UpdateSetting", function(player, payload)
 	local key, value = payload.key, payload.value
