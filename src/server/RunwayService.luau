@@ -770,6 +770,9 @@ function RunwayService.minReturnSeconds(grabZ: number, safeZoneZ: number, carryS
 end
 
 function RunwayService.revealCarriedEffect(player: Player): boolean
+	if not playerState.isReady(player) then
+		return false
+	end
 	local state = playerState.getState(player)
 	local carrying = state and state.carrying
 	if not state or not carrying or carrying.revealed then
@@ -1080,6 +1083,9 @@ function RunwayService.awardCarriedEffect(player: Player, effectId: string): boo
 end
 
 function RunwayService.recordChaseTime(player: Player, seconds: number)
+	if not playerState.isReady(player) then
+		return
+	end
 	local origin = carriedOrigins[player]
 	local state = playerState.getState(player)
 	local carrying = state and state.carrying
@@ -1582,6 +1588,9 @@ function RunwayService.init(
 			weather.update()
 			updateRushHourSign(clock() - cycleStartedAt)
 			for player, visual in carriedVisuals do
+				if not playerState.isReady(player) then
+					continue
+				end
 				RunwayService.revealCarriedEffect(player)
 				if visual.inHand and visual.character == player.Character then
 					local state = playerState.getState(player)

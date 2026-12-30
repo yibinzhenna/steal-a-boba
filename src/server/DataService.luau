@@ -36,7 +36,11 @@ type Dependencies = {
 	sleep: ((number) -> ())?,
 	jobId: string?,
 	autoStart: boolean?,
+	freezePlayer: ((Player) -> ())?,
+	warn: ((string) -> ())?,
 }
+
+type WriteOutcome = "committed" | "lost" | "error"
 
 type Session = {
 	key: string,
@@ -283,6 +287,8 @@ function DataService.new(dependencies: Dependencies?)
 		task.wait(seconds)
 	end
 	local jobId = deps.jobId or serverJobId()
+	local freezePlayer: (Player) -> () = deps.freezePlayer or function(_player: Player) end
+	local logWarning: (string) -> () = deps.warn or warn
 	local sessions: { [Player]: Session } = {}
 	-- Keep a key reserved while a departed session finishes writing or releases its load lock.
 	local activeKeys: { [string]: Session } = {}
@@ -302,11 +308,24 @@ function DataService.new(dependencies: Dependencies?)
 		return ok, result
 	end
 
-	local function writeProfile(key: string, profile: SaveData?, final: boolean): (boolean, unknown)
-		return update(key, function(raw)
+	local function writeProfile(
+		key: string,
+		profile: SaveData?,
+		final: boolean,
+		allowEmptyLock: boolean?
+	): (WriteOutcome, unknown)
+		local lastOutcome: WriteOutcome?
+		local ok, result = update(key, function(raw)
+			lastOutcome = nil
 			local current = asTable(raw)
 			-- Once ownership is lost, this session must never overwrite the newer profile.
 			if current.lockedBy ~= jobId then
+				-- An earlier attempt of this final save may have cleared the lock before erroring.
+				if final and allowEmptyLock and (current.lockedBy == nil or current.lockedBy == "") then
+					lastOutcome = "committed"
+				else
+					lastOutcome = "lost"
+				end
 				return nil
 			end
 			local record = table.clone(if profile then asTable(profile) else current)
@@ -314,8 +333,17 @@ function DataService.new(dependencies: Dependencies?)
 				record.lockedBy = jobId
 				record.lockedAt = clock()
 			end
+			lastOutcome = "committed"
 			return record
 		end)
+		if not ok then
+			return "error", result
+		elseif lastOutcome == "lost" then
+			return "lost", nil
+		elseif lastOutcome == "committed" and (result ~= nil or (final and allowEmptyLock)) then
+			return "committed", result
+		end
+		return "error", result
 	end
 
 	local function retryWrite(write: () -> boolean)
@@ -339,10 +367,31 @@ function DataService.new(dependencies: Dependencies?)
 		end
 		session.finalProfile = nil
 		task.spawn(function()
-			retryWrite(function()
-				local ok = writeProfile(session.key, profile, true)
-				return ok
-			end)
+			local hadPriorError = false
+			local outcome: WriteOutcome = "error"
+			for attempt = 1, #RETRY_DELAYS + 1 do
+				if shutdownDeadline and clock() >= shutdownDeadline then
+					break
+				end
+				outcome = writeProfile(session.key, profile, true, hadPriorError)
+				local delay = RETRY_DELAYS[attempt]
+				if outcome ~= "error" or not delay then
+					break
+				end
+				hadPriorError = true
+				if shutdownDeadline then
+					delay = math.min(delay, shutdownDeadline - clock())
+					if delay <= 0 then
+						break
+					end
+				end
+				sleep(delay)
+			end
+			if outcome == "lost" then
+				logWarning("[Steal a Boba] Final save lost ownership for " .. session.key)
+			elseif outcome == "error" then
+				logWarning("[Steal a Boba] Final save failed for " .. session.key)
+			end
 			activeKeys[session.key] = nil
 		end)
 	end
@@ -351,8 +400,16 @@ function DataService.new(dependencies: Dependencies?)
 		return sessions[player]
 	end
 
+	function service.isShuttingDown(): boolean
+		return shutdownDeadline ~= nil
+	end
+
 	function service.loadPlayer(player: Player, state: PlayerState): boolean
-		if shutdownDeadline or sessions[player] then
+		if shutdownDeadline then
+			freezePlayer(player)
+			return false
+		end
+		if sessions[player] then
 			return false
 		end
 		local key = "player_" .. player.UserId
@@ -391,6 +448,7 @@ function DataService.new(dependencies: Dependencies?)
 			end)
 			if ok and result ~= nil then
 				if sessions[player] ~= session or shutdownDeadline then
+					-- Shutdown already froze any player whose load was in progress.
 					retryWrite(function()
 						local released = update(key, function(raw)
 							local record = table.clone(asTable(raw))
@@ -445,10 +503,25 @@ function DataService.new(dependencies: Dependencies?)
 			local refreshLock = clock() - (session.lastLockAt or 0) >= LOCK_REFRESH_SECONDS
 			if dirty or refreshLock then
 				session.saving = true
-				local ok, result = writeProfile(session.key, if dirty then profile else nil, false)
-				if ok and result ~= nil then
+				local outcome, result = writeProfile(session.key, if dirty then profile else nil, false)
+				if outcome == "committed" then
 					session.lastSaved = profile
 					session.lastLockAt = nonnegative(asTable(result).lockedAt)
+				elseif
+					outcome == "lost"
+					and sessions[player] == session
+					and shutdownDeadline == nil
+					and session.finalProfile == nil
+				then
+					session.saveDisabled = true
+					if activeKeys[session.key] == session then
+						activeKeys[session.key] = nil
+					end
+					freezePlayer(player)
+					logWarning("[Steal a Boba] Autosave lost ownership for " .. session.key)
+					pcall(function()
+						player:Kick("Your save was opened on another server. Please rejoin.")
+					end)
 				end
 				session.saving = false
 				finish(session)
@@ -462,6 +535,9 @@ function DataService.new(dependencies: Dependencies?)
 		end
 		local deadline = clock() + SHUTDOWN_SECONDS
 		shutdownDeadline = deadline
+		for player in sessions do
+			freezePlayer(player)
+		end
 		for player in table.clone(sessions) do
 			service.onPlayerRemoving(player)
 		end

@@ -42,6 +42,7 @@ type RushHourProvider = () -> (number, boolean)
 local CARRY_SLOW = 0.75
 local states: { [Player]: PlayerState } = {}
 local loading: { [Player]: boolean } = {}
+local frozen: { [Player]: boolean } = {}
 local catalog: Catalog
 local stateSync: RemoteEvent
 local toast: RemoteEvent
@@ -100,7 +101,11 @@ function PlayerStateService.addPlayer(player: Player, loadPending: boolean?): Pl
 end
 
 function PlayerStateService.isReady(player: Player): boolean
-	return states[player] ~= nil and not loading[player]
+	return states[player] ~= nil and not loading[player] and not frozen[player]
+end
+
+function PlayerStateService.freezePlayer(player: Player)
+	frozen[player] = true
 end
 
 function PlayerStateService.finishLoading(player: Player)
@@ -109,6 +114,7 @@ end
 
 function PlayerStateService.removePlayer(player: Player)
 	loading[player] = nil
+	frozen[player] = nil
 	states[player] = nil
 end
 
