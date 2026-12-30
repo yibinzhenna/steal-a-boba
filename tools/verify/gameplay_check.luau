@@ -1344,8 +1344,9 @@ expect(
 do
 	local Vector2 = roblox.Vector2
 	local dt, wakeDelay, bonkDistance = 0.005, 0.4, 5
-	local lengths = { 96, 112, 128, 144, 160 }
-	local chaseSpeeds = { 10.62, 19.2, 23.2, 28.4, 33.0 }
+	local zoneLength = 176
+	local nestXs = { 32, -32, 32, -32, 32 }
+	local chaseSpeeds = { 10.62, 18.8, 23.0, 28.2, 32.8 }
 	local recommendedSpeeds = { 16, 25, 32, 41, 50 }
 
 	-- Vector2 stores runway coordinates as (X, Z).
@@ -1381,8 +1382,8 @@ do
 			zone.chaseSpeed == chaseSpeeds[index] and zone.recommendedSpeed == recommendedSpeeds[index],
 			zone.id .. " uses the tuned chase and recommended speeds"
 		)
-		local nest = Vector2.new(0, zoneStartZ + lengths[index] / 2)
-		zoneStartZ += lengths[index]
+		local nest = Vector2.new(nestXs[index], zoneStartZ + zoneLength / 2)
+		zoneStartZ += zoneLength
 		local cup = catalog.getBobasByZone(zone.id)[1]
 		local carryMultiplier = catalog.getCarryMultiplier(cup.id, "Normal")
 		if index == 1 then
@@ -1424,7 +1425,7 @@ do
 			print(string.format("Zone 5 max speed: %.2f carrying, closest gap %.2f studs", carrySpeed, gap))
 		end
 	end
-	expect(zoneStartZ == 640, "Escape simulation covers the 640-stud runway")
+	expect(zoneStartZ == 880, "Escape simulation covers the 880-stud runway")
 end
 for _, entry in catalog.Zones do
 	local model = activeBaristas[entry.id]
