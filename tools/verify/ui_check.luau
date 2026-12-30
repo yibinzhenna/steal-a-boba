@@ -14,6 +14,7 @@ local files = {
 	"BoothPrompts.luau",
 	"RebirthModal.luau",
 	"IndexModal.luau",
+	"InventoryModal.luau",
 	"ShopModal.luau",
 	"GearModal.luau",
 	"SellModal.luau",
@@ -59,6 +60,14 @@ local forbiddenCodepoints = {
 local artNames = { "cup", "coin", "straw", "pearl", "lid" }
 local mutations = { "Normal", "Gold", "Diamond", "Rainbow", "Galaxy" }
 local allowedRequests = { UpgradeSpeed = true, Rebirth = true }
+local inventoryRequests = {
+	StoreBoba = "requestStoreBoba",
+	EquipBoba = "requestEquipBoba",
+	SwapBoba = "requestSwapBoba",
+	EquipBest = "requestEquipBest",
+	UnlockSlot = "requestUnlockSlot",
+	SellStoredBoba = "requestSellStoredBoba",
+}
 local payloadRequests = {
 	SellBoba = "requestSell",
 	ShakeBobas = "requestShake",
@@ -66,6 +75,10 @@ local payloadRequests = {
 	EquipGear = "requestEquipGear",
 	UpdateSetting = "requestSetting",
 }
+for remote, callback in inventoryRequests do
+	payloadRequests[remote] = callback
+end
+local inventoryTitle = "INVENTORY"
 local shopTitle = "ROBUX SHOP"
 local speedShopTitle = "SPEED SHOP"
 local sellTitle = "SELL BOBAS"
@@ -234,6 +247,7 @@ local function validate(sources: Sources)
 		{
 			"RebirthModal.luau",
 			"IndexModal.luau",
+			"InventoryModal.luau",
 			"ShopModal.luau",
 			"GearModal.luau",
 			"SellModal.luau",
@@ -267,7 +281,7 @@ local function validate(sources: Sources)
 			"Enum.KeyCode.Escape",
 			"not gameProcessed",
 			"closeModal()",
-			"messageTop + 3",
+			"messageTop + bannerGap",
 			"messageTop + toastTop",
 		}
 	do
@@ -392,6 +406,7 @@ do
 	assert(theme.formatSpeed(sample[1]) == sample[2], "speed display must round cleanly and keep integer zeros")
 end
 local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
+local bobaLevels = luau.load(fs.readFile("src/shared/BobaLevels.luau"))()
 local gearCatalog = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 local eventCatalog =
 	luau.load(fs.readFile("src/shared/EventCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
@@ -400,7 +415,13 @@ local function loadNormalizer(source: string)
 	local first = assert(string.find(source, "local function matchingField", 1, true), "missing normalizer boundary")
 	local last = assert(string.find(source, "local events:", first, true), "missing wiring boundary")
 	return luau.load(string.sub(source, first, last - 1) .. "\nreturn normalize, normalizeBoba", {
-		environment = { Catalog = catalog, Theme = theme, GearCatalog = gearCatalog, EventCatalog = eventCatalog },
+		environment = {
+			Catalog = catalog,
+			Theme = theme,
+			GearCatalog = gearCatalog,
+			EventCatalog = eventCatalog,
+			BobaLevels = bobaLevels,
+		},
 	})()
 end
 local normalize = loadNormalizer(init)
@@ -1034,55 +1055,76 @@ local function checkFlatButton(face: any, color: Color3)
 end
 
 local function menuGeometry(menu: any, area: any): { any }
+	if not menu.Visible then
+		return {}
+	end
 	local bounds = rect(menu, area)
 	local phone = area.width < 550 or area.height < 480
+	local portrait = area.width < 550
+	local grid = bounds.width == 292
 	assert(type(area.touch) == "boolean", "menu viewport must specify touch input")
-	local touch = area.touch
-	local layout = menu:FindFirstChildWhichIsA("UIListLayout")
-	if phone then
-		assert(not layout, "phone menu must use explicit slots")
-	else
-		assert(
-			layout
-				and layout.VerticalAlignment == roblox.Enum.VerticalAlignment.Center
-				and layout.FillDirection ~= roblox.Enum.FillDirection.Horizontal,
-			"desktop menu must be a centered left stack"
-		)
-	end
+	assert(not menu:FindFirstChildWhichIsA("UIListLayout"), "menu must use explicit slots")
 	local count = 0
 	for _, child in menu:GetChildren() do
 		if child.ClassName == "TextButton" then
 			count += 1
 		end
 	end
-	assert(count == 5, "menu must have five buttons")
+	assert(count == 6, "menu must have six buttons")
 	local result = {}
-	for index, text in { "Shop", "Index", "Rebirth", "Codes", "Settings" } do
+	local order = if grid
+		then { "Shop", "Inventory", "Index", "Rebirth", "Codes", "Settings" }
+		else { "Shop", "Index", "Inventory", "Rebirth", "Codes", "Settings" }
+	local height = if grid then (if phone or area.touch then 44 else 38) else 48
+	for index, text in order do
 		local button = query(menu, "Text", text)
-		assert(button.LayoutOrder == index, "menu button order")
 		local buttonBounds = rect(button, bounds)
-		if phone or touch then
+		for _, previous in result do
+			assert(separate(previous, buttonBounds), "menu buttons must not overlap")
+		end
+		assert(buttonBounds.height == height, "menu button height")
+		if phone or area.touch then
 			checkTouchTarget(buttonBounds)
+		end
+		if grid then
+			assert(button.LayoutOrder == index, "grid menu order")
+			assert(buttonBounds.width == 92, "grid menu buttons must be 92px wide")
+			assert(
+				buttonBounds.x == area.x + 12 + (index - 1) % 3 * 100
+					and buttonBounds.y == bounds.y + math.floor((index - 1) / 3) * (height + 8),
+				"grid menu geometry or reading order"
+			)
 		else
-			assert(buttonBounds.height == 38, "mouse menu buttons must be 38px tall")
+			local x = if index <= 3 then area.x + 10 + (index - 1) * 70 else area.x + area.width - 72 - (6 - index) * 70
+			assert(
+				buttonBounds.y == bounds.y and buttonBounds.x == x and buttonBounds.width == 62,
+				"single-row phone menu order and geometry"
+			)
 		end
-		if not phone then
-			assert(buttonBounds.width == 92, "desktop menu buttons must be 92px wide")
-		end
+		assert(contains(bounds, buttonBounds) and contains(area, buttonBounds), "menu button must fit without clipping")
 		checkReadable(button)
 		assert(query(button, "ClassName", "UITextSizeConstraint").MaxTextSize == 18, "menu text must fit up to 18px")
 		checkFlatButton(button, theme.Palette[string.lower(text)])
 		table.insert(result, buttonBounds)
 	end
-	if not phone then
-		assert(bounds.x == 12 and bounds.width == 92, "desktop menu left gutter")
-		local step = result[1].height + layout.Padding.Offset
-		local height = step * 4 + result[1].height
-		for index, buttonBounds in result do
-			buttonBounds.y = bounds.y + (bounds.height - height) / 2 + (index - 1) * step
-		end
+	if grid then
+		assert(bounds.width == 292 and bounds.height == 2 * height + 8, "menu must be a 2x3 grid")
+	end
+	local indexSlot = if grid then 3 else 2
+	local badge = query(query(menu, "Text", "Index"), "ClassName", "TextLabel")
+	local badgeBounds = rect(badge, result[indexSlot])
+	assert(badge.Position == roblox.UDim2.new(1, 5, 0, -5), "Index unread badge must sit at the top-right corner")
+	assert(contains(area, badgeBounds), "Index unread badge must fit in the safe area")
+	for index, button in result do
+		assert(index == indexSlot or separate(badgeBounds, button), "Index unread badge must clear neighboring buttons")
 	end
 	return result
+end
+
+local function checkModalMenuClearance(bounds: any, buttons: { any })
+	for _, button in buttons do
+		assert(separate(bounds, button), "modal body must not overlap a menu button")
+	end
 end
 
 local function checkModalGeometry(body: any, bounds: any, touch: boolean, phone: boolean)
@@ -1148,7 +1190,7 @@ local function checkModalGeometry(body: any, bounds: any, touch: boolean, phone:
 					childBounds.x >= inner.x - 0.1 and childBounds.x + childBounds.width <= inner.x + inner.width + 0.1,
 					"horizontal clipping of " .. child.Text
 				)
-				if touch then
+				if touch and child.Visible then
 					checkTouchTarget(childBounds)
 					assert(
 						not scrolls or window.height >= childBounds.height - 12,
@@ -1197,7 +1239,9 @@ local function checkOpenModalToast(gui: any, area: any, root: any)
 	assert(not messages.Active and not toast.Active and not toast.Interactable, "toast must pass input through")
 	assert(contains(area, toastBounds) and separate(toastBounds, close), "toast must fit and clear the fixed X")
 	local menu = query(gui, "Name", "MenuArea")
-	for _, button in menuGeometry(menu, area) do
+	local buttons = menuGeometry(menu, area)
+	checkModalMenuClearance(bodyBounds, buttons)
+	for _, button in buttons do
 		assert(separate(toastBounds, button), "modal toast must clear the menu")
 	end
 end
@@ -1211,6 +1255,43 @@ local function syncModalGeometry(gui: any, area: any)
 	end
 end
 
+local modalWidths = {
+	{ "Shop", shopTitle, 400 },
+	{ "SpeedShop", speedShopTitle, 520 },
+	{ "GearShop", "GEAR SHOP", 520 },
+	{ "Index", "Index", 630 },
+	{ "Inventory", inventoryTitle, 720 },
+	{ "Rebirth", "REBIRTH", 568 },
+	{ "Codes", "Codes", 340 },
+	{ "Settings", "Settings", 340 },
+	{ "Sell", sellTitle, 400 },
+	{ "Shaker", shakerTitle, 400 },
+}
+
+local function checkActiveModal(gui: any, area: any, root: any, preferredWidth: number, sideGrid: boolean)
+	local menu = query(gui, "Name", "MenuArea")
+	local layer = query(gui, "Name", "Modals")
+	local bounds = rect(query(root, "Name", "Body"), rect(root, rect(layer, area)))
+	local hidden = sideGrid and area.width - 321 - 8 < preferredWidth
+	local margin = if sideGrid and not hidden then 321 else 8
+	assert(root.Visible and contains(area, bounds), root.Name .. " must fit the safe viewport")
+	assert(
+		menu.Visible == not hidden,
+		root.Name .. " must hide the grid only when its preferred width cannot fit beside it"
+	)
+	checkModalMenuClearance(bounds, menuGeometry(menu, area))
+	if hidden then
+		assert(
+			math.abs(bounds.x + bounds.width / 2 - (area.x + area.width / 2)) < 0.01,
+			"modal must center when the menu is hidden"
+		)
+	end
+	assert(
+		bounds.width == math.min(preferredWidth, area.width - margin - 8),
+		"modal must use its preferred width when space allows"
+	)
+end
+
 local function startHUD(
 	clientSources: Sources,
 	width: number,
@@ -1221,7 +1302,12 @@ local function startHUD(
 	local core, device, touch = screenAreas(width, height, topInset)
 	local newInstance = mockInstances(roblox.Vector2.new(core.width, core.height))
 	local replicated = newInstance("ReplicatedStorage")
-	replicated.Shared = { BobaCatalog = "Catalog", GearCatalog = "GearCatalog", EventCatalog = "EventCatalog" }
+	replicated.Shared = {
+		BobaCatalog = "Catalog",
+		BobaLevels = "BobaLevels",
+		GearCatalog = "GearCatalog",
+		EventCatalog = "EventCatalog",
+	}
 	local clock = 0
 	local timerOrder = 0
 	local timers: { [any]: { time: number, order: number, callback: () -> () } } = {}
@@ -1307,7 +1393,12 @@ local function startHUD(
 	}
 	services.Lighting.ClockTime = 13.27
 	services.Workspace.CurrentCamera = { CFrame = roblox.CFrame.new(2, 3, 4) }
-	local modules: { [string]: any } = { Catalog = catalog, GearCatalog = gearCatalog, EventCatalog = eventCatalog }
+	local modules: { [string]: any } = {
+		Catalog = catalog,
+		BobaLevels = bobaLevels,
+		GearCatalog = gearCatalog,
+		EventCatalog = eventCatalog,
+	}
 	local environment: { [string]: any } = table.clone(roblox)
 	local overrides: { [string]: any } = {
 		game = {
@@ -1323,6 +1414,7 @@ local function startHUD(
 			Parent = {
 				UITheme = "UITheme",
 				IndexModal = "IndexModal",
+				InventoryModal = "InventoryModal",
 				RebirthModal = "RebirthModal",
 				ShopModal = "ShopModal",
 				GearModal = "GearModal",
@@ -1349,6 +1441,7 @@ local function startHUD(
 			"ShopModal",
 			"GearModal",
 			"SellModal",
+			"InventoryModal",
 			"ShakerModal",
 			"HUDController",
 			"WeatherController",
@@ -1365,8 +1458,8 @@ local function startHUD(
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
 	local soundEnabled = true
-	local requests = { upgrades = 0, sells = {}, shakes = {}, gear = {} }
-	local hud = modules.HUDController.start({
+	local requests = { upgrades = 0, sells = {}, shakes = {}, gear = {}, inventory = {} }
+	local deps: { [string]: any } = {
 		playerGui = playerGui,
 		initial = empty,
 		isInSafeZone = function()
@@ -1408,7 +1501,13 @@ local function startHUD(
 		setShakeEnabled = function(enabled)
 			table.insert(shakeChanges, enabled)
 		end,
-	})
+	}
+	for remote, callback in inventoryRequests do
+		deps[callback] = function(payload)
+			table.insert(requests.inventory, { remote = remote, payload = payload })
+		end
+	end
+	local hud = modules.HUDController.start(deps)
 	local gui = query(playerGui, "Name", "BobaHUD")
 	syncModalGeometry(gui, core)
 	return hud, gui, services, newInstance, environment, shakeChanges, requests, modules
@@ -1557,8 +1656,13 @@ local function checkArrowTrail(clientSources: Sources)
 	for slot = 4, 10 do
 		pedestal(pedestals, slot, vector(15, 0, 30 * slot))
 	end
-	local function carry(occupied: any, baseId: string?)
-		controller.update(normalize({ tutorialStep = "return", baseId = baseId, pedestals = occupied }))
+	local function carry(occupied: any, baseId: string?, unlockedSlots: number?)
+		controller.update(normalize({
+			tutorialStep = "return",
+			baseId = baseId,
+			pedestals = occupied,
+			unlockedSlots = unlockedSlots,
+		}))
 	end
 	local slot1Occupied = { { slot = 1 } }
 	carry(slot1Occupied, "Base_1")
@@ -1592,6 +1696,15 @@ local function checkArrowTrail(clientSources: Sources)
 	end
 	carry(full, nil)
 	expectTarget(-24, "a full cafe must fall back to CollectZone")
+	local slot5 = query(query(pedestals, "Name", "Pedestal_5"), "Name", "SlotAnchor")
+	slot5.Position = vector(9, 0, 0)
+	carry(slot1Occupied, nil, 4)
+	expectTarget(20, "return arrows must skip locked seats")
+	local allUnlockedOccupied = { { slot = 1 }, { slot = 2 }, { slot = 3 }, { slot = 4 } }
+	carry(allUnlockedOccupied, nil, 4)
+	expectTarget(-24, "return arrows must fall back when only locked seats are empty")
+	carry(allUnlockedOccupied, nil, 5)
+	expectTarget(9, "unlocking a seat must retarget the return arrows immediately")
 	pedestals.Parent = nil
 	carry(nil, nil)
 	expectTarget(-24, "a cafe with no SlotAnchors must fall back to CollectZone")
@@ -1659,7 +1772,18 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	services.inSafeZone = false
 	local modalBodies: { [any]: boolean } = {}
 	for _, title in
-		{ shopTitle, speedShopTitle, "GEAR SHOP", "Index", "REBIRTH", "Codes", "Settings", sellTitle, shakerTitle }
+		{
+			shopTitle,
+			speedShopTitle,
+			"GEAR SHOP",
+			"Index",
+			inventoryTitle,
+			"REBIRTH",
+			"Codes",
+			"Settings",
+			sellTitle,
+			shakerTitle,
+		}
 	do
 		local root = query(modals, "Name", title .. "Modal")
 		assert(root.BackgroundTransparency == 1, root.Name .. " must be fully transparent")
@@ -1668,7 +1792,6 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		modalBodies[body] = true
 		local bounds = rect(body, rect(root, rect(modals, area)))
 		assert(contains(area, bounds), root.Name .. " must fit in the safe viewport")
-		assert(separate(rect(menu, area), bounds), root.Name .. " must clear the menu")
 	end
 	local function checkLayers(parent: any, parentRect: any)
 		for _, child in parent:GetChildren() do
@@ -1732,10 +1855,24 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	local normalWidth = math.ceil(speedTarget * 5.3)
 	local decimalWidth = math.ceil(speedTarget * 7.3)
 	local speedBounds = checkStat(speedLabel, rowBounds, speedTarget, math.max(normalWidth, decimalWidth))
+	local compactTouch = touch and not phone and area.height < 534
 	local cashTarget = if portrait then 27 elseif phone then 30 else 42
 	local cashBounds = checkStat(cashLabel, stats, cashTarget, math.ceil(cashTarget * 4.2))
 	local incomeTarget = if portrait then 19 elseif phone then 20 else 24
-	checkStat(incomeLabel, stats, incomeTarget, math.ceil(incomeTarget * 3.1))
+	local incomeBounds = checkStat(incomeLabel, stats, incomeTarget, math.ceil(incomeTarget * 3.1))
+	assert(
+		cashBounds.x == incomeBounds.x and cashBounds.y + cashBounds.height + 2 == incomeBounds.y,
+		"Cash and income must stack"
+	)
+	if not phone then
+		assert(
+			cashBounds.height == (if compactTouch then 47 else 52)
+				and incomeBounds.height == (if compactTouch then 27 else 30)
+				and statsNode.Size.X == roblox.UDim.new(0.28, -12)
+				and footer.height == rowBounds.height + cashBounds.height + incomeBounds.height + 4,
+			"tablet and desktop stats must use the original footer geometry"
+		)
+	end
 	local plus = query(speedRow, "Text", "+")
 	local face = query(plus, "Name", "ButtonFace")
 	checkFlatButton(face, theme.Palette.shop)
@@ -1783,16 +1920,19 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		local menuRect = rect(menu, area)
 		local buttons = menuGeometry(menu, area)
 		assert(contains(area, menuRect), "menu area must stay within the viewport")
-		for index, bounds in buttons do
-			assert(contains(menuRect, bounds), "five-button menu must fit without clipping")
+		if not phone then
+			assert(
+				math.abs(menuRect.y + menuRect.height / 2 - (area.y + 12 + footer.y - 8) / 2) < 0.01,
+				"grid must center above the footer"
+			)
+		end
+		for _, bounds in buttons do
+			assert(contains(menuRect, bounds), "six-button menu must fit without clipping")
 			assert(separate(bounds, footer), "menu must clear the footer")
 			assert(
 				separate(bounds, rect(tutorial, area)) and separate(bounds, rect(toast, area)),
 				"menu must clear tutorial and toast"
 			)
-			for previous = 1, index - 1 do
-				assert(separate(bounds, buttons[previous]), "menu buttons must not overlap")
-			end
 			if touch then
 				checkNativeZones(bounds, device, "menu")
 			end
@@ -2277,8 +2417,14 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	query(speedRow, "Text", "Speed 61.2")
 	assert(tostring(upgrade.Text) == "MAX" and not upgrade.Interactable, "max Speed must disable Upgrade")
 
-	local otherModals: { [string]: string } =
-		{ Shop = shopTitle, Index = "Index", Rebirth = "REBIRTH", Codes = "Codes", Settings = "Settings" }
+	local otherModals: { [string]: string } = {
+		Shop = shopTitle,
+		Index = "Index",
+		Inventory = inventoryTitle,
+		Rebirth = "REBIRTH",
+		Codes = "Codes",
+		Settings = "Settings",
+	}
 	for label, title in otherModals do
 		local otherRoot = query(modals, "Name", title .. "Modal")
 		local otherButton = query(menu, "Text", label)
@@ -2755,10 +2901,7 @@ local function checkBooths(clientSources: Sources)
 	expectModal(speedShopTitle .. "Modal", "retrigger must keep SpeedShop open")
 	assert(hud.openModal("Unknown") == false, "unknown modal key must return false")
 	expectModal(speedShopTitle .. "Modal", "unknown modal key must preserve the active modal")
-	assert(
-		not menu:FindFirstChildWhichIsA("UIListLayout") and menu.Size.Y.Offset == 48,
-		"booth opening must use the compact layout"
-	)
+	menuGeometry(menu, screenAreas(375, 667))
 
 	local sell = named("ProximityPrompt", "BoothPrompt", workspace)
 	sell:SetAttribute("BoothId", "SellBooth")
@@ -2955,9 +3098,16 @@ local function checkEffectLayout(hud: any, hudGui: any, services: any, hudArea: 
 	local function checkRevealBounds()
 		local bounds = rect(reveal, hudArea)
 		assert(reveal.Visible and contains(hudArea, bounds), "effect reveal must fit the HUD safe area")
+		local footer = query(hudLayer, "Name", "Footer")
+		local stats = query(footer, "Name", "Stats")
+		local speed = rect(query(stats, "Name", "SpeedRow"), rect(stats, rect(footer, hudArea)))
+		local center = bounds.x + bounds.width / 2
+		local rightEdge = hudArea.x + hudArea.width - 12
 		assert(
-			math.abs(bounds.x + bounds.width / 2 - (hudArea.x + hudArea.width / 2)) < 0.01,
-			"effect reveal must be top-center"
+			math.abs(center - (hudArea.x + hudArea.width / 2)) < 0.01
+				or math.abs(center - (hudArea.x + 321 + rightEdge) / 2) <= 1
+				or math.abs(center - (speed.x + speed.width + 4 + rightEdge) / 2) <= 1,
+			"effect reveal must center within its lane"
 		)
 		for _, label in { rush, tutorialLabel, toast } do
 			if label.Visible then
@@ -3302,11 +3452,13 @@ local function checkUrgency(
 	local landscape = phone and not portrait
 	hud.showToast("Welcome")
 	assert(
-		tutorialLabel.Size.Y.Offset == (if landscape then 24 else 35)
-			and toast.Size.Y.Offset == (if landscape then 29 else 38)
-			and toast.Position.Y.Offset - tutorialLabel.Position.Y.Offset - tutorialLabel.Size.Y.Offset == 7
-			and math.abs(weatherReveal.Size.X.Offset - math.min(500, (hudArea.width - 24) / 1.07)) < 1,
-		"chase without a weather banner must keep the original tutorial, toast and reveal geometry"
+		tutorialLabel.Size.Y.Offset == (if phone then 24 else 35)
+			and toast.Size.Y.Offset == (if phone then 29 else 38)
+			and toast.Position.Y.Offset - tutorialLabel.Position.Y.Offset - tutorialLabel.Size.Y.Offset == (if portrait
+				then 4
+				else 7)
+			and weatherReveal.Size.X.Offset <= math.min(500, (hudArea.width - 24) / 1.07),
+		"chase messages must keep their assigned heights, gap and width limit"
 	)
 	assert(
 		banner.AnchorPoint.X == 0.5
@@ -3388,7 +3540,14 @@ local function checkUrgency(
 		assert(rush.Visible, "Rush banner must show when its lane is clear")
 		local bounds = rect(rush, hudArea)
 		assert(contains(hudArea, bounds) and contains(device, bounds), "Rush pop must fit the HUD safe area")
-		assert(near(bounds.x + bounds.width / 2, hudArea.x + hudArea.width / 2), "Rush pop must be centered")
+		local center = bounds.x + bounds.width / 2
+		local rightLaneCenter = hudArea.x + (321 + hudArea.width - 12) / 2
+		local footerLaneCenter = (rowBounds.x + rowBounds.width + 4 + hudArea.x + hudArea.width - 12) / 2
+		assert(
+			near(center, hudArea.x + hudArea.width / 2)
+				or (not phone and (math.abs(center - rightLaneCenter) <= 1 or math.abs(center - footerLaneCenter) <= 1)),
+			"Rush pop must center within its lane"
+		)
 		if chasing then
 			assert(
 				separate(bounds, bannerBounds) and separate(bounds, badgeBounds),
@@ -4244,6 +4403,9 @@ local function checkRemoteBinding(clientSources: Sources)
 					payloadCallbacks.EquipGear = deps.requestEquipGear
 					payloadCallbacks.SellBoba = deps.requestSell
 					payloadCallbacks.ShakeBobas = deps.requestShake
+					for remote, callback in inventoryRequests do
+						payloadCallbacks[remote] = deps[callback]
+					end
 					hud = modules.HUDController.start(deps)
 					return {
 						openModal = openModal,
@@ -4388,6 +4550,13 @@ local function checkRemoteBinding(clientSources: Sources)
 			{ "BuyGear", { gearId = "Sneakers" } },
 			{ "EquipGear", { gearId = "Sneakers" } },
 			{ "EquipGear", {} },
+			{ "StoreBoba", {} },
+			{ "StoreBoba", { uid = 10 } },
+			{ "EquipBoba", { uid = 20 } },
+			{ "SwapBoba", { uid = 20, slotIndex = 1 } },
+			{ "EquipBest", {} },
+			{ "UnlockSlot", { slotIndex = 5 } },
+			{ "SellStoredBoba", { uid = 20 } },
 		}
 	do
 		local name, payload = request[1], request[2]
@@ -4925,12 +5094,11 @@ local function checkRotation(clientSources: Sources)
 			index.Visible and grid.ScrollingEnabled == not phone,
 			"rotation must keep the Index open and reflow its grid"
 		)
-		local menuBounds = rect(menu, area)
-		menuGeometry(menu, area)
+		checkActiveModal(gui, area, index, 630, not phone)
 		for _, root in modals:GetChildren() do
 			local modalBody = query(root, "Name", "Body")
 			local bounds = rect(modalBody, rect(root, rect(modals, area)))
-			assert(contains(area, bounds) and separate(menuBounds, bounds), "rotation must fit the modal and menu")
+			assert(contains(area, bounds), "rotation must fit the modal")
 			checkModalGeometry(modalBody, bounds, touch, phone)
 		end
 	end
@@ -5564,6 +5732,563 @@ local function checkWeatherModals(clientSources: Sources)
 	hud.destroy()
 end
 
+local function inventoryBoba(uid: number, income: number, slot: number?, id: string?)
+	return {
+		uid = uid,
+		slot = slot,
+		bobaId = id or "classic_milk_tea",
+		mutation = "Gold",
+		level = 3,
+		xp = 20,
+		xpToNext = 70,
+		incomePerSec = income,
+		sellPrice = 120,
+	}
+end
+
+local function checkInventoryNormalization(clientSources: Sources)
+	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
+	local equipped = inventoryBoba(1, 15.25, 5)
+	equipped.effect = "Fizzy"
+	local stored = inventoryBoba(2 ^ 53 - 1, 30)
+	local snapshot = normalizeSnapshot({
+		pedestals = { equipped, { slot = 8, bobaId = "matcha_latte", mutation = "Normal" }, ["2"] = true },
+		storage = { stored },
+		storageCap = 42,
+	})
+	assert(snapshot.storageCap == 42 and #snapshot.storage == 1, "storage and its cap must survive normalization")
+	assert(snapshot.pedestals[2] and snapshot.pedestals[5] and snapshot.pedestals[8], "occupancy must be preserved")
+	assert(
+		#snapshot.pedestalBobas == 2
+			and snapshot.pedestalBobas[1].effect == "Fizzy"
+			and snapshot.pedestalBobas[2].slot == 8,
+		"legacy pedestal Boba data must be preserved"
+	)
+	assert(#snapshot.equippedBobas == 1, "inventory needs a valid uid for each equipped Boba")
+	for index, owned in { snapshot.equippedBobas[1], snapshot.storage[1] } do
+		local raw = if index == 1 then equipped else stored
+		for _, key in
+			{ "uid", "slot", "bobaId", "mutation", "effect", "level", "xp", "xpToNext", "incomePerSec", "sellPrice" }
+		do
+			assert(owned[key] == raw[key], "inventory normalization must preserve " .. key)
+		end
+	end
+	for _, uid in { -1, 0, 2 ^ 53, 1.5, math.huge, 0 / 0, "5", false } do
+		local badPlaced = inventoryBoba(uid, 2, 2)
+		local badStored = inventoryBoba(uid, 2)
+		local result = normalizeSnapshot({ pedestals = { badPlaced }, storage = { badStored } })
+		assert(#result.equippedBobas == 0 and #result.storage == 0, "invalid inventory uids must be dropped")
+	end
+	local defaults = normalizeSnapshot({
+		storage = {
+			false,
+			{ bobaId = "classic_milk_tea" },
+			inventoryBoba(2, 4, nil, "Unknown"),
+			{
+				uid = 3,
+				bobaId = "matcha_latte",
+				effect = "Unknown",
+				level = 26,
+				xp = -1,
+				xpToNext = math.huge,
+				sellPrice = "300",
+				incomePerSec = 0 / 0,
+			},
+			{ uid = 4, bobaId = "matcha_latte", level = 25, xp = 9, xpToNext = 2 },
+		},
+		pedestals = { inventoryBoba(5, 5, 11), inventoryBoba(6, 5, 4, "Unknown") },
+		storageCap = 30.5,
+	})
+	assert(
+		defaults.storageCap == 30 and #defaults.storage == 2 and #defaults.equippedBobas == 0,
+		"invalid inventory entries or cap"
+	)
+	local safe = defaults.storage[1]
+	assert(
+		safe.uid == 3
+			and safe.level == 1
+			and safe.xp == 0
+			and safe.xpToNext == 0
+			and safe.sellPrice == 0
+			and safe.incomePerSec == 0
+			and safe.effect == nil
+			and safe.mutation == "Normal",
+		"malformed Boba fields must get safe defaults"
+	)
+	local maxed = defaults.storage[2]
+	assert(maxed.level == 25 and maxed.xp == 0 and maxed.xpToNext == 0, "max level has no XP progress")
+	local missing = normalizeSnapshot(nil)
+	assert(missing.storageCap == 30 and #missing.storage == 0, "missing inventory must default to empty storage")
+	assert(missing.unlockedSlots == 10, "missing seat count must preserve ten seats on older servers")
+	for _, entry in
+		{
+			{ -1, 4 },
+			{ 2, 4 },
+			{ 4, 4 },
+			{ 6, 6 },
+			{ 11, 10 },
+			{ 4.5, 10 },
+			{ "4", 10 },
+			{ false, 10 },
+			{ math.huge, 10 },
+			{ -math.huge, 10 },
+			{ 0 / 0, 10 },
+		}
+	do
+		assert(
+			normalizeSnapshot({ unlockedSlots = entry[1] }).unlockedSlots == entry[2],
+			"seat count must normalize to an integer from 4 to 10"
+		)
+	end
+end
+
+local function checkInventory(clientSources: Sources)
+	local hud, gui, services, newInstance, _, _, requests = startHUD(clientSources, 1280, 720)
+	local modals = query(gui, "Name", "Modals")
+	local menu = query(gui, "Name", "MenuArea")
+	local root = query(modals, "Name", inventoryTitle .. "Modal")
+	local body = query(root, "Name", "Body")
+	local content = query(body, "Name", "Content")
+	local grid = query(content, "Name", "InventoryGrid")
+	local details = query(content, "Name", "BobaDetails")
+	local move = query(details, "Name", "Move")
+	local sell = query(details, "Name", "Sell")
+	local store = query(content, "Name", "StoreCarried")
+	local equipBest = query(content, "Text", "Equip Best")
+	local unlockSeat = query(content, "Name", "UnlockSeat")
+	local fill = query(query(details, "Name", "Progress"), "Name", "Fill")
+	local milkTea = catalog.getBoba("classic_milk_tea")
+	local matcha = catalog.getBoba("matcha_latte")
+	local pedestals = { inventoryBoba(30, 4, 8), inventoryBoba(40, 4, 2, matcha.id) }
+	pedestals[2].effect = "Fizzy"
+	local midnight = catalog.getBoba("midnight_galaxy")
+	local stored =
+		{ inventoryBoba(14, 2, nil, midnight.id), inventoryBoba(12, 1260, nil, matcha.id), inventoryBoba(11, 1260) }
+	for uid = 50, 60 do
+		table.insert(stored, inventoryBoba(uid, 1))
+	end
+	local raw = { pedestals = pedestals, storage = stored, storageCap = 42, tutorialDone = true }
+	local function sync()
+		hud.update(normalize(raw))
+	end
+	local function tile(uid: number)
+		return query(grid, "Name", "Boba_" .. uid)
+	end
+	local function payloadIs(actual: any, expected: { [string]: any })
+		assert(type(actual) == "table", "inventory requires a table payload")
+		for key, value in actual do
+			assert(expected[key] == value, "unexpected inventory payload key or value " .. key)
+		end
+		for key, value in expected do
+			assert(actual[key] == value, "missing inventory payload key " .. key)
+		end
+	end
+	local function sent(remote: string, expected: { [string]: any })
+		local last = table.remove(requests.inventory)
+		assert(
+			last and last.remote == remote and #requests.inventory == 0,
+			"expected one inventory request to " .. remote
+		)
+		payloadIs(last.payload, expected)
+	end
+
+	local assets = namedInstance(newInstance, services.ReplicatedStorage, "Folder", "Assets")
+	local models = namedInstance(newInstance, assets, "Folder", "Bobas")
+	local function addModel(boba: any)
+		local model = namedInstance(newInstance, models, "Model", boba.assetName)
+		namedInstance(newInstance, model, "Part", "Mesh")
+		model.Clone = function()
+			local clone = newInstance("Model")
+			clone.GetBoundingBox = function()
+				return roblox.CFrame.new(), roblox.Vector3.new(2, 3, 2)
+			end
+			return clone
+		end
+	end
+	addModel(matcha)
+	sync()
+	query(menu, "Text", "Inventory").Activated:Fire()
+	assert(root.Visible and not details.Visible, "inventory must open with its grid")
+	assert(
+		grid.ClassName == "ScrollingFrame" and grid.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
+		"inventory grid must scroll vertically"
+	)
+	query(content, "Text", "Equipped 2/10")
+	query(content, "Text", "Storage 14/42")
+	for order, uid in { 40, 30, 11, 12, 14 } do
+		assert(tile(uid).LayoutOrder == order, "inventory order must use slots, descending stored income, then uid")
+	end
+	local placed = tile(40)
+	local preview = query(placed, "ClassName", "ViewportFrame")
+	query(placed, "Text", matcha.name)
+	query(placed, "Text", "Lv 3")
+	assert(query(placed, "Text", "Equipped").Visible, "equipped tile needs a marker")
+	local fallback = tile(11)
+	query(fallback, "Text", milkTea.name)
+	assert(
+		fallback.BackgroundColor3 == milkTea.color and not fallback:FindFirstChildWhichIsA("ViewportFrame"),
+		"missing model needs a rarity-colored name fallback"
+	)
+	assert(not query(fallback, "Text", "Equipped").Visible, "stored tile must hide equipped marker")
+
+	equipBest.Activated:Fire()
+	sent("EquipBest", {})
+	assert(not store.Visible, "Store carried Boba must hide when hands are empty")
+	store.Activated:Fire()
+	assert(#requests.inventory == 0, "hidden Store button must not send")
+	raw.carrying = { bobaId = milkTea.id, mutation = "Normal" }
+	sync()
+	assert(store.Visible and store.Text == "Store carried Boba", "carrying must show Store carried Boba")
+	store.Activated:Fire()
+	sent("StoreBoba", {})
+	assert(store.Visible, "Store carried Boba must wait for StateSync")
+	raw.carrying = nil
+	sync()
+	assert(not store.Visible, "dropping the carried Boba must hide Store carried Boba")
+	assert(tile(40) == placed and preview.Parent == placed, "inventory must reuse tiles and previews across syncs")
+
+	placed.Activated:Fire()
+	assert(details.Visible, "selecting a tile must show details")
+	local outline = query(placed, "ClassName", "UIStroke")
+	assert(outline.Color ~= theme.Palette.outline, "selected tile must be highlighted")
+	local effect = query(details, "Name", "Effect")
+	assert(
+		effect.Text == "Effect: Fizzy" and effect.TextColor3 == catalog.getEffect("Fizzy").color,
+		"details must show the sent effect in its color"
+	)
+	query(details, "Text", matcha.rarity)
+	query(details, "Text", "Gold")
+	query(details, "Text", "Lv 3")
+	query(details, "Text", "$4/s")
+	query(details, "Text", "Value $120")
+	assert(
+		math.abs(fill.Size.X.Scale - 20 / 90) < 0.0001,
+		"inventory XP must divide progress by progress plus remaining"
+	)
+	assert(move.Text == "Unequip", "equipped Boba must offer Unequip")
+	move.Activated:Fire()
+	sent("StoreBoba", { uid = 40 })
+	assert(move.Text == "Unequip" and tile(40) == placed, "Unequip must await server state")
+	sell.Activated:Fire()
+	assert(sell.Text == "Confirm?" and #requests.sells == 0, "inventory sell must not fire on the first tap")
+	sell.Activated:Fire()
+	assert(#requests.sells == 1, "confirmed equipped sell must send once")
+	payloadIs(requests.sells[1], { mode = "slot", slotIndex = 2 })
+
+	local scroll = roblox.Vector2.new(0, 30)
+	grid.CanvasPosition = scroll
+	addModel(milkTea)
+	pedestals[2].level = 25
+	raw.activeEvent = "SugarRush"
+	sync()
+	assert(
+		tile(40) == placed and placed:FindFirstChildWhichIsA("ViewportFrame") == preview and tile(11) == fallback,
+		"inventory must reuse tiles and previews across syncs"
+	)
+	assert(
+		grid.CanvasPosition == scroll and details.Visible and outline.Color ~= theme.Palette.outline,
+		"inventory must keep scroll and selection across syncs"
+	)
+	query(fallback, "ClassName", "ViewportFrame")
+	query(placed, "Text", "Lv 25")
+	local progress = query(details, "Name", "Progress")
+	query(progress, "Text", "MAX")
+	assert(fill.Size.X.Scale == 1, "maxed Boba must show a full XP bar")
+	assert(sell.Text == "Sell $240", "inventory sell price must use the event multiplier")
+	query(details, "Text", "Value $240")
+	raw.activeEvent = nil
+	sync()
+	assert(sell.Text == "Sell $120", "inventory sell price must refresh when the event ends")
+
+	sell.Activated:Fire()
+	local storedTile = tile(12)
+	storedTile.Activated:Fire()
+	assert(
+		sell.Text == "Sell $120" and outline.Color == theme.Palette.outline,
+		"changing selection must reset sell confirmation and highlight"
+	)
+	query(details, "Text", "Effect: None")
+	query(details, "Text", "$1.3K/s")
+	assert(move.Text == "Equip", "stored Boba must offer Equip when a slot is free")
+	move.Activated:Fire()
+	sent("EquipBoba", { uid = 12 })
+	for slot = 1, 10 do
+		if slot ~= 2 and slot ~= 8 then
+			table.insert(pedestals, inventoryBoba(100 + slot, 6, slot))
+		end
+	end
+	sync()
+	query(content, "Text", "Equipped 10/10")
+	assert(
+		move.Text == "Swap: " .. milkTea.name,
+		"Swap must name the lowest-income equipped Boba, breaking ties by uid"
+	)
+	move.Activated:Fire()
+	sent("SwapBoba", { uid = 12, slotIndex = 8 })
+
+	assert(not unlockSeat.Visible, "unlock button must hide at ten seats")
+	unlockSeat.Activated:Fire()
+	assert(#requests.inventory == 0, "hidden unlock button must send nothing")
+	raw.unlockedSlots = 4
+	local fullCafe = table.clone(pedestals)
+	raw.pedestals = { pedestals[2], inventoryBoba(21, 4, 1), inventoryBoba(24, 8, 4) }
+	sync()
+	assert(
+		query(content, "Name", "EquippedCount").Text == "Equipped 3/4",
+		"equipped count must use the unlocked seat count"
+	)
+	assert(move.Text == "Equip", "stored Boba must offer Equip with an unlocked seat free")
+	table.insert(raw.pedestals, inventoryBoba(23, 9, 3))
+	sync()
+	assert(move.Text == "Swap: " .. milkTea.name, "full unlocked seats must offer Swap while locked seats remain")
+	-- A stale equipped entry in a locked slot must never become a swap target.
+	table.insert(raw.pedestals, inventoryBoba(10, 1, 5, midnight.id))
+	sync()
+	assert(move.Text == "Swap: " .. milkTea.name, "Swap must ignore equipped entries in locked seats")
+	move.Activated:Fire()
+	sent("SwapBoba", { uid = 12, slotIndex = 1 })
+	assert(
+		unlockSeat.Visible and unlockSeat.Text == "Unlock seat $1K",
+		"unlock button must show the next catalog price"
+	)
+	unlockSeat.Activated:Fire()
+	sent("UnlockSlot", { slotIndex = 5 })
+	assert(
+		unlockSeat.Text == "Unlock seat $1K" and move.Text == "Swap: " .. milkTea.name,
+		"seat unlock must wait for StateSync"
+	)
+	table.remove(raw.pedestals)
+	raw.unlockedSlots = 5
+	sync()
+	assert(
+		unlockSeat.Text == "Unlock seat $5K" and move.Text == "Equip",
+		"StateSync must update the next seat price and equip action"
+	)
+	tile(14).Activated:Fire()
+	assert(
+		query(details, "Name", "Rarity").TextColor3 == midnight.color:Lerp(roblox.Color3.new(1, 1, 1), 0.45),
+		"inventory must lighten Midnight Galaxy rarity text"
+	)
+	raw.unlockedSlots = 10
+	raw.pedestals = fullCafe
+	sync()
+	storedTile.Activated:Fire()
+
+	sell.Activated:Fire()
+	assert(sell.Text == "Confirm?" and #requests.inventory == 0, "stored sell must not fire on the first tap")
+	sell.Activated:Fire()
+	sent("SellStoredBoba", { uid = 12 })
+	assert(tile(12) == storedTile and details.Visible, "selling must await server state")
+
+	local function reopenAfter(closeModal: () -> ())
+		sell.Activated:Fire()
+		assert(sell.Text == "Confirm?", "sell must be armed before closing")
+		closeModal()
+		assert(not root.Visible, "inventory must close")
+		query(menu, "Text", "Inventory").Activated:Fire()
+		assert(root.Visible and sell.Text == "Sell $120", "reopening inventory must have an unarmed sell action")
+	end
+	reopenAfter(function()
+		query(query(body, "Name", "Header"), "Text", "X").Activated:Fire()
+	end)
+	reopenAfter(function()
+		services.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
+	end)
+	reopenAfter(function()
+		query(menu, "Text", "Index").Activated:Fire()
+		assert(query(modals, "Name", "IndexModal").Visible, "Index must replace Inventory")
+	end)
+	assert(not query(modals, "Name", "IndexModal").Visible, "Inventory must replace Index")
+	sell.Activated:Fire()
+	table.remove(stored, 2)
+	sync()
+	assert(
+		storedTile.Parent == nil and not details.Visible and tile(40) == placed,
+		"selected Boba removal must close details and keep remaining tiles"
+	)
+	tile(11).Activated:Fire()
+	assert(sell.Text == "Sell $120", "Boba removal must reset sell confirmation")
+
+	query(menu, "Text", "Inventory").Activated:Fire()
+	stored[2].incomePerSec = 1400
+	raw.storageCap = 35
+	sync()
+	query(content, "Text", "Storage 13/42")
+	query(menu, "Text", "Inventory").Activated:Fire()
+	query(content, "Text", "Storage 13/35")
+	query(details, "Text", "$1.4K/s")
+end
+
+local function checkInventoryGeometry(clientSources: Sources, width: number, height: number, inset: number?)
+	local hud, gui = startHUD(clientSources, width, height, inset)
+	local area = screenAreas(width, height, inset)
+	local menu = query(gui, "Name", "MenuArea")
+	local modals = query(gui, "Name", "Modals")
+	local root = query(modals, "Name", inventoryTitle .. "Modal")
+	local body = query(root, "Name", "Body")
+	local content = query(body, "Name", "Content")
+	local grid = query(content, "Name", "InventoryGrid")
+	local details = query(content, "Name", "BobaDetails")
+	hud.update(normalize({
+		tutorialDone = true,
+		carrying = true,
+		unlockedSlots = 4,
+		pedestals = { inventoryBoba(1, 9, 1) },
+		storage = { inventoryBoba(2, 3) },
+	}))
+	assert(hud.openModal("Inventory"), "HUD must register Inventory")
+	syncModalGeometry(gui, area)
+	local bounds = rect(body, rect(root, rect(modals, area)))
+	assert(contains(area, bounds) and root.BackgroundTransparency == 1, "inventory must fit without a backdrop")
+	checkModalGeometry(body, bounds, true, isPhone(area))
+	local viewport = rect(content, bounds)
+	viewport.width -= content.ScrollBarThickness + 8
+	local unlock = query(content, "Name", "UnlockSeat")
+	local unlockBounds = rect(unlock, viewport)
+	assert(unlock.Visible, "paid seats must have an unlock button at every inventory viewport")
+	checkTouchTarget(unlockBounds)
+	for _, name in { "EquippedCount", "StorageCount", "EquipBest", "StoreCarried" } do
+		assert(
+			separate(unlockBounds, rect(query(content, "Name", name), viewport)),
+			"unlock must clear the inventory header"
+		)
+	end
+	local gridBounds = rect(grid, viewport)
+	local gridLayout = query(grid, "ClassName", "UIGridLayout")
+	local cellSize = gridLayout.CellSize
+	checkTouchTarget({
+		width = (gridBounds.width - grid.ScrollBarThickness - 8) * cellSize.X.Scale + cellSize.X.Offset,
+		height = cellSize.Y.Offset,
+	})
+	query(grid, "Name", "Boba_2").Activated:Fire()
+	assert(details.Visible, "inventory details must be accessible at every viewport")
+	checkModalGeometry(body, bounds, true, isPhone(area))
+	if width == 375 then
+		assert(not grid.Visible, "narrow inventory details must have their own view")
+	end
+	local back = query(details, "Text", "Back to inventory")
+	assert(back.Visible == not grid.Visible, "inventory Back must appear only in the details-only view")
+	local name = query(details, "Name", "BobaName")
+	if back.Visible then
+		assert(
+			name.Position.Y.Offset >= back.Position.Y.Offset + back.Size.Y.Offset,
+			"narrow details must leave space for Back"
+		)
+		back.Activated:Fire()
+		assert(grid.Visible and not details.Visible, "Back must restore the inventory grid")
+	else
+		assert(
+			name.Position.Y.Offset == 6
+				and query(details, "Name", "Rarity").Position.Y.Offset == 41
+				and query(details, "Name", "Progress").Position.Y.Offset == 118
+				and query(details, "Name", "Move").Position.Y.Offset == 158,
+			"split inventory details must move up into the space left by Back"
+		)
+	end
+	if width == 1280 then
+		assert(grid.Visible and details.Visible, "wide inventory must keep the grid beside details")
+	end
+
+	query(query(body, "Name", "Header"), "Text", "X").Activated:Fire()
+	assert(menu.Visible, "closing Inventory must restore the menu")
+end
+
+local function checkModalWidths(clientSources: Sources, width: number, height: number, sideGrid: boolean)
+	local hud, gui = startHUD(clientSources, width, height)
+	local area = screenAreas(width, height)
+	local modals = query(gui, "Name", "Modals")
+	local menu = query(gui, "Name", "MenuArea")
+	for _, entry in modalWidths do
+		assert(hud.openModal(entry[1]), "HUD must open " .. entry[1])
+		syncModalGeometry(gui, area)
+		local root = query(modals, "Name", entry[2] .. "Modal")
+		checkActiveModal(gui, area, root, entry[3], sideGrid)
+		query(query(query(root, "Name", "Body"), "Name", "Header"), "Text", "X").Activated:Fire()
+		assert(menu.Visible and not root.Visible, "closing a modal must restore the menu")
+	end
+	hud.openModal("Inventory")
+	hud.openModal("Codes")
+	assert(menu.Visible, "switching to a modal that fits must restore the menu")
+	hud.openModal("Inventory")
+	local inventory = query(modals, "Name", inventoryTitle .. "Modal")
+	query(query(query(inventory, "Name", "Body"), "Name", "Header"), "Text", "X").Activated:Fire()
+	assert(menu.Visible and not inventory.Visible, "closing Inventory must restore the menu")
+end
+
+local function checkMessageWidths(clientSources: Sources, width: number, height: number, grid: boolean)
+	local hud, gui, services = startHUD(clientSources, width, height)
+	local area, device, touch = screenAreas(width, height)
+	local hudLayer = query(gui, "Name", "HUD")
+	local menu = query(gui, "Name", "MenuArea")
+	local messages = query(gui, "Name", "Messages")
+	local footer = query(hudLayer, "Name", "Footer")
+	local stats = query(footer, "Name", "Stats")
+	local statsBounds = rect(stats, rect(footer, area))
+	local speedBounds = rect(query(stats, "Name", "SpeedRow"), statsBounds)
+	hud.update(empty)
+	hud.showToast("Boba stored!")
+	hud.update(normalize({ isRushHour = true }))
+	hud.showEffectReveal("classic_milk_tea", "Fizzy")
+	services.advance(0.31)
+	assert((rect(menu, area).height > 48) == grid, "viewport must use the expected grid or split row")
+	local notices = {
+		{ query(hudLayer, "Name", "TutorialBanner"), area.width * 0.86 },
+		{ query(messages, "Name", "Toast"), math.min(440, area.width * 0.68) },
+		{ query(messages, "Name", "RushHourBanner"), math.min(436, (area.width - 32) / 1.08) },
+		{ query(messages, "Name", "EffectReveal"), math.min(500, (area.width - 24) / 1.07) },
+	}
+	local buttons = menuGeometry(menu, area)
+	for _, entry in notices do
+		local notice, normalWidth = entry[1], entry[2]
+		assert(notice.Visible, "width check requires a visible " .. notice.Name)
+		-- Lune has no GUI engine. Resolve the mock's rendered geometry into the absolute properties.
+		local rendered = rect(notice, rect(notice.Parent, area))
+		notice.AbsoluteSize = roblox.Vector2.new(rendered.width, rendered.height)
+		notice.AbsolutePosition = roblox.Vector2.new(rendered.x, rendered.y)
+		local bounds = {
+			x = notice.AbsolutePosition.X,
+			y = notice.AbsolutePosition.Y,
+			width = notice.AbsoluteSize.X,
+			height = notice.AbsoluteSize.Y,
+		}
+		assert(bounds.width >= math.min(300, normalWidth) - 0.01, notice.Name .. " must keep a readable width")
+		assert(contains(area, bounds), notice.Name .. " must fit inside the HUD safe area")
+		assert(separate(statsBounds, bounds) and separate(speedBounds, bounds), notice.Name .. " must clear the stats")
+		if touch then
+			checkNativeZones(bounds, device, notice.Name)
+		end
+		for _, button in buttons do
+			assert(separate(button, bounds), notice.Name .. " must clear every menu button")
+		end
+	end
+end
+
+checkInventoryNormalization(sources)
+checkInventory(sources)
+for _, size in
+	{
+		{ 1280, 720 },
+		{ 667, 375, 36 },
+		{ 667, 375, 58 },
+		{ 375, 667, 58 },
+		{ 812, 375, 58 },
+		{ 800, 600 },
+		{ 800, 528 },
+	}
+do
+	checkInventoryGeometry(sources, size[1], size[2], size[3])
+end
+for _, size in { { 800, 600 }, { 800, 528 }, { 850, 640 }, { 700, 560 }, { 812, 598 } } do
+	checkMessageWidths(sources, size[1], size[2], true)
+	checkModalWidths(sources, size[1], size[2], true)
+end
+checkMessageWidths(sources, 600, 528, false)
+checkModalWidths(sources, 600, 528, false)
+checkModalWidths(sources, 1280, 720, true)
+for _, size in { { 667, 375 }, { 375, 667 }, { 812, 375 } } do
+	checkModalWidths(sources, size[1], size[2], false)
+end
+
 checkRebirthNormalization(sources)
 checkWeatherNormalization(sources)
 checkEventBanner(sources)
@@ -5583,6 +6308,7 @@ checkUrgency(sources, 667, 375, 58)
 checkUrgency(sources, 812, 375, 48)
 checkUrgency(sources, 1280, 720)
 checkUrgency(sources, 800, 600)
+checkUrgency(sources, 800, 528)
 checkHUD(sources, 1280, 720)
 checkHUD(sources, 667, 375, 36)
 checkHUD(sources, 667, 375, 58)
@@ -5625,6 +6351,58 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+for _, regression in
+	{
+		{
+			"boba.xp / total",
+			"boba.xp / boba.xpToNext",
+			"inventory XP must divide progress by progress plus remaining",
+		},
+		{
+			"Theme.money(boba.sellPrice * sellMultiplier)",
+			"Theme.money(boba.sellPrice)",
+			"inventory sell price must use the event multiplier",
+		},
+		{ "slotIndex = weakest.slot", "slotIndex = 2", "unexpected inventory payload key or value slotIndex" },
+		{
+			'string.format("Equipped %d/%d", occupiedUnlocked, snapshot.unlockedSlots)',
+			'string.format("Equipped %d/%d", occupiedUnlocked, 10)',
+			"equipped count must use the unlocked seat count",
+		},
+		{
+			"hasFreeSlot = occupiedUnlocked < snapshot.unlockedSlots",
+			"hasFreeSlot = occupiedUnlocked < 10",
+			"full unlocked seats must offer Swap while locked seats remain",
+		},
+		{ "slotIndex = nextSeat", "slotIndex = nextSeat - 1", "unexpected inventory payload key or value slotIndex" },
+		{
+			"rarity.TextColor3 = info.color:Lerp(Color3.new(1, 1, 1), 0.45)",
+			"rarity.TextColor3 = info.color",
+			"inventory must lighten Midnight Galaxy rarity text",
+		},
+		{ "if not sellArmed then", "if false then", "inventory sell must not fire on the first tap" },
+		{
+			"local function upsert(boba: Theme.OwnedBoba, order: number)",
+			"for uid, tile in tiles do tile.button:Destroy(); tiles[uid] = nil end\n\t\tlocal function upsert(boba: Theme.OwnedBoba, order: number)",
+			"inventory must reuse tiles and previews across syncs",
+		},
+		{
+			"requests.requestEquipBoba({ uid = uid })",
+			"requests.requestEquipBoba({ uid = uid, slotIndex = 1 })",
+			"unexpected inventory payload key or value slotIndex",
+		},
+	}
+do
+	reject("InventoryModal.luau", regression[1], regression[2], regression[3], checkInventory)
+end
+reject(
+	"init.client.luau",
+	"storage = stored,",
+	"storage = {},",
+	"storage and its cap must survive normalization",
+	checkInventoryNormalization
+)
 
 for _, mutation in
 	{
@@ -5973,6 +6751,44 @@ reject(
 	"Rush banner must not contain the old subtitle",
 	checkRushAnimation
 )
+for _, mutation in
+	{
+		{
+			"HUDController.luau",
+			"local column = (index - 1) % 3",
+			"local column = (3 - index) % 3",
+			"grid menu geometry or reading order",
+		},
+		{
+			"HUDController.luau",
+			"column * (Theme.MenuButtonWidth + Theme.MenuGap)",
+			"column * (Theme.MenuButtonWidth - Theme.MenuGap)",
+			"menu buttons must not overlap",
+		},
+	}
+do
+	reject(mutation[1], mutation[2], mutation[3], mutation[4], function(changed)
+		checkHUD(changed, 800, 528)
+	end)
+end
+reject(
+	"UITheme.luau",
+	'local left = if parent:GetAttribute("SideMenu") then Theme.MenuGutter else 8',
+	"local left = 8",
+	"modal body must not overlap a menu button",
+	function(changed)
+		checkModalWidths(changed, 800, 528, true)
+	end
+)
+reject(
+	"HUDController.luau",
+	"return math.min(width, rightEdge - left), (left + rightEdge - size.X) / 2",
+	"return centeredWidth, 0",
+	"must keep a readable width",
+	function(changed)
+		checkMessageWidths(changed, 800, 600, true)
+	end
+)
 reject("HUDController.luau", "messageTop + 5", "5", "Rush pop must clear RUN!! and the chase badge", checkUrgency)
 reject(
 	"HUDController.luau",
@@ -5985,7 +6801,7 @@ reject(
 )
 reject(
 	"HUDController.luau",
-	"math.ceil(RUSH_HEIGHT * RUSH_POP_SCALE) + 8",
+	"math.ceil(rushHeight * RUSH_POP_SCALE) + 8",
 	"0",
 	"Rush pop must leave room for tutorial and toast",
 	checkUrgency
@@ -6080,15 +6896,15 @@ reject(
 )
 reject(
 	"HUDController.luau",
-	'bindModal("Rebirth", 3, palette.rebirth, rebirth)',
-	'bindModal("Rebirth", 3, palette.rebirth, sell)',
+	'bindModal("Rebirth", 4, palette.rebirth, rebirth)',
+	'bindModal("Rebirth", 4, palette.rebirth, sell)',
 	"left-menu Rebirth must open Rebirth",
 	checkBooths
 )
 reject(
 	"HUDController.luau",
-	'bindModal("Index", 2, palette.index, indexModal)',
-	'bindModal("Index", 2, palette.index, shaker)',
+	'bindModal("Index", 3, palette.index, indexModal)',
+	'bindModal("Index", 3, palette.index, shaker)',
 	"left-menu Index must open Index",
 	checkBooths
 )
@@ -6405,14 +7221,19 @@ for _, mutation in
 			"pedestal trail must use the PromptPoint part position",
 		},
 		{
-			"nearestEmptyPedestal(base, characterRoot.Position, occupied)",
-			'nearestEmptyPedestal(base.Parent:FindFirstChild("Base_2") or base, characterRoot.Position, occupied)',
+			"nearestEmptyPedestal(base, characterRoot.Position, occupied, unlockedSlots)",
+			'nearestEmptyPedestal(base.Parent:FindFirstChild("Base_2") or base, characterRoot.Position, occupied, unlockedSlots)',
 			"return must target the nearest empty pedestal in the assigned cafe",
 		},
 		{
-			"or (nextReturning and occupancyChanged(occupied, snapshot.pedestals))",
+			"or occupancyChanged(occupied, snapshot.pedestals, unlockedSlots)",
 			"",
 			"string-keyed occupancy changes must retarget the trail synchronously",
+		},
+		{
+			"nearestEmptyPedestal(base, characterRoot.Position, occupied, unlockedSlots)",
+			"nearestEmptyPedestal(base, characterRoot.Position, occupied, 10)",
+			"return arrows must skip locked seats",
 		},
 		{ 'boba:GetAttribute("ZoneId") == FIRST_ZONE', "false", "grab must target the nearest Zone 1 boba" },
 		{
@@ -6539,15 +7360,18 @@ reject(
 	"RUN!! must be centered",
 	checkUrgency
 )
+reject(
+	"HUDController.luau",
+	"local step = buttonWidth + (if portrait then portraitGap else 8)",
+	"local step = buttonWidth - 8",
+	"menu buttons must not overlap",
+	function(changed)
+		checkHUD(changed, 667, 375)
+	end
+)
 for _, mutation in
 	{
-		{
-			"menu.Parent = if phone then nil else menuArea",
-			"menu.Parent = menuArea",
-			"phone menu must use explicit slots",
-		},
-		{ "local step = buttonWidth + 8", "local step = buttonWidth - 8", "menu buttons must not overlap" },
-		{ 'bindModal("Settings", 5, palette.settings, settings)', "", "menu must have five buttons" },
+		{ 'bindModal("Inventory", 2, palette.inventory, inventory)', "", "menu must have six buttons" },
 		{
 			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 250)',
 			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 250)\n\tsettingsRoot.BackgroundTransparency = 0.4',
@@ -6678,7 +7502,12 @@ reject(
 	"missing or invalid settings default to ON",
 	checkRemoteBinding
 )
-reject("HUDController.luau", "messageTop + toastTop", "toastTop", "menu must clear tutorial and toast")
+reject(
+	"HUDController.luau",
+	"UDim2.new(0.5, if phone then 0 else toastShift, 0, messageTop + toastTop)",
+	"UDim2.new(0.5, 0, 0, toastTop)",
+	"menu must clear tutorial and toast"
+)
 reject(
 	"IndexModal.luau",
 	'string.format(" Bobas  (%d / %d)", progress, milestoneTarget)',
@@ -6881,15 +7710,15 @@ reject(
 reject("HeistUrgency.luau", "local top = 12", "local top = 56", "RUN!! must sit just below the topbar", checkUrgency)
 reject(
 	"HUDController.luau",
-	"then chaseClearance + 62",
+	"then menuTop + menuHeight + (if compactMessages then 3 else 7)",
 	"then 62",
 	"tutorial and toast must clear the chase stack",
 	checkUrgency
 )
 reject(
 	"HUDController.luau",
-	"then chaseClearance + 7 elseif phone",
-	"then 7 elseif phone",
+	"UDim2.fromOffset(if grid then 12 else 10, menuTop)",
+	"UDim2.fromOffset(if grid then 12 else 10, if portrait then 7 else menuTop)",
 	"gameplay menu and stats must clear the urgency controls",
 	checkUrgency
 )
@@ -6973,7 +7802,7 @@ reject(
 
 print(
 	string.format(
-		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375 and 800x600, booth, arrow, urgency, coin wall and remote behavior, and %d negative cases",
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375 800x600 and 800x528, inventory, booth, arrow, urgency, coin wall and remote behavior, and %d negative cases",
 		#files,
 		rejected
 	)

@@ -5,6 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local BobaLevels = require(ReplicatedStorage.Shared.BobaLevels)
 local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
@@ -143,6 +144,62 @@ local function normalizePedestalBobas(raw: { [any]: any }): { Theme.PedestalBoba
 	return bobas
 end
 
+local function normalizeOwnedBoba(entry: any, seen: { [number]: boolean }): Theme.OwnedBoba?
+	local boba = normalizeBoba(entry)
+	if not boba then
+		return nil
+	end
+	local uid = numberField(entry, "uid")
+	if not uid or uid < 1 or uid > 2 ^ 53 - 1 or uid % 1 ~= 0 or seen[uid] then
+		return nil
+	end
+	seen[uid] = true
+	local rawLevel = numberField(entry, "level") or 1
+	local level = if rawLevel % 1 == 0 and rawLevel >= 1 and rawLevel <= BobaLevels.MaxLevel then rawLevel else 1
+	local maxed = level == BobaLevels.MaxLevel
+	return {
+		uid = uid,
+		bobaId = boba.bobaId,
+		mutation = boba.mutation,
+		effect = boba.effect,
+		level = level,
+		xp = if maxed then 0 else numberField(entry, "xp") or 0,
+		xpToNext = if maxed then 0 else numberField(entry, "xpToNext") or 0,
+		sellPrice = numberField(entry, "sellPrice") or 0,
+		incomePerSec = numberField(entry, "incomePerSec") or 0,
+	}
+end
+
+local function normalizeInventory(pedestals: { [any]: any }, storage: { [any]: any })
+	local equipped: { Theme.EquippedBoba } = {}
+	local stored: { Theme.OwnedBoba } = {}
+	local seen: { [number]: boolean } = {}
+	local slots: { [number]: boolean } = {}
+	for _, entry in next, pedestals do
+		if type(entry) ~= "table" then
+			continue
+		end
+		local slot = numberField(entry, "slot")
+		if not slot or slot < 1 or slot > 10 or slot % 1 ~= 0 or slots[slot] then
+			continue
+		end
+		local boba = normalizeOwnedBoba(entry, seen)
+		if boba then
+			local placed = boba :: Theme.EquippedBoba
+			placed.slot = slot
+			table.insert(equipped, placed)
+			slots[slot] = true
+		end
+	end
+	for _, entry in next, storage do
+		local boba = normalizeOwnedBoba(entry, seen)
+		if boba then
+			table.insert(stored, boba)
+		end
+	end
+	return equipped, stored
+end
+
 local function normalize(payload: unknown): Theme.Snapshot
 	local data: { [string]: any } = if type(payload) == "table" then payload :: { [string]: any } else {}
 	local speedLevel = math.max(1, math.floor(numberField(data, "speedLevel", "SpeedLevel") or 1))
@@ -200,6 +257,9 @@ local function normalize(payload: unknown): Theme.Snapshot
 		return type(value) == "boolean"
 	end, "tutorialDone", "TutorialDone") == true
 	local pedestals = tableField(data, "pedestals") or {}
+	local equipped, stored = normalizeInventory(pedestals, tableField(data, "storage") or {})
+	local storageCap = numberField(data, "storageCap") or 30
+	local unlockedSlots = rawget(data, "unlockedSlots")
 	local settings = tableField(data, "settings") or {}
 	local event = EventCatalog.getEvent(rawget(data, "activeEvent"))
 
@@ -221,6 +281,12 @@ local function normalize(payload: unknown): Theme.Snapshot
 		baseIndex = baseIndex,
 		pedestals = normalizePedestals(pedestals),
 		pedestalBobas = normalizePedestalBobas(pedestals),
+		equippedBobas = equipped,
+		storage = stored,
+		storageCap = if storageCap >= 1 and storageCap <= 2 ^ 53 - 1 and storageCap % 1 == 0 then storageCap else 30,
+		unlockedSlots = if type(unlockedSlots) == "number" and unlockedSlots % 1 == 0
+			then math.clamp(unlockedSlots, Catalog.StartingSlots, Catalog.MaxSlots)
+			else Catalog.MaxSlots,
 		unlockedZone = numberField(data, "unlockedZone") or 1,
 		trapCharges = if trapCharges % 1 == 0 and trapCharges <= GearCatalog.TrapChargeCap then trapCharges else 0,
 		ownedGear = ownedGear,
@@ -360,6 +426,36 @@ local hud = HUDController.start({
 	requestSell = function(payload)
 		if events.SellBoba then
 			events.SellBoba:FireServer(payload)
+		end
+	end,
+	requestStoreBoba = function(payload)
+		if events.StoreBoba then
+			events.StoreBoba:FireServer(payload)
+		end
+	end,
+	requestEquipBoba = function(payload)
+		if events.EquipBoba then
+			events.EquipBoba:FireServer(payload)
+		end
+	end,
+	requestSwapBoba = function(payload)
+		if events.SwapBoba then
+			events.SwapBoba:FireServer(payload)
+		end
+	end,
+	requestEquipBest = function(payload)
+		if events.EquipBest then
+			events.EquipBest:FireServer(payload)
+		end
+	end,
+	requestUnlockSlot = function(payload)
+		if events.UnlockSlot then
+			events.UnlockSlot:FireServer(payload)
+		end
+	end,
+	requestSellStoredBoba = function(payload)
+		if events.SellStoredBoba then
+			events.SellStoredBoba:FireServer(payload)
 		end
 	end,
 	requestShake = function(payload)
