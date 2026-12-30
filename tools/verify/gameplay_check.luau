@@ -528,7 +528,9 @@ do
 			RunwayService = setmetatable({
 				init = function(bobaCatalog, state, worldMap, assetRoot, pickups, reveal)
 					Runway.init(bobaCatalog, state, worldMap, assetRoot, pickups, reveal, {
-						clock = env.os.clock,
+						clock = function()
+							return clock + (persistence.runwayClockOffset or 0)
+						end,
 						rng = persistence.weatherRng,
 					})
 				end,
@@ -914,6 +916,12 @@ local function movePlayer(who: any, position: any)
 	who.Character:PivotTo(CFrame.new(position))
 end
 
+function persistence.elapseReturnTime(who: any)
+	local root = assert(State.getLivingRoot(who))
+	local carrySpeed = State.getState(who).walkSpeed
+	clock += 0.5 * math.max(0, root.Position.Z - boundary - 20) / (carrySpeed * 1.2) + 0.001
+end
+
 local function checkSnapshotIncome(snapshot: any, tier: number, label: string)
 	local total = 0
 	local rebirth = catalog.getRebirthTier(tier)
@@ -1063,6 +1071,7 @@ reject(pendingSign.Enabled, "new base has no pending cash to show")
 local untappedCash = live.cash
 live.pendingCash = 4.75
 local snapshotBeforeTouch = updates[player]
+persistence.elapseReturnTime(player)
 movePlayer(player, collect.Position + Vector3.new(0, 2, 0))
 bases.Base_2.CollectZone.Touched:Fire(player.Character.PrimaryPart)
 expect(live.carrying, "Touching another player's Collect Zone cannot deposit")
@@ -1165,7 +1174,7 @@ for _, case in
 do
 	expect(Runway.formatRushHourCountdown(case.seconds, case.rush) == case.text, "Formatted countdown " .. case.text)
 end
-tick(233.75)
+tick(340 - clock)
 expect(countdownLabel.Text == "RUSH HOUR! 01:00", "Countdown label enters Rush Hour")
 expect(
 	updates[player].isRushHour and updates[player].rushHourRemaining == 60,
@@ -1222,6 +1231,7 @@ do
 		Runway.grab(player, pickup)
 		persistence.checkHeldBoba(player, player.Character.RightHand)
 		local pose = persistence.poseTracks[player.Character.Humanoid]
+		persistence.elapseReturnTime(player)
 		movePlayer(player, collect.Position)
 		tick(0.1)
 		local tool = checkCarriedTool(player)
@@ -1870,6 +1880,7 @@ reject(runtime:FindFirstChild("BonkBurst", true), "failed bonk does not play a b
 
 grabFromRunway(victim)
 local victimBase = bases[victimState.baseId]
+persistence.elapseReturnTime(victim)
 movePlayer(victim, victimBase.Pedestals.Pedestal_1.SlotAnchor.Position)
 victimBase.Pedestals.Pedestal_1.SlotAnchor.PlacePrompt.Triggered:Fire(victim)
 local depositBurst = assert(runtime:FindFirstChild("DepositBurst"))
@@ -1919,41 +1930,42 @@ for _, case in rarityCases do
 	end
 end
 
-local grabbedBeam = legendaryPickup.PrimaryPart.RarityBeam
-movePlayer(victim, legendaryPickup:GetPivot().Position + Vector3.new(0, 2, 0))
-Runway.grab(victim, legendaryPickup:GetAttribute("PickupId"))
-expect(victimState.carrying and grabbedBeam.Parent == nil, "Grabbing destroys the pickup beam")
-reject(persistence.checkHeldBoba(victim):FindFirstChild("RarityBeam", true), "carry clone has no rarity beam")
-local beforeRefill = activeBobas:GetChildren()
-tick(6)
-local refilledBeam
-for _, candidate in activeBobas:GetChildren() do
-	if candidate:GetAttribute("ZoneId") == catalog.Zones[3].id and not table.find(beforeRefill, candidate) then
-		refilledBeam = candidate:FindFirstChild("RarityBeam", true)
+do
+	local grabbedBeam = legendaryPickup.PrimaryPart.RarityBeam
+	movePlayer(victim, legendaryPickup:GetPivot().Position + Vector3.new(0, 2, 0))
+	Runway.grab(victim, legendaryPickup:GetAttribute("PickupId"))
+	expect(victimState.carrying and grabbedBeam.Parent == nil, "Grabbing destroys the pickup beam")
+	reject(persistence.checkHeldBoba(victim):FindFirstChild("RarityBeam", true), "carry clone has no rarity beam")
+	expect(Runway.dropCarriedBoba(victim, "manual"), "Legendary Boba returns to the runway")
+	local legendaryZone = catalog.Zones[3].id
+	local legendaryPad = runwayMap[legendaryZone].SpawnPads.Pad_1
+	local legendaryFrame = legendaryPad.CFrame * CFrame.new(0, legendaryPad.Size.Y / 2, 0)
+	for _, candidate in activeBobas:GetChildren() do
+		if cframesMatch(candidate:GetPivot(), legendaryFrame) then
+			movePlayer(victim, legendaryFrame.Position + Vector3.new(0, 2, 0))
+			Runway.grab(victim, candidate)
+			break
+		end
 	end
-end
-expect(refilledBeam, "A scheduled Legendary refill spawns with a beam")
-expect(Runway.dropCarriedBoba(victim, "manual"), "Legendary Boba returns to the runway")
-local replacementBeams: { [any]: any } = {}
-for _, candidate in activeBobas:GetChildren() do
-	if candidate:GetAttribute("BobaId") == "taro_pearl" or candidate:GetAttribute("BobaId") == "ube_cloud_boba" then
-		replacementBeams[candidate] = candidate:FindFirstChild("RarityBeam", true)
+	expect(victimState.carrying, "Grabbing a Legendary pad cup frees a pad")
+	local beforeRefill = activeBobas:GetChildren()
+	tick(6)
+	local refilledBeam
+	for _, candidate in activeBobas:GetChildren() do
+		if cframesMatch(candidate:GetPivot(), legendaryFrame) and not table.find(beforeRefill, candidate) then
+			refilledBeam = candidate:FindFirstChild("RarityBeam", true)
+		end
 	end
-end
-for _ = 1, 2 do
-	dropRarity("taro_pearl")
-end
-local recycled = 0
-for candidate, beam in replacementBeams do
-	if candidate.Parent == nil then
-		expect(beam.Parent == nil, "Recycling a runway pickup destroys its beam")
-		recycled += 1
+	expect(refilledBeam, "A scheduled Legendary refill spawns with a beam")
+	expect(Runway.dropCarriedBoba(victim, "manual"), "Legendary pad cup drops to the floor")
+	for _ = 1, 2 do
+		dropRarity("taro_pearl")
 	end
-end
-expect(recycled > 0, "A full zone recycled a pickup with a beam")
-for _, instance in engine.Workspace:GetDescendants() do
-	if instance.Name == "RarityBeam" then
-		expect(instance:IsDescendantOf(activeBobas), "Every live rarity beam belongs to a runway pickup")
+	expect(refilledBeam:IsDescendantOf(activeBobas), "Floor drops preserve the scheduled pad pickup and its beam")
+	for _, instance in engine.Workspace:GetDescendants() do
+		if instance.Name == "RarityBeam" then
+			expect(instance:IsDescendantOf(activeBobas), "Every live rarity beam belongs to a runway pickup")
+		end
 	end
 end
 
@@ -1966,6 +1978,7 @@ local debris = engine.Debris
 engine.Debris = nil
 runtime.Parent = nil
 grabFromRunway(victim)
+persistence.elapseReturnTime(victim)
 movePlayer(victim, victimBase.CollectZone.Position + Vector3.new(0, 2, 0))
 Base.deposit(victim)
 local fallbackBurst = assert(engine.Workspace:FindFirstChild("DepositBurst", true))
@@ -2131,14 +2144,8 @@ do
 		assert(#matches == 1, "Expected exactly one pickup at " .. tostring(frame.Position))
 		return matches[1]
 	end
-	local function originCount(): number
-		local count = 0
-		for _, cup in activeBobas:GetChildren() do
-			if cup:GetAttribute("ZoneId") == originZone.Name then
-				count += 1
-			end
-		end
-		return count
+	local function originPadCount(): number
+		return #pickupsAt(frameA) + #pickupsAt(frameB)
 	end
 	local function dropNew(who: any, reason: string, frame: CFrame, lockout: number?): any
 		local before = activeBobas:GetChildren()
@@ -2162,7 +2169,7 @@ do
 		expect(
 			returned:GetAttribute("ZoneId") == originZone.Name
 				and returned:FindFirstChild("RarityBeam", true)
-				and originCount() <= 2,
+				and originPadCount() <= 2,
 			"Secret return has a rarity beam and stays within the origin zone cap"
 		)
 		return checkGrabPrompt(returned)
@@ -2195,7 +2202,10 @@ do
 		"Barista bonk creates a fresh prompt on the original pad far from the hit"
 	)
 	tick(6)
-	expect(cupAt(frameA) == returned and cupAt(frameB) and originCount() == 2, "Refill respects the returned cup's pad")
+	expect(
+		cupAt(frameA) == returned and cupAt(frameB) and originPadCount() == 2,
+		"Refill respects the returned cup's pad"
+	)
 
 	grabCup(carrier, returned)
 	carrying = carrierState.carrying
@@ -2212,7 +2222,7 @@ do
 			and occupantBeam.Parent == nil
 			and occupantPrompt.Parent == nil
 			and cupAt(frameB) == otherPadCup
-			and originCount() == 2,
+			and originPadCount() == 2,
 		"Returning to an occupied pad recycles its cup, prompt and beam"
 	)
 
@@ -2225,16 +2235,13 @@ do
 	returned = dropNew(carrier, "barista", hit)
 	checkReturn(returned, carrying, frameA)
 	expect(
-		padless.Parent == nil and cupAt(frameB) == otherPadCup,
-		"A full zone recycles a floor pickup before a pad pickup"
+		padless.Parent == activeBobas and cupAt(frameB) == otherPadCup,
+		"A pad return leaves the floor pickup and the other pad cup"
 	)
 
 	-- Exercise the equipped Straw Bat with the victim far from their origin.
 	grabCup(carrier, returned)
-	expect(
-		carrierState.carrying.effect == "Frosty",
-		"Bobarista return keeps the effect when it recycles a floor pickup"
-	)
+	expect(carrierState.carrying.effect == "Frosty", "Bobarista return keeps the effect alongside a floor pickup")
 	movePlayer(carrier, hit.Position)
 	movePlayer(attacker, hit.Position + Vector3.new(3, 0, 0))
 	local beforeBat = activeBobas:GetChildren()
@@ -2274,11 +2281,12 @@ do
 		elseif action == "removePlayer" then
 			expect(Runway.setEffectOnCarried(carrier, "Fizzy"), "Set an effect before leaving")
 		end
-		movePlayer(carrier, hit.Position)
 		if action == "deposit" then
+			persistence.elapseReturnTime(carrier)
 			movePlayer(carrier, bases[carrierState.baseId].CollectZone.Position)
 			Base.deposit(carrier)
 		elseif action == "removePlayer" then
+			movePlayer(carrier, hit.Position)
 			Runway.removePlayer(carrier)
 			returned = cupAt(frameB)
 			expect(
@@ -2291,6 +2299,7 @@ do
 			expect(State.getState(helper).carrying.effect == "Fizzy", "Leave returns the effect to the runway")
 			assert(Runway.dropCarriedBoba(helper, "manual", hit))
 		else
+			movePlayer(carrier, hit.Position)
 			assert(Runway.dropCarriedBoba(carrier, "manual", hit))
 		end
 		expect(not carrierState.carrying, action .. " clears the carried state")
@@ -2324,7 +2333,7 @@ do
 	padB:Destroy()
 	returned = dropNew(carrier, "barista", hit)
 	checkReturn(returned, carrying, frameB)
-	expect(originCount() == 1, "With no usable pads, the saved pickup pivot is used")
+	expect(cupAt(frameB) == returned, "With no usable pads, the saved pickup pivot is used")
 	local beforeEmptyBonk = #activeBobas:GetChildren()
 	reject(Runway.dropCarriedBoba(carrier, "barista", hit, 1.5), "Barista bonk without a carried Boba")
 	expect(#activeBobas:GetChildren() == beforeEmptyBonk, "Empty Barista bonk spawns nothing")
@@ -2493,6 +2502,7 @@ do
 	deny(sell, "Selling with a non-table payload", "carried")
 	deny(sell, "Selling with no arguments")
 	deny(sell, "Selling with extra arguments", { mode = "carried" }, nil)
+	persistence.elapseReturnTime(seller)
 	movePlayer(seller, anchorAt(1).Position)
 	deny(sell, "Selling with an invalid mode", { mode = "bogus" })
 	local tool = checkCarriedTool(seller)
@@ -4478,6 +4488,7 @@ function persistence.verifyEffects()
 	Runway.cloneBoba = cloneBoba
 	reject(state.carrying.effect, "Cleared pickup is grabbed without an effect")
 	checkHiddenCarry(held, 0)
+	persistence.elapseReturnTime(guest)
 	movePlayer(guest, spot)
 	tick(0.1)
 	local tool = checkCarriedTool(guest)
@@ -4552,6 +4563,7 @@ function persistence.verifyEffects()
 	tick(0.1)
 	checkHiddenCarry(held, 1)
 
+	persistence.elapseReturnTime(guest)
 	movePlayer(guest, Vector3.new(0, 2, boundary))
 	expect(Runway.setEffectOnCarried(guest, "Spicy"), "A setter can reveal an in-hand effect before the safe-zone poll")
 	checkReveal(2, "Spicy")
@@ -4611,6 +4623,7 @@ function persistence.verifyEffects()
 	checkHiddenCarry(held, 2)
 	expect(state.carrying.effect == "Stormy", "Manual drop retains the server-only effect when grabbed again")
 
+	persistence.elapseReturnTime(guest)
 	movePlayer(guest, spot)
 	remotes.DepositBoba.OnServerEvent:Fire(guest, 1)
 	checkReveal(3, "Stormy")
@@ -4675,6 +4688,7 @@ function persistence.verifyEffects()
 	pickup = spawnTestPickup(guest, bobaId, "Gold")
 	expect(Runway.setEffectOnPickup(pickup, "Spicy"), "Set an effect before a carried sale")
 	grab(pickup)
+	persistence.elapseReturnTime(guest)
 	movePlayer(guest, spot)
 	cash = state.cash
 	Base.sellBoba(guest, { mode = "carried" })
@@ -4800,6 +4814,7 @@ function persistence.verifyWeather()
 		return assert(state.carrying, "Expected weather test Boba")
 	end
 	local function sell()
+		persistence.elapseReturnTime(guest)
 		movePlayer(guest, spot)
 		Base.sellBoba(guest, { mode = "carried" })
 		assert(not state.carrying, "Expected carried sale")
@@ -4937,12 +4952,13 @@ function persistence.verifyWeather()
 	sell()
 	expect(random.calls == calls and #effectReveals[guest] == revealCount, "Snow eligibility begins at grab")
 
+	at(145)
 	sample = spawnTestPickup(guest, boba.id, "Gold")
 	grab(sample)
 	before = activeBobas:GetChildren()
 	Runway.dropCarriedBoba(guest, "manual")
 	local dropped = nextPickup(before)
-	at(149.9)
+	at(149.7)
 	sample = spawnTestPickup(guest, boba.id, "Gold")
 	grab(sample)
 	checkHiddenCarrying()
@@ -4978,6 +4994,7 @@ function persistence.verifyWeather()
 	grab(sample)
 	random.value = 0.35
 	calls = random.calls
+	persistence.elapseReturnTime(guest)
 	movePlayer(guest, spot)
 	reject(Runway.revealCarriedEffect(guest), "Snow roll at 35 percent fails")
 	random.value = 0
@@ -4990,6 +5007,7 @@ function persistence.verifyWeather()
 	reject(Runway.awardCarriedEffect(guest, "Unknown"), "Unknown carried award fails")
 	expect(Runway.awardCarriedEffect(guest, "Fizzy"), "Weaker effect available before Snow roll")
 	reject(Runway.awardCarriedEffect(guest, "Fizzy"), "Equal carried award keeps existing effect")
+	persistence.elapseReturnTime(guest)
 	movePlayer(guest, spot)
 	Base.deposit(guest)
 	revealCount += 1
@@ -5021,6 +5039,7 @@ function persistence.verifyWeather()
 		else
 			grab(sample)
 			persistence.checkHeldBoba(guest)
+			persistence.elapseReturnTime(guest)
 			movePlayer(guest, spot)
 			tick(0.1)
 		end
@@ -5203,6 +5222,7 @@ function persistence.verifyModifiers(previousId: string)
 		for _, mode in { "carried", "slot", "all" } do
 			if mode == "carried" then
 				grab(spawnTestPickup(guest, boba.id, "Normal"))
+				persistence.elapseReturnTime(guest)
 			else
 				stock(if mode == "all" then 2 else 1)
 			end
@@ -5454,7 +5474,6 @@ persistence.verifyEffects()
 persistence.verifyRotation()
 persistence.verifyWeather()
 persistence.verifyModifiers("SnowDay")
-persistence.verify()
 
 do
 	local cycleStart = 100 + (math.floor((clock - 100) / 300) + 1) * 300
@@ -5518,6 +5537,444 @@ do
 	expect(timer.Text == "RUSH HOUR! 01:00", "Legacy timer keeps the Rush Hour prefix")
 	movedTitle:Destroy()
 end
+
+function persistence.pickupAt(frame: CFrame): any
+	for _, pickup in activeBobas:GetChildren() do
+		if cframesMatch(pickup:GetPivot(), frame) then
+			return pickup
+		end
+	end
+	error("Expected a pickup at " .. tostring(frame.Position))
+end
+
+function persistence.dropResult(action: () -> ()): any
+	local before = activeBobas:GetChildren()
+	action()
+	for _, pickup in activeBobas:GetChildren() do
+		if not table.find(before, pickup) then
+			return pickup
+		end
+	end
+	error("Expected a new pickup")
+end
+
+function persistence.verifyRunwayCarries(previousEvent: string)
+	local guest, batUser = makePlayer(601), makePlayer(602)
+	playerService.PlayerAdded:Fire(guest)
+	playerService.PlayerAdded:Fire(batUser)
+	local state = State.getState(guest)
+	local base = bases[assert(state.baseId)]
+	local home = base.CollectZone.Position
+	local anchor = base.Pedestals.Pedestal_1.SlotAnchor
+	local pad = runwayMap[catalog.Zones[4].id].SpawnPads.Pad_1
+	local padFrame = pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0)
+	local random = persistence.weatherRandom
+	local cycleStart = 100 + (math.floor((clock - 100) / 300) + 1) * 300
+	local function startEvent(id: string)
+		local weight, midpoint = 0, nil
+		for _, event in persistence.eventCatalog.Events do
+			if event.id ~= previousEvent then
+				if event.id == id then
+					midpoint = weight + event.weight / 2
+				end
+				weight += event.weight
+			end
+		end
+		random.value = assert(midpoint) / weight
+		tick(cycleStart + 90 - clock)
+		expect(State.getActiveEvent() == id, "Started " .. id .. " for the runway regression")
+		previousEvent = id
+		cycleStart += 300
+	end
+	local function checkPrivate(instance: any)
+		local instances = instance:GetDescendants()
+		table.insert(instances, instance)
+		for _, item in instances do
+			reject(
+				item:GetAttribute("frostyRolled") ~= nil or item:GetAttribute("spicyRolled") ~= nil,
+				"Roll flags stay out of instance attributes"
+			)
+		end
+		local snapshot = updates[guest].carrying
+		reject(
+			snapshot and (snapshot.frostyRolled ~= nil or snapshot.spicyRolled ~= nil),
+			"Roll flags stay out of StateSync"
+		)
+	end
+	local carriedFrom: Vector3
+	local function grab(cup: any, offsetZ: number?)
+		local id = cup:GetAttribute("PickupId")
+		checkPrivate(cup)
+		carriedFrom = cup:GetPivot().Position + Vector3.new(0, 2, offsetZ or 0)
+		movePlayer(guest, carriedFrom)
+		Runway.grab(guest, cup)
+		expect(state.carrying and state.carrying.pickupId == id, "Grabbed the selected runway cup")
+		checkPrivate(persistence.checkHeldBoba(guest))
+	end
+	local function revealCount(): number
+		return #(effectReveals[guest] or {})
+	end
+	local function checkRejected(calls: number, reveals: number, toastsBefore: number)
+		expect(
+			not state.carrying
+				and not updates[guest].carrying
+				and persistence.noCarryVisual(guest)
+				and guest.Character.Humanoid:GetAttribute("EquippedToolName") == nil,
+			"Too-fast arrival clears and syncs the carry without equipping a Tool"
+		)
+		expect(
+			toasts[guest] == "That was too fast! Your Boba went back."
+				and guest:GetAttribute("ToastKind") == "warning"
+				and toastCounts[guest] == toastsBefore + 1,
+			"Too-fast arrival sends only the return warning"
+		)
+		expect(random.calls == calls and revealCount() == reveals, "Too-fast arrival never rolls or reveals an effect")
+	end
+	local kicks = 0
+	roblox.implementMethod("Player", "Kick", function()
+		kicks += 1
+	end)
+	persistence.spawnRoll = 0.1
+	grab(persistence.pickupAt(padFrame))
+	Runway.clearCarriedVisual(guest)
+	state.carrying = nil
+	tick(6)
+	startEvent("SnowDay")
+
+	local cup = persistence.pickupAt(padFrame)
+	local bobaId = cup:GetAttribute("BobaId")
+	expect(cup:GetAttribute("Mutation") == "Normal", "The test cup can be rerolled by Meteor")
+	assert(Runway.setEffectOnPickup(cup, "Fizzy"))
+	for _, attempt in
+		{
+			{
+				position = home,
+				act = function()
+					reject(Runway.revealCarriedEffect(guest), "Direct reveal rejects an immediate arrival")
+				end,
+				collect = true,
+			},
+			{
+				position = home,
+				act = function()
+					tick(0.1)
+				end,
+			},
+			{
+				position = anchor.Position,
+				act = function()
+					anchor.PlacePrompt.Triggered:Fire(guest)
+				end,
+			},
+			{
+				position = home,
+				act = function()
+					remotes.DepositBoba.OnServerEvent:Fire(guest, 1)
+				end,
+			},
+			{
+				position = home,
+				act = function()
+					remotes.SellBoba.OnServerEvent:Fire(guest, { mode = "carried" })
+				end,
+			},
+			{
+				position = home,
+				act = function()
+					Runway.setEffectOnCarried(guest, "Fizzy")
+				end,
+			},
+		}
+	do
+		grab(cup)
+		expect(state.carrying.effect == "Fizzy", "Returning too fast preserves the carried effect")
+		movePlayer(guest, attempt.position)
+		if attempt.collect then
+			local cash = state.cash
+			state.pendingCash = 4
+			base.CollectZone.Touched:Fire(guest.Character.PrimaryPart)
+			expect(
+				state.carrying and state.cash == cash + 4,
+				"Collect Zone still pays while a carry awaits verification"
+			)
+		end
+		local cash, placed = state.cash, #placedBobas:GetChildren()
+		local calls, reveals, toastsBefore = random.calls, revealCount(), toastCounts[guest]
+		attempt.act()
+		checkRejected(calls, reveals, toastsBefore)
+		expect(
+			state.cash == cash
+				and #state.pedestals == 0
+				and #placedBobas:GetChildren() == placed
+				and anchor.PlacePrompt.Enabled,
+			"Too-fast actions neither sell the cup nor place it on a pedestal"
+		)
+		cup = persistence.pickupAt(padFrame)
+		expect(
+			cup:GetAttribute("BobaId") == bobaId and cup:GetAttribute("Mutation") == "Normal",
+			"The too-fast return restores the same cup to its original pad"
+		)
+	end
+	expect(kicks == 0 and State.isReady(guest), "Too-fast arrivals leave the player in the game")
+
+	-- The same cup still has both rolls available after a premature drop and the rejected arrivals.
+	assert(Runway.setEffectOnPickup(cup, nil))
+	grab(cup)
+	random.value = 0.99
+	local calls = random.calls
+	Runway.recordChaseTime(guest, 14)
+	cup = persistence.dropResult(function()
+		remotes.DropBoba.OnServerEvent:Fire(guest)
+	end)
+	grab(cup)
+	Runway.recordChaseTime(guest, 1)
+	expect(random.calls == calls, "Chase credit is reset and dropping early leaves both rolls available")
+	Runway.recordChaseTime(guest, 14)
+	expect(random.calls == calls + 1, "Spicy can roll after dropping and regrabbing before the threshold")
+	persistence.elapseReturnTime(guest)
+	movePlayer(guest, home)
+	reject(Runway.revealCarriedEffect(guest), "The first Frosty roll can miss on a verified return")
+	expect(
+		state.carrying and not state.carrying.effect and random.calls == calls + 2,
+		"Waiting long enough allows Frosty after early drops and rejected arrivals"
+	)
+	tick(0.1)
+	checkPrivate(checkCarriedTool(guest))
+
+	random.value = 0
+	for _, reason in { "manual", "bonk", "death", "barista", "leave", "too-fast" } do
+		movePlayer(guest, carriedFrom)
+		cup = persistence.dropResult(function()
+			if reason == "bonk" then
+				movePlayer(batUser, guest.Character:GetPivot().Position + Vector3.new(3, 0, 0))
+				local bat = batUser.Backpack.BobaStrawBat
+				persistence.reparentTool(bat, batUser.Character)
+				bat.Activated:Fire()
+				clock += 1.6
+			elseif reason == "death" then
+				guest.Character.Humanoid.Died:Fire()
+			elseif reason == "leave" then
+				Runway.removePlayer(guest)
+			elseif reason == "too-fast" then
+				-- Start a new carry of this same cup on a pad to exercise the rejection path.
+				local returned = persistence.dropResult(function()
+					Runway.dropCarriedBoba(guest, "barista")
+				end)
+				grab(returned)
+				movePlayer(guest, home)
+				Runway.revealCarriedEffect(guest)
+			else
+				assert(Runway.dropCarriedBoba(guest, reason))
+			end
+		end)
+		expect(not state.carrying, reason .. " ends the carry")
+		grab(cup)
+		calls = random.calls
+		Runway.recordChaseTime(guest, 15)
+		persistence.elapseReturnTime(guest)
+		movePlayer(guest, home)
+		Runway.revealCarriedEffect(guest)
+		expect(
+			state.carrying and not state.carrying.effect and random.calls == calls,
+			reason .. " preserves both missed rolls across regrab"
+		)
+	end
+
+	movePlayer(guest, carriedFrom)
+	assert(Runway.setEffectOnCarried(guest, "Fizzy"))
+	cup = persistence.dropResult(function()
+		assert(Runway.dropCarriedBoba(guest, "barista"))
+	end)
+	local meteorFrame = cup:GetPivot()
+	persistence.spawnRoll = 0.8
+	startEvent("MeteorShower")
+	expect(not cup.Parent, "Meteor replaces the Normal pad pickup with both rolls used")
+	cup = persistence.pickupAt(meteorFrame)
+	expect(cup:GetAttribute("Mutation") == "Gold", "Meteor rerolls the mutation on the pad")
+	startEvent("SnowDay")
+	grab(cup)
+	expect(state.carrying.effect == "Fizzy", "Meteor keeps the cup's effect")
+	calls = random.calls
+	Runway.recordChaseTime(guest, 15)
+	persistence.elapseReturnTime(guest)
+	movePlayer(guest, home)
+	expect(Runway.revealCarriedEffect(guest) and random.calls == calls, "Meteor preserves both roll flags")
+	Base.sellBoba(guest, { mode = "carried" })
+
+	-- A boundary grab uses the player's position even when the cup itself is still on the runway.
+	cup = spawnTestPickup(guest, boba.id, "Gold")
+	cup:PivotTo(CFrame.new(0, 2, boundary + 10))
+	movePlayer(guest, Vector3.new(0, 2, boundary))
+	random.value = 0
+	calls = random.calls
+	Runway.grab(guest, cup)
+	expect(
+		state.carrying and state.carrying.effect == "Frosty" and random.calls == calls + 1,
+		"A safe-zone grab immediately verifies and rolls Frosty"
+	)
+	checkPrivate(checkCarriedTool(guest))
+	Base.sellBoba(guest, { mode = "carried" })
+
+	startEvent("WindyDay")
+	state.speedLevel = 2
+	state.ownedGear.Sneakers = true
+	state.equippedShoe = "Sneakers"
+	local baseCarrySpeed = catalog.getSpeedLevel(2).walkSpeed * 1.1 * 0.75
+	expect(Runway.minReturnSeconds(boundary, boundary, baseCarrySpeed) == 0, "The safe-zone line has no minimum")
+	expect(Runway.minReturnSeconds(boundary + 30, boundary, 0) == math.huge, "Zero speed cannot verify a deep return")
+	local function windCarry(): number
+		local sample = spawnTestPickup(guest, bobaId, "Normal")
+		grab(sample, 8)
+		expect(
+			state.walkSpeed == baseCarrySpeed
+				and math.abs(guest.Character.Humanoid.WalkSpeed - baseCarrySpeed * 1.2) < 0.001,
+			"Wind boosts the humanoid once on top of speed level, shoes, and carry slowdown"
+		)
+		local grabZ = State.getLivingRoot(guest).Position.Z
+		local minimum = 0.5 * (grabZ - boundary - 20) / (baseCarrySpeed * 1.2)
+		expect(Runway.minReturnSeconds(grabZ, boundary, state.walkSpeed) == minimum, "Return time uses actual grab Z")
+		movePlayer(guest, home)
+		return minimum
+	end
+	local minimum = windCarry()
+	-- This would pass if either the pad's Z or the wind-boosted humanoid speed were used.
+	persistence.runwayClockOffset = minimum - 0.05
+	Runway.revealCarriedEffect(guest)
+	reject(state.carrying, "Wind carry below the minimum is rejected")
+	clock += persistence.runwayClockOffset
+	persistence.runwayClockOffset = 0
+	minimum = windCarry()
+	persistence.runwayClockOffset = minimum + 0.001
+	Runway.revealCarriedEffect(guest)
+	expect(state.carrying, "Wind carry above the minimum passes using the injected clock")
+	-- Lower the speed so the same elapsed time would now fail a second check.
+	state.equippedShoe = nil
+	State.recalcStats(state)
+	movePlayer(guest, Vector3.new(0, 2, boundary + 40))
+	tick(0)
+	movePlayer(guest, home)
+	tick(0)
+	checkCarriedTool(guest)
+	expect(state.carrying and not state.carrying.effect, "A verified effectless carry can cross home again")
+	Base.sellBoba(guest, { mode = "carried" })
+	clock += persistence.runwayClockOffset
+	persistence.runwayClockOffset = 0
+	persistence.spawnRoll = nil
+	for _, who in { guest, batUser } do
+		playerService.PlayerRemoving:Fire(who)
+		table.remove(players, assert(table.find(players, who)))
+	end
+end
+
+persistence.verifyRunwayCarries("LuckyRainbow")
+
+function persistence.verifyFloorDrops()
+	local guest = makePlayer(603)
+	playerService.PlayerAdded:Fire(guest)
+	local state = State.getState(guest)
+	-- Begin with filled pads and no live floor drops.
+	tick(61)
+	local pads = activeBobas:GetChildren()
+	local zoneTwo = catalog.Zones[2].id
+	local floorBobaId = catalog.getBobasByZone(zoneTwo)[1].id
+	local zoneOnePad = runwayMap[zoneId].SpawnPads.Pad_2
+	local zoneOneFrame = zoneOnePad.CFrame * CFrame.new(0, zoneOnePad.Size.Y / 2, 0)
+	local function grab(cup: any)
+		local id = cup:GetAttribute("PickupId")
+		movePlayer(guest, cup:GetPivot().Position + Vector3.new(0, 2, 0))
+		Runway.grab(guest, id)
+		expect(state.carrying and state.carrying.pickupId == id and not cup.Parent, "Grabbing consumes the pickup")
+	end
+	local drops = {}
+	for index = 1, 10 do
+		local id = if index == 1 or index == 5 then floorBobaId else boba.id
+		drops[index] = spawnTestPickup(guest, id, "Gold")
+	end
+	for _, cup in pads do
+		expect(cup.Parent == activeBobas, "Ten floor drops leave every pad cup in place")
+	end
+	expect(#activeBobas:GetChildren() == #pads + 10, "A full pad population can coexist with ten floor drops")
+	local consumedPadCup = persistence.pickupAt(zoneOneFrame)
+	grab(consumedPadCup)
+	Runway.clearCarriedVisual(guest)
+	state.carrying = nil
+	tick(6)
+	expect(
+		persistence.pickupAt(zoneOneFrame) ~= consumedPadCup,
+		"Pads refill in a zone with more than three floor drops"
+	)
+
+	local oldestZone = drops[1]:GetAttribute("ZoneId")
+	drops[11] = spawnTestPickup(guest, boba.id, "Gold")
+	expect(
+		oldestZone == zoneTwo and drops[11]:GetAttribute("ZoneId") == zoneId and not drops[1].Parent,
+		"The eleventh floor drop evicts the oldest floor drop in another zone"
+	)
+	for index = 2, 11 do
+		expect(drops[index].Parent == activeBobas, "Only the oldest floor drop was evicted")
+	end
+	expect(#activeBobas:GetChildren() == #pads + 10, "The floor cap applies server-wide")
+	grab(drops[5])
+	drops[12] = persistence.dropResult(function()
+		assert(Runway.dropCarriedBoba(guest, "manual"))
+	end)
+	expect(
+		drops[2].Parent == activeBobas and drops[12].Parent == activeBobas and #activeBobas:GetChildren() == #pads + 10,
+		"Regrabbing frees a floor slot without evicting the oldest remaining drop"
+	)
+
+	local zone = runwayMap[zoneTwo]
+	local spawnPads = zone.SpawnPads
+	local pad = spawnPads.Pad_1
+	local frame = pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0)
+	local fallbackSource = persistence.pickupAt(frame)
+	grab(fallbackSource)
+	spawnPads.Parent = nil
+	local remaining = activeBobas:GetChildren()
+	local fallback = persistence.dropResult(function()
+		assert(Runway.dropCarriedBoba(guest, "barista"))
+	end)
+	spawnPads.Parent = zone
+	expect(cframesMatch(fallback:GetPivot(), frame) and not drops[2].Parent, "Padless return uses the floor cap")
+	for _, cup in remaining do
+		if cup ~= drops[2] then
+			expect(cup.Parent == activeBobas, "Padless return evicts only the oldest floor drop")
+		end
+	end
+	-- Advance only the injected clock. The next grab must prune before the scheduled poll runs.
+	local fallbackId = fallback:GetAttribute("PickupId")
+	movePlayer(guest, frame.Position + Vector3.new(0, 2, 0))
+	persistence.runwayClockOffset = 60
+	Runway.grab(guest, fallbackId)
+	reject(state.carrying or fallback.Parent, "Padless return expires at 60 seconds before a grab can claim it")
+	for index = 3, 12 do
+		reject(drops[index].Parent, "Grab prunes all expired floor drops")
+	end
+
+	local staleA = spawnTestPickup(guest, boba.id, "Gold")
+	local staleB = spawnTestPickup(guest, floorBobaId, "Gold")
+	persistence.runwayClockOffset += 60
+	local fresh = spawnTestPickup(guest, boba.id, "Gold")
+	reject(staleA.Parent or staleB.Parent, "Floor spawn prunes expired drops even below the cap")
+	persistence.runwayClockOffset += 59
+	tick(0)
+	expect(fresh.Parent == activeBobas, "The scheduled prune keeps a 59-second floor drop")
+	persistence.runwayClockOffset += 1
+	tick(0)
+	reject(fresh.Parent, "The scheduled prune expires a floor drop at 60 seconds")
+	for _, cup in pads do
+		if cup ~= consumedPadCup and cup ~= fallbackSource then
+			expect(cup.Parent == activeBobas, "Floor expiry leaves pad cups in place")
+		end
+	end
+	clock += persistence.runwayClockOffset
+	persistence.runwayClockOffset = 0
+	playerService.PlayerRemoving:Fire(guest)
+	table.remove(players, assert(table.find(players, guest)))
+end
+
+persistence.verifyFloorDrops()
+persistence.verify()
 
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")
 local heartbeatStart = assert(string.find(baristaSource, "Heartbeat:Connect", 1, true))

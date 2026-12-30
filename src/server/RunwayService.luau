@@ -11,7 +11,17 @@ type Carrying = typeof(assert(require(script.Parent.PlayerStateService).createSt
 type Rng = () -> number
 type EventOptions = { clock: (() -> number)?, rng: Rng? }
 type SignLabel = TextLabel | TextButton
-type CarryOrigin = { zone: Zone, pad: BasePart?, cframe: CFrame, snowEligible: boolean, chaseSeconds: number }
+type RollFlags = { frostyRolled: boolean, spicyRolled: boolean }
+type CarryOrigin = RollFlags & {
+	zone: Zone,
+	pad: BasePart?,
+	cframe: CFrame,
+	snowEligible: boolean,
+	chaseSeconds: number,
+	grabZ: number,
+	grabbedAt: number,
+	verifiedHome: boolean,
+}
 
 type GrabCheck = {
 	carrying: boolean,
@@ -43,13 +53,14 @@ type Zone = {
 	size: Vector3?,
 }
 
-type Pickup = {
+type Pickup = RollFlags & {
 	carrying: Carrying,
 	model: Model,
 	zone: Zone,
 	claimed: boolean,
 	serial: number,
 	pad: BasePart?,
+	expiresAt: number?,
 }
 
 type InHand = {
@@ -76,6 +87,8 @@ local REVEAL_INTERVAL = 0.1
 local NORMAL_SECONDS = 240
 local RUSH_SECONDS = 60
 local MAX_ZONE_PICKUPS = 3
+local MAX_FLOOR_DROPS = 10
+local FLOOR_DROP_LIFETIME = 60
 local MUTATION_WEIGHTS = { 88, 8, 3, 0.9, 0.1 }
 
 local catalog: Catalog
@@ -90,6 +103,7 @@ local rushHourSign: Instance?
 local rushHourTitles: { [SignLabel]: boolean } = {}
 local swingAtBarista: ((Vector3, number, number) -> boolean)?
 local players: Players
+local clock: () -> number = os.clock
 local weather: typeof(EventService.new(function()
 	return 0, 0, false
 end, function() end))
@@ -466,6 +480,25 @@ local function removePickup(pickup: Pickup)
 	pickup.model:Destroy()
 end
 
+local function pruneFloorDrops(now: number): (number, Pickup?)
+	local count = 0
+	local oldest: Pickup?
+	for _, pickup in pickups do
+		local expiresAt = pickup.expiresAt
+		if expiresAt then
+			if now >= expiresAt then
+				removePickup(pickup)
+			else
+				count += 1
+				if not oldest or pickup.serial < oldest.serial then
+					oldest = pickup
+				end
+			end
+		end
+	end
+	return count, oldest
+end
+
 local function spawnPickup(
 	zone: Zone,
 	bobaId: string,
@@ -473,7 +506,8 @@ local function spawnPickup(
 	frame: CFrame,
 	pad: BasePart?,
 	replacement: Pickup?,
-	effect: string?
+	effect: string?,
+	rolls: RollFlags?
 ): Pickup?
 	local model = RunwayService.cloneBoba(bobaId, mutation)
 	if not model then
@@ -482,19 +516,33 @@ local function spawnPickup(
 	if replacement then
 		removePickup(replacement)
 	end
+	local expiresAt: number?
+	if not pad then
+		local now = clock()
+		local count, oldest = pruneFloorDrops(now)
+		while count >= MAX_FLOOR_DROPS and oldest do
+			removePickup(oldest)
+			count, oldest = pruneFloorDrops(now)
+		end
+		expiresAt = now + FLOOR_DROP_LIFETIME
+	end
 	serial += 1
 	local id = tostring(serial)
 	model:SetAttribute("PickupId", id)
 	model:SetAttribute("ZoneId", zone.id)
 	model:PivotTo(frame)
 	addRarityBeam(model, bobaId)
+	local carrying: Carrying = { bobaId = bobaId, mutation = mutation, pickupId = id, effect = effect }
 	local pickup: Pickup = {
-		carrying = { bobaId = bobaId, mutation = mutation, pickupId = id, effect = effect },
+		carrying = carrying,
 		model = model,
 		zone = zone,
 		claimed = false,
 		serial = serial,
 		pad = pad,
+		expiresAt = expiresAt,
+		frostyRolled = rolls ~= nil and rolls.frostyRolled,
+		spicyRolled = rolls ~= nil and rolls.spicyRolled,
 	}
 	pickups[id] = pickup
 	local host = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
@@ -520,27 +568,18 @@ local function spawnPickup(
 	return pickup
 end
 
-local function zonePopulation(zone: Zone): (number, Pickup?, Pickup?)
+local function zonePopulation(zone: Zone): (number, Pickup?)
 	local count = 0
-	local replacement: Pickup?
-	local oldestDropped: Pickup?
+	local oldest: Pickup?
 	for _, pickup in pickups do
-		if pickup.zone ~= zone then
-			continue
-		end
-		count += 1
-		if not pickup.pad and (not oldestDropped or pickup.serial < oldestDropped.serial) then
-			oldestDropped = pickup
-		end
-		if
-			not replacement
-			or (pickup.pad and not replacement.pad)
-			or ((pickup.pad ~= nil) == (replacement.pad ~= nil) and pickup.serial < replacement.serial)
-		then
-			replacement = pickup
+		if pickup.zone == zone and pickup.pad then
+			count += 1
+			if not oldest or pickup.serial < oldest.serial then
+				oldest = pickup
+			end
 		end
 	end
-	return count, replacement, oldestDropped
+	return count, oldest
 end
 
 local function isUsablePad(zone: Zone, pad: BasePart): boolean
@@ -569,7 +608,7 @@ local function spawnFreshPickup(zone: Zone, pad: BasePart, isRushHour: boolean, 
 	local eventId = weather.getState()
 	local mutation = RunwayService.pickMutation(isRushHour, math.random, eventId)
 	local effect = replacement and replacement.carrying.effect
-	local pickup = spawnPickup(zone, boba.id, mutation.id, padTop(pad), pad, replacement, effect)
+	local pickup = spawnPickup(zone, boba.id, mutation.id, padTop(pad), pad, replacement, effect, replacement)
 	if pickup and not effect and weather.rollFizzy() then
 		RunwayService.awardPickupEffect(pickup.carrying.pickupId, "Fizzy")
 	end
@@ -713,18 +752,37 @@ local function refreshCarriedEffect(player: Player, carrying: Carrying)
 	end
 end
 
+function RunwayService.minReturnSeconds(grabZ: number, safeZoneZ: number, carrySpeed: number): number
+	local distance = math.max(0, (grabZ - safeZoneZ) - 20)
+	if distance == 0 then
+		return 0
+	end
+	return if carrySpeed > 0 then 0.5 * distance / (carrySpeed * 1.2) else math.huge
+end
+
 function RunwayService.revealCarriedEffect(player: Player): boolean
 	local state = playerState.getState(player)
 	local carrying = state and state.carrying
-	if not carrying or carrying.revealed then
+	if not state or not carrying or carrying.revealed then
 		return false
 	end
 	local root = playerState.getLivingRoot(player)
-	if not root or playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
+	local safeZoneZ = playerState.getSafeZoneZ(map)
+	if not root or playerState.isOnRunway(root.Position.Z, safeZoneZ) then
 		return false
 	end
 	local origin = carriedOrigins[player]
-	if origin and origin.snowEligible then
+	if origin and not origin.verifiedHome then
+		-- The stored carry speed includes shoes and carry slowdown. Allow for wind once.
+		local minElapsed = RunwayService.minReturnSeconds(origin.grabZ, safeZoneZ, state.walkSpeed)
+		if clock() - origin.grabbedAt < minElapsed then
+			RunwayService.dropCarriedBoba(player, "tooFast")
+			return false
+		end
+		origin.verifiedHome = true
+	end
+	if origin and origin.snowEligible and not origin.frostyRolled then
+		origin.frostyRolled = true
 		origin.snowEligible = false
 		if weather.rollFrosty() then
 			RunwayService.awardCarriedEffect(player, "Frosty")
@@ -969,14 +1027,14 @@ function RunwayService.setEffectOnCarried(player: Player, effectId: string?): bo
 	end
 	local state = playerState.getState(player)
 	local carrying = state and state.carrying
-	if not carrying then
+	if not state or not carrying then
 		return false
 	end
 	carrying.effect = effectId
 	if carrying.revealed then
 		refreshCarriedEffect(player, carrying)
 	end
-	if not RunwayService.revealCarriedEffect(player) then
+	if not RunwayService.revealCarriedEffect(player) and state.carrying then
 		playerState.syncPlayer(player)
 	end
 	return true
@@ -1013,13 +1071,13 @@ function RunwayService.recordChaseTime(player: Player, seconds: number)
 	local state = playerState.getState(player)
 	local carrying = state and state.carrying
 	local threshold = EventService.Tuning.spicyChaseSeconds
-	if not origin or not carrying or carrying.revealed or origin.chaseSeconds >= threshold then
+	if not origin or not carrying or carrying.revealed or origin.spicyRolled then
 		return
 	end
 	origin.chaseSeconds += seconds
 	-- Allow for floating-point error from summing AI steps.
 	if origin.chaseSeconds >= threshold - 1e-9 then
-		origin.chaseSeconds = threshold
+		origin.spicyRolled = true
 		if weather.rollSpicy() then
 			RunwayService.awardCarriedEffect(player, "Spicy")
 		end
@@ -1054,6 +1112,8 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	if not state or not playerState.isReady(player) or not character or not root then
 		return
 	end
+	local now = clock()
+	pruneFloorDrops(now)
 	-- Meteor Shower may replace this pickup when the event window opens.
 	weather.update()
 	local pickup = findPickup(payload)
@@ -1079,12 +1139,19 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 		pickup.claimed = false
 		return
 	end
+	local grabZ = root.Position.Z
+	local verifiedHome = not playerState.isOnRunway(grabZ, playerState.getSafeZoneZ(map))
 	carriedOrigins[player] = {
 		zone = pickup.zone,
 		pad = pickup.pad,
 		cframe = pickup.model:GetPivot(),
 		snowEligible = weather.getState() == "SnowDay",
 		chaseSeconds = 0,
+		grabZ = grabZ,
+		grabbedAt = now,
+		verifiedHome = verifiedHome,
+		frostyRolled = pickup.frostyRolled,
+		spicyRolled = pickup.spicyRolled,
 	}
 	removePickup(pickup)
 	local visual = createCarriedVisual(model, character, root.CFrame)
@@ -1093,7 +1160,7 @@ function RunwayService.grab(player: Player, payload: string | Instance)
 	playerState.recalcStats(state)
 	playerState.applyWalkSpeed(player)
 	local revealed = false
-	if playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
+	if not verifiedHome then
 		holdInHand(visual, root)
 	else
 		revealed = RunwayService.revealCarriedEffect(player)
@@ -1158,6 +1225,7 @@ local DROP_MESSAGES = {
 	bonk = "A straw bat knocked your Boba loose!",
 	barista = "An Angry Bobarista knocked your Boba loose!",
 	death = "You dropped your Boba when you fell.",
+	tooFast = "That was too fast! Your Boba went back.",
 }
 
 local function returnTarget(zone: Zone, originPad: BasePart?): (BasePart?, Pickup?)
@@ -1200,22 +1268,23 @@ function RunwayService.dropCarriedBoba(
 		elseif visual then visual.handle.Position
 		else Vector3.new(0, 0, playerState.getSafeZoneZ(map))
 	local origin = carriedOrigins[player]
-	if (reason == "barista" or reason == "leave") and origin then
+	if (reason == "barista" or reason == "leave" or reason == "tooFast") and origin then
 		local zone = origin.zone
 		local pad, occupant = returnTarget(zone, origin.pad)
-		local count, oldest, oldestDropped = zonePopulation(zone)
-		local cap = math.clamp(#zone.pads, 1, MAX_ZONE_PICKUPS)
-		local replacement = occupant or (if count >= cap then oldestDropped or oldest else nil)
+		local replacement = occupant
+		if pad and not replacement then
+			local count, oldest = zonePopulation(zone)
+			local cap = math.min(#zone.pads, MAX_ZONE_PICKUPS)
+			if count >= cap then
+				replacement = oldest
+			end
+		end
 		local frame = if pad then padTop(pad) else origin.cframe
-		spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, pad, replacement, carrying.effect)
+		spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, pad, replacement, carrying.effect, origin)
 	else
 		local zone, frame = dropSpot(position)
 		if zone and frame then
-			local count, oldest = zonePopulation(zone)
-			local cap = math.clamp(#zone.pads, 1, MAX_ZONE_PICKUPS)
-			-- When full, free space for the drop by recycling a pad pickup first.
-			local replacement = if count >= cap then oldest else nil
-			spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, replacement, carrying.effect)
+			spawnPickup(zone, carrying.bobaId, carrying.mutation, frame, nil, nil, carrying.effect, origin)
 		end
 	end
 
@@ -1437,7 +1506,7 @@ function RunwayService.init(
 		table.insert(zones, { id = entry.id, pads = pads, spawnPads = spawnPads, floor = floor, size = size })
 	end
 
-	local clock: () -> number = if eventOptions and eventOptions.clock then eventOptions.clock else os.clock
+	clock = if eventOptions and eventOptions.clock then eventOptions.clock else os.clock
 	local cycleStartedAt = clock()
 	weather = EventService.new(function()
 		return cycleAt(clock() - cycleStartedAt)
@@ -1506,6 +1575,7 @@ function RunwayService.init(
 		while true do
 			task.wait(1)
 			local now = clock()
+			pruneFloorDrops(now)
 			local elapsed = now - cycleStartedAt
 			local cycle, _, isRushHour = cycleAt(elapsed)
 			local currentRushCycle = if isRushHour then cycle else nil
