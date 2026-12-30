@@ -22,6 +22,7 @@ local files = {
 	"HeistUrgency.luau",
 	"SoundController.luau",
 	"WeatherController.luau",
+	"CoinWallController.luau",
 }
 local definitions = luau.load(fs.readFile("src/shared/Remotes.luau"))().Definitions
 local banned = {
@@ -130,6 +131,7 @@ local function validateRemotes(sources: Sources)
 			checkEvent(name)
 		end
 		for name in string.gmatch(source, "Remotes%.getRemote%s*%(%s*['\"]([^'\"]+)['\"]") do
+			assert(name ~= "UnlockZone", "UnlockZone lookup must not yield")
 			checkEvent(name)
 			assert(name ~= "UpdateSetting", "UpdateSetting lookup must not yield")
 		end
@@ -141,6 +143,7 @@ local function validateRemotes(sources: Sources)
 			not string.find(source, ":WaitForChild%s*%(%s*['\"]EffectRevealed['\"]"),
 			"EffectRevealed lookup must not yield"
 		)
+		assert(not string.find(source, ":WaitForChild%s*%(%s*['\"]UnlockZone['\"]"), "UnlockZone lookup must not yield")
 		for name in string.gmatch(source, "%.Remotes%.([%w_]+)") do
 			checkEvent(name)
 		end
@@ -177,6 +180,12 @@ local function validateRemotes(sources: Sources)
 			expect(source, 'local dropRemote = Remotes.getRemote("DropBoba")', "DropBoba lookup")
 			expect(source, "dropRemote:FireServer()", "DropBoba request with no arguments")
 			found += 1
+		end
+		if file == "CoinWallController.luau" then
+			local _, count =
+				string.gsub(source, "unlockRemote:FireServer%s*%(%s*{%s*zoneIndex%s*=%s*[%w_]+%s*}%s*%)", "")
+			assert(count == 1, "expected one UnlockZone request with a zoneIndex payload")
+			found += count
 		end
 		local _, fireCount = string.gsub(source, "%f[%w_]FireServer%f[^%w_]", "")
 		assert(fireCount == found, file .. " has an unsupported request receiver or arguments")
@@ -3665,6 +3674,327 @@ local function namedInstance(newInstance: (string) -> any, parent: any, class: s
 	return object
 end
 
+local function checkCoinWalls(clientSources: Sources)
+	local newInstance = mockInstances(roblox.Vector2.new(375, 667))
+	local workspace = newInstance("Workspace")
+	local player = newInstance("Player")
+	local replicated = newInstance("ReplicatedStorage")
+	local heartbeat = signal()
+	local now, created = 0, 0
+	local services: { [string]: any } = {
+		Workspace = workspace,
+		Players = { LocalPlayer = player },
+		ReplicatedStorage = replicated,
+		RunService = { Heartbeat = heartbeat },
+	}
+	local controller = luau.load(clientSources["CoinWallController.luau"], {
+		environment = {
+			game = {
+				GetService = function(_, name)
+					return assert(services[name], "unexpected coin wall service " .. name)
+				end,
+			},
+			script = { Parent = { UITheme = "UITheme" } },
+			require = function(name)
+				assert(name == "UITheme", "coin walls must use UITheme")
+				return theme
+			end,
+			Instance = {
+				new = function(class)
+					assert(class ~= "ScreenGui", "coin walls must use a world prompt")
+					created += 1
+					return newInstance(class)
+				end,
+			},
+			os = {
+				clock = function()
+					return now
+				end,
+			},
+			Vector3 = roblox.Vector3,
+		},
+	})()
+	local handle = controller.start()
+	local function reparent(child: any, parent: any)
+		local descendants = child:GetDescendants()
+		table.insert(descendants, 1, child)
+		local previous = child.Parent
+		local ancestor = previous
+		while ancestor do
+			for _, descendant in descendants do
+				ancestor.DescendantRemoving:Fire(descendant)
+			end
+			ancestor = ancestor.Parent
+		end
+		child.Parent = parent
+		if previous then
+			previous.ChildRemoved:Fire(child)
+		end
+		if parent then
+			parent.ChildAdded:Fire(child)
+		end
+		ancestor = parent
+		while ancestor do
+			for _, descendant in descendants do
+				ancestor.DescendantAdded:Fire(descendant)
+			end
+			ancestor = ancestor.Parent
+		end
+	end
+	local function add(parent: any, class: string, name: string): any
+		local child = namedInstance(newInstance, nil, class, name)
+		reparent(child, parent)
+		return child
+	end
+	local function part(parent: any, name: string, transparency: number?, width: number?): any
+		local child = namedInstance(newInstance, nil, "Part", name)
+		child.Transparency = 1
+		child.CanCollide = false
+		child.CanTouch = false
+		child.CanQuery = false
+		child.Size = roblox.Vector3.new(width or 4, 26.7, 5.5)
+		child.CFrame = roblox.CFrame.new(8, 13.35, 100) * roblox.CFrame.Angles(0, math.rad(35), 0)
+		child:SetAttribute("ShownTransparency", transparency)
+		reparent(child, parent)
+		return child
+	end
+	local function surface(board: any): any
+		local gui = newInstance("SurfaceGui")
+		gui.Enabled = false
+		local label = namedInstance(newInstance, gui, "TextLabel", "PriceLabel")
+		label.Text = "$18.5K"
+		reparent(gui, board)
+		return gui
+	end
+	local function findPrompt(barrier: any): (any, any)
+		local attachment = barrier:FindFirstChildWhichIsA("Attachment")
+		return if attachment then attachment:FindFirstChildWhichIsA("ProximityPrompt") else nil, attachment
+	end
+
+	local map = add(workspace, "Folder", "Map")
+	local runway = add(map, "Folder", "Runway")
+	local secondZone = add(runway, "Folder", "Second")
+	local fourthZone = add(runway, "Folder", "Fourth")
+	local thirdZone = add(runway, "Model", "Third")
+	local second = add(secondZone, "Model", "CoinWall")
+	local third = add(thirdZone, "Model", "CoinWall")
+	local secondBarrier = part(second, "Barrier", 1, 88)
+	local thirdBarrier = part(third, "Barrier", 1, 96)
+	local visual = add(second, "Model", "Visual")
+	local panel = part(visual, "Panel", 0.35)
+	local board = part(second, "PriceBoard", 0.2)
+	local gui = surface(board)
+	second:SetAttribute("ZoneIndex", 2)
+	third:SetAttribute("ZoneIndex", 3)
+	second:SetAttribute("UnlockCost", 18500)
+	local function expectHidden(reason: string)
+		assert(panel.Transparency == 1 and board.Transparency == 1 and not gui.Enabled, reason)
+		assert(not secondBarrier.CanCollide and not thirdBarrier.CanCollide, reason)
+		assert(not findPrompt(secondBarrier) and not findPrompt(thirdBarrier) and heartbeat:count() == 0, reason)
+	end
+	expectHidden("missing UnlockedZone must hide every wall and prompt")
+	for _, invalid in { "1", 0, 6, 1.5 } do
+		player:SetAttribute("UnlockedZone", invalid)
+		expectHidden("invalid UnlockedZone must hide every wall and prompt")
+	end
+	second:SetAttribute("ZoneIndex", nil)
+	second:SetAttribute("UnlockCost", nil)
+	player:SetAttribute("UnlockedZone", 1)
+	assert(
+		panel.Transparency == 1 and not secondBarrier.CanCollide and not gui.Enabled,
+		"missing ZoneIndex must hide the wall"
+	)
+	assert(thirdBarrier.CanCollide, "later locked walls must collide")
+	for _, invalid in { "2", 1, 6, 2.5 } do
+		second:SetAttribute("ZoneIndex", invalid)
+		assert(
+			panel.Transparency == 1 and not secondBarrier.CanCollide and not gui.Enabled,
+			"invalid ZoneIndex must hide the wall"
+		)
+	end
+	second:SetAttribute("ZoneIndex", 2)
+	third:SetAttribute("UnlockCost", 80000)
+	assert(secondBarrier.CanCollide and thirdBarrier.CanCollide, "locked barriers must collide")
+	assert(secondBarrier.Transparency == 1 and not panel.CanCollide, "only the invisible barrier may collide")
+	assert(
+		panel.Transparency == 0.35 and board.Transparency == 0.2 and gui.Enabled,
+		"locked wall art and signs must show"
+	)
+	assert(not findPrompt(secondBarrier) and not findPrompt(thirdBarrier), "the prompt must wait for the price")
+	for _, invalid in { "18500", -1 } do
+		second:SetAttribute("UnlockCost", invalid)
+		assert(not findPrompt(secondBarrier) and not findPrompt(thirdBarrier), "a gate must wait for a valid price")
+	end
+	local latePanel = part(visual, "LatePanel", nil)
+	assert(latePanel.Transparency == 1, "missing ShownTransparency must keep the part hidden")
+	latePanel:SetAttribute("ShownTransparency", 0.55)
+	assert(latePanel.Transparency == 0.55, "late ShownTransparency must show the part")
+	local lateBoard = part(third, "PriceBoard", 0)
+	local lateGui = surface(lateBoard)
+	assert(lateBoard.Transparency == 0 and lateGui.Enabled, "late price boards must show on locked walls")
+
+	second:SetAttribute("UnlockCost", 18500)
+	local prompt, attachment = findPrompt(secondBarrier)
+	assert(prompt and not findPrompt(thirdBarrier), "only the next wall may have a prompt")
+	assert(
+		prompt.ActionText == "Unlock" and prompt.ObjectText == theme.money(18500),
+		"unlock prompt must use Theme.money for the price"
+	)
+	assert(
+		prompt.RequiresLineOfSight == false and math.abs(prompt.HoldDuration - 0.5) < 0.05,
+		"unlock prompt must allow a half-second hold without line of sight"
+	)
+	assert(heartbeat:count() == 1, "the prompt must start one tracking connection")
+	assert(math.abs(attachment.Position.Z + secondBarrier.Size.Z / 2) < 0.001, "attachment must be on the front face")
+	local height = attachment.Position.Y + secondBarrier.Size.Y / 2
+	assert(height >= 2 and height <= 6, "attachment must be near chest height")
+	player.Character = newInstance("Model")
+	local root = namedInstance(newInstance, player.Character, "Part", "HumanoidRootPart")
+	local beforeTracking = created
+	for _, sample in { { 22, 22 }, { 70, 44 }, { -60, -44 } } do
+		root.Position = secondBarrier.CFrame:PointToWorldSpace(roblox.Vector3.new(sample[1], -10, -8))
+		heartbeat:Fire()
+		assert(
+			math.abs(attachment.Position.X - sample[2]) < 0.001,
+			"attachment must follow local X and clamp to both edges"
+		)
+	end
+	assert(created == beforeTracking, "prompt tracking must not create instances each frame")
+	second:SetAttribute("UnlockCost", 0)
+	assert(
+		findPrompt(secondBarrier) == prompt and prompt.ObjectText == "$0",
+		"price changes must update the existing prompt"
+	)
+	second:SetAttribute("UnlockCost", nil)
+	assert(
+		not findPrompt(secondBarrier) and not findPrompt(thirdBarrier) and heartbeat:count() == 0,
+		"losing the price must remove the prompt"
+	)
+	second:SetAttribute("UnlockCost", 18500)
+	prompt, attachment = findPrompt(secondBarrier)
+
+	prompt.Triggered:Fire(player)
+	local remotes = add(replicated, "Folder", "Remotes")
+	prompt.Triggered:Fire(player)
+	local wrongRemote = add(remotes, "Folder", "UnlockZone")
+	prompt.Triggered:Fire(player)
+	reparent(wrongRemote, nil)
+	local unlockRemote = add(remotes, "RemoteEvent", "UnlockZone")
+	local requests = 0
+	local expectedZone = 2
+	unlockRemote.FireServer = function(_, payload)
+		requests += 1
+		assert(payload.zoneIndex == expectedZone, "the request must send the next wall's ZoneIndex")
+	end
+	prompt.Triggered:Fire(player)
+	prompt.Triggered:Fire(player)
+	assert(requests == 1, "a remote that arrives late must receive one debounced request")
+	assert(
+		secondBarrier.CanCollide and panel.Transparency == 0.35 and gui.Enabled and findPrompt(secondBarrier) == prompt,
+		"requests must wait for the server to unlock the wall"
+	)
+	now += 1
+	prompt.Triggered:Fire(player)
+	assert(requests == 2, "a player must be able to retry a purchase")
+
+	local fourth = add(fourthZone, "Model", "CoinWall")
+	local fourthBarrier = part(fourth, "Barrier", 1, 96)
+	fourth:SetAttribute("ZoneIndex", 4)
+	fourth:SetAttribute("UnlockCost", 200000)
+	reparent(second, nil)
+	local fallbackPrompt, fallbackAttachment = findPrompt(thirdBarrier)
+	assert(
+		fallbackPrompt and not findPrompt(fourthBarrier) and heartbeat:count() == 1,
+		"the lowest existing locked gate must get the prompt when the next wall is missing"
+	)
+	assert(prompt.Triggered:count() == 0 and attachment.Parent == nil, "a removed wall must release its prompt")
+	expectedZone = 3
+	fallbackPrompt.Triggered:Fire(player)
+	assert(requests == 3, "triggering the fallback prompt must request an unlock")
+	assert(
+		thirdBarrier.CanCollide and findPrompt(thirdBarrier) == fallbackPrompt,
+		"a fallback request must wait for the server to unlock the wall"
+	)
+	reparent(second, secondZone)
+	prompt, attachment = findPrompt(secondBarrier)
+	assert(
+		prompt and not findPrompt(thirdBarrier) and heartbeat:count() == 1,
+		"a lower wall arriving later must take the only prompt"
+	)
+	assert(
+		fallbackPrompt.Triggered:count() == 0 and fallbackAttachment.Parent == nil,
+		"moving the prompt must clean up the fallback prompt"
+	)
+	reparent(secondBarrier, nil)
+	assert(findPrompt(thirdBarrier) and heartbeat:count() == 1, "a wall without a Barrier must be skipped")
+	reparent(secondBarrier, second)
+	prompt, attachment = findPrompt(secondBarrier)
+	assert(prompt and not findPrompt(thirdBarrier), "a lower Barrier arriving later must take the prompt")
+	reparent(fourth, nil)
+
+	player:SetAttribute("UnlockedZone", 2)
+	assert(
+		panel.Transparency == 1 and board.Transparency == 1 and not gui.Enabled and not secondBarrier.CanCollide,
+		"unlocked walls must be hidden and passable"
+	)
+	assert(prompt.Triggered:count() == 0 and attachment.Parent == nil, "unlocking must destroy the old prompt")
+	local thirdPrompt = findPrompt(thirdBarrier)
+	assert(thirdPrompt and heartbeat:count() == 1, "the next wall must get the only active prompt")
+	reparent(thirdBarrier, nil)
+	assert(
+		not thirdBarrier.CanCollide and thirdPrompt.Triggered:count() == 0 and heartbeat:count() == 0,
+		"removed barriers must release prompt tracking and collision"
+	)
+	assert(
+		thirdBarrier:GetAttributeChangedSignal("ShownTransparency"):count() == 0,
+		"removed parts must release attribute listeners"
+	)
+	thirdBarrier = part(third, "Barrier", 1, 96)
+	assert(thirdBarrier.CanCollide and findPrompt(thirdBarrier), "a replacement barrier must get the prompt")
+	reparent(third, nil)
+	assert(
+		third.DescendantAdded:count() == 0
+			and third.DescendantRemoving:count() == 0
+			and third.ChildAdded:count() == 0
+			and third.ChildRemoved:count() == 0
+			and third:GetAttributeChangedSignal("ZoneIndex"):count() == 0
+			and third:GetAttributeChangedSignal("UnlockCost"):count() == 0,
+		"removed walls must release their listeners"
+	)
+	assert(
+		not lateGui.Enabled and not thirdBarrier.CanCollide and heartbeat:count() == 0,
+		"removed walls must release collision, visuals and tracking"
+	)
+	reparent(third, thirdZone)
+	assert(
+		thirdBarrier.CanCollide and findPrompt(thirdBarrier),
+		"reinserted walls must be picked up with their existing children"
+	)
+	player:SetAttribute("UnlockedZone", nil)
+	expectHidden("clearing UnlockedZone must hide every wall and prompt")
+	player:SetAttribute("UnlockedZone", 1)
+	reparent(map, nil)
+	assert(
+		runway.ChildAdded:count() == 0 and player:GetAttributeChangedSignal("UnlockedZone"):count() == 0,
+		"map removal must release hierarchy and player listeners"
+	)
+	expectHidden("removing the map must clear wall state")
+	reparent(map, workspace)
+	assert(findPrompt(secondBarrier), "a streamed-in map must bind its existing walls")
+	handle.destroy()
+	expectHidden("destroy must clear wall state")
+	assert(
+		workspace.ChildAdded:count() == 0
+			and workspace.ChildRemoved:count() == 0
+			and runway.ChildAdded:count() == 0
+			and player:GetAttributeChangedSignal("UnlockedZone"):count() == 0,
+		"destroy must release all hierarchy and player listeners"
+	)
+	local restarted = controller.start()
+	assert(findPrompt(secondBarrier) and thirdBarrier.CanCollide, "startup must find existing walls")
+	restarted.destroy()
+end
+
 local function checkSoundController(clientSources: Sources)
 	local hud, _, services, newInstance, environment = startHUD(clientSources, 375, 667)
 	hud.destroy()
@@ -3865,6 +4195,7 @@ local function checkRemoteBinding(clientSources: Sources)
 			Theme = modules.UITheme,
 			SoundController = luau.load(clientSources["SoundController.luau"], { environment = environment })(),
 			WeatherController = luau.load(clientSources["WeatherController.luau"], { environment = environment })(),
+			CoinWallController = luau.load(clientSources["CoinWallController.luau"], { environment = environment })(),
 			HUDController = {
 				start = function(deps)
 					initialShake = deps.initialShakeEnabled
@@ -3952,6 +4283,7 @@ local function checkRemoteBinding(clientSources: Sources)
 		},
 	})
 	wiring()
+	assert(workspace.ChildAdded:count() == 1, "client must start coin walls even without UnlockZone or a runway")
 	gui = query(playerGui, "Name", "BobaHUD")
 	local toastLabel = query(query(gui, "Name", "Messages"), "Name", "Toast")
 	local rush = query(query(gui, "Name", "Messages"), "Name", "RushHourBanner")
@@ -4508,6 +4840,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	fireEffect("Stormy", nil)
 	local beforeTeardown = toasts
 	clientScript.Destroying:Fire()
+	assert(workspace.ChildAdded:count() == 0, "script teardown must destroy coin walls")
 	assert(
 		not workspace:FindFirstChild("ClientWeather") and #lighting:GetChildren() == 0,
 		"teardown must clear weather and storm"
@@ -5227,6 +5560,7 @@ checkBoothModals(sources, 375, 667)
 checkBoothModals(sources, 812, 375)
 checkBooths(sources)
 checkSoundController(sources)
+checkCoinWalls(sources)
 checkPressSquish(sources)
 checkRemoteBinding(sources)
 
@@ -6529,9 +6863,79 @@ reject(
 	checkRemoteBinding
 )
 
+for _, mutation in
+	{
+		{
+			'local function updateWall()\n\t\tlocal unlocked = zoneIndex(player:GetAttribute("UnlockedZone"), 1)',
+			'local function updateWall()\n\t\tlocal unlocked = zoneIndex(player:GetAttribute("UnlockedZone") or 1, 1)',
+			"missing UnlockedZone must hide",
+		},
+		{
+			'zoneIndex(wall:GetAttribute("ZoneIndex"), 2)\n\t\tlocked =',
+			'zoneIndex(wall:GetAttribute("ZoneIndex") or 2, 2)\n\t\tlocked =',
+			"missing ZoneIndex must hide",
+		},
+		{ "zone > unlocked", "zone < unlocked", "later locked walls must collide" },
+		{
+			"part.CanCollide = locked and part == barrier",
+			"part.CanCollide = false",
+			"later locked walls must collide",
+		},
+		{ "surface.Enabled = locked", "surface.Enabled = false", "locked wall art and signs must show" },
+		{ "then transparency else 1", "then 1 else 1", "locked wall art and signs must show" },
+		{
+			'wall:GetAttributeChangedSignal("UnlockCost"):Connect(updatePrompt)',
+			'wall:GetAttributeChangedSignal("UnlockCost"):Connect(function() end)',
+			"only the next wall may have a prompt",
+		},
+		{
+			"index > unlocked",
+			"index == unlocked + 1",
+			"the lowest existing locked gate must get the prompt when the next wall is missing",
+		},
+		{
+			"local added = parent.ChildAdded:Connect(add)",
+			"local added = parent.ChildAdded:Connect(function() end)",
+			"later locked walls must collide",
+		},
+		{
+			"wall.DescendantAdded:Connect(add)",
+			"wall.DescendantAdded:Connect(function() end)",
+			"later locked walls must collide",
+		},
+		{ "tracking:Disconnect()", "-- tracking:Disconnect()", "losing the price must remove the prompt" },
+		{ "prompt.RequiresLineOfSight = false", "prompt.RequiresLineOfSight = true", "without line of sight" },
+		{ "prompt.HoldDuration = 0.5", "prompt.HoldDuration = 0", "half-second hold" },
+		{ "math.clamp(x, -halfSize.X, halfSize.X)", "x", "attachment must follow local X and clamp" },
+		{ "-halfSize.Z", "halfSize.Z", "attachment must be on the front face" },
+		{ "prompt.ObjectText = Theme.money(cost)", 'prompt.ObjectText = "$0"', "unlock prompt must use Theme.money" },
+		{ "zoneIndex = zone", "zoneIndex = lastRequest", "the request must send the next wall's ZoneIndex" },
+		{
+			"unlockRemote:FireServer({ zoneIndex = zone })",
+			"unlockRemote:FireServer({ zoneIndex = zone })\n\t\t\t\t\tclearPrompt()",
+			"requests must wait for the server",
+		},
+		{
+			'folder:FindFirstChild("UnlockZone")',
+			'folder:WaitForChild("UnlockZone")',
+			"UnlockZone lookup must not yield",
+		},
+	}
+do
+	reject("CoinWallController.luau", mutation[1], mutation[2], mutation[3], checkCoinWalls)
+end
+
+reject(
+	"init.client.luau",
+	"coinWalls.destroy()",
+	"-- coinWalls.destroy()",
+	"script teardown must destroy coin walls",
+	checkRemoteBinding
+)
+
 print(
 	string.format(
-		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375 and 800x600, booth, arrow, urgency and remote behavior, and %d negative cases",
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375 and 800x600, booth, arrow, urgency, coin wall and remote behavior, and %d negative cases",
 		#files,
 		rejected
 	)

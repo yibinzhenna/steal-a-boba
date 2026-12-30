@@ -15,6 +15,7 @@ local TutorialArrows = require(script.TutorialArrows)
 local HeistUrgency = require(script.HeistUrgency)
 local SoundController = require(script.SoundController)
 local WeatherController = require(script.WeatherController)
+local CoinWallController = require(script.CoinWallController)
 
 local function matchingField(data: { [string]: any }, accepts: (any) -> boolean, ...: string): any
 	for index = 1, select("#", ...) do
@@ -290,6 +291,7 @@ local stopCollectSigns = styleCollectSigns()
 local player = Players.LocalPlayer
 local sound = SoundController.start()
 local weather = WeatherController.start()
+local coinWalls = CoinWallController.start()
 Theme.setButtonClickHandler(function()
 	sound.play("Click")
 end)
@@ -526,6 +528,7 @@ script.Destroying:Connect(function()
 	unbindFolder()
 	arrows.destroy()
 	weather.destroy()
+	coinWalls.destroy()
 	urgency.destroy()
 	booths.destroy()
 end)
