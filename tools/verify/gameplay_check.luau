@@ -376,14 +376,20 @@ end
 local updates: { [any]: any } = {}
 local toasts: { [any]: string } = {}
 local toastCounts: { [any]: number } = {}
-roblox.implementMethod("RemoteEvent", "FireClient", function(remote: any, player: any, payload: any, kind: string?)
+local effectReveals: { [any]: { any } } = {}
+roblox.implementMethod("RemoteEvent", "FireClient", function(remote: any, player: any, payload: any, ...: any)
 	if remote.Name == "StateSync" then
 		updates[player] = payload
 	elseif remote.Name == "Toast" then
 		assert(not string.find(payload, "Barista", 1, true), "Player-facing text must use Bobarista")
 		toasts[player] = payload
 		toastCounts[player] = (toastCounts[player] or 0) + 1
-		player:SetAttribute("ToastKind", kind)
+		player:SetAttribute("ToastKind", ...)
+	elseif remote.Name == "EffectRevealed" then
+		assert(select("#", ...) == 0, "EffectRevealed sends only its payload")
+		local reveals = effectReveals[player] or {}
+		effectReveals[player] = reveals
+		table.insert(reveals, { payload = payload, carrying = updates[player].carrying })
 	end
 end)
 
@@ -798,7 +804,9 @@ local function checkSnapshotIncome(snapshot: any, tier: number, label: string)
 	for _, pedestal in snapshot.pedestals do
 		local entry = catalog.getBoba(pedestal.bobaId)
 		local mutation = catalog.getMutation(pedestal.mutation)
-		local expected = entry.baseIncome * mutation.incomeMultiplier * rebirth.cashMultiplier
+		local effect = catalog.getEffect(pedestal.effect)
+		local multiplier = mutation.incomeMultiplier + (if effect then effect.incomeMultiplier - 1 else 0)
+		local expected = entry.baseIncome * multiplier * rebirth.cashMultiplier
 		expect(pedestal.incomePerSec == expected, label .. " includes the exact pedestal income")
 		total += expected
 	end
@@ -1949,8 +1957,10 @@ do
 	local originalPrompt = original:FindFirstChild("GrabPrompt", true)
 	grabCup(carrier, cupAt(frameB))
 	assert(Runway.dropCarriedBoba(carrier, "manual", hit))
+	expect(Runway.setEffectOnPickup(original, "Frosty"), "Set effect on the original pad pickup")
 	grabCup(carrier, original)
 	local carrying = carrierState.carrying
+	expect(carrying.effect == "Frosty", "Grab preserves the original effect")
 	movePlayer(carrier, hit.Position)
 	local returned = dropNew(carrier, "barista", hit, 1.5)
 	local returnedPrompt = checkReturn(returned, carrying, frameA)
@@ -1965,6 +1975,7 @@ do
 
 	grabCup(carrier, returned)
 	carrying = carrierState.carrying
+	expect(carrying.effect == "Frosty", "Bobarista return to original pad keeps the effect")
 	tick(6)
 	local occupant = cupAt(frameA)
 	local occupantBeam = assert(occupant:FindFirstChild("RarityBeam", true))
@@ -1983,6 +1994,7 @@ do
 
 	grabCup(carrier, returned)
 	carrying = carrierState.carrying
+	expect(carrying.effect == "Frosty", "Bobarista return keeps the effect when it replaces the pad occupant")
 	local helper = players[5]
 	State.getState(helper).carrying = carrying
 	local padless = dropNew(helper, "manual", padA.CFrame)
@@ -1995,6 +2007,10 @@ do
 
 	-- Exercise the equipped Straw Bat with the victim far from their origin.
 	grabCup(carrier, returned)
+	expect(
+		carrierState.carrying.effect == "Frosty",
+		"Bobarista return keeps the effect when it recycles a floor pickup"
+	)
 	movePlayer(carrier, hit.Position)
 	movePlayer(attacker, hit.Position + Vector3.new(3, 0, 0))
 	local beforeBat = activeBobas:GetChildren()
@@ -2010,10 +2026,15 @@ do
 		"Straw Bat drops at the victim's floor surface"
 	)
 	reject(#pickupsAt(frameA) ~= 0, "Straw Bat does not return the cup to the origin pad")
+	grabCup(helper, pvpDrop)
+	expect(State.getState(helper).carrying.effect == "Frosty", "PvP bonk drop keeps the effect")
+	Runway.clearCarriedVisual(helper)
+	State.getState(helper).carrying = nil
 
 	tick(6)
 	grabCup(carrier, cupAt(frameB))
 	assert(Runway.dropCarriedBoba(carrier, "manual", hit))
+	expect(Runway.setEffectOnPickup(cupAt(frameA), "Stormy"), "Set effect before a fallback return")
 	grabCup(carrier, cupAt(frameA))
 	carrying = carrierState.carrying
 	padA:Destroy()
@@ -2024,6 +2045,11 @@ do
 	for _, action in { "deposit", "manual", "removePlayer" } do
 		grabCup(carrier, returned)
 		carrying = carrierState.carrying
+		if action == "deposit" then
+			expect(carrying.effect == "Stormy", "Bobarista keeps the effect when it uses a free fallback pad")
+		elseif action == "removePlayer" then
+			expect(Runway.setEffectOnCarried(carrier, "Fizzy"), "Set an effect before leaving")
+		end
 		movePlayer(carrier, hit.Position)
 		if action == "deposit" then
 			movePlayer(carrier, bases[carrierState.baseId].CollectZone.Position)
@@ -2038,6 +2064,7 @@ do
 			)
 			-- Move the returned cup so the next drop checks only the carrier's cleared origin.
 			grabCup(helper, returned)
+			expect(State.getState(helper).carrying.effect == "Fizzy", "Leave returns the effect to the runway")
 			assert(Runway.dropCarriedBoba(helper, "manual", hit))
 		else
 			assert(Runway.dropCarriedBoba(carrier, "manual", hit))
@@ -2067,6 +2094,7 @@ do
 		returned = cupAt(frameB)
 	end
 
+	expect(Runway.setEffectOnPickup(returned, "Spicy"), "Set effect before losing all pads")
 	grabCup(carrier, returned)
 	carrying = carrierState.carrying
 	padB:Destroy()
@@ -2076,6 +2104,10 @@ do
 	local beforeEmptyBonk = #activeBobas:GetChildren()
 	reject(Runway.dropCarriedBoba(carrier, "barista", hit, 1.5), "Barista bonk without a carried Boba")
 	expect(#activeBobas:GetChildren() == beforeEmptyBonk, "Empty Barista bonk spawns nothing")
+	grabCup(carrier, returned)
+	expect(carrierState.carrying.effect == "Spicy", "Fallback to the saved origin pivot keeps the effect")
+	Runway.clearCarriedVisual(carrier)
+	carrierState.carrying = nil
 end
 
 do
@@ -4061,7 +4093,320 @@ function persistence.verifyGear()
 	trapTemplate:Destroy()
 end
 
+function persistence.verifyEffects()
+	local bobaId = boba.id
+	local baseIncome = boba.baseIncome
+	expect(catalog.computeIncome(bobaId, "Galaxy", 0, "Stormy") == baseIncome * 8.5, "Galaxy Stormy earns 8.5x")
+	expect(catalog.computeIncome(bobaId, "Galaxy", 3, "Stormy") == baseIncome * 8.5 * 3, "Rebirth multiplies the stack")
+	expect(catalog.getSellPrice(bobaId, "Galaxy", "Stormy") == baseIncome * 8.5 * 12, "Sell price uses the stack")
+	for _, effectId in { "Unknown", "Normal" } do
+		expect(
+			catalog.computeIncome(bobaId, "Gold", 2, effectId) == catalog.computeIncome(bobaId, "Gold", 2, nil)
+				and catalog.getSellPrice(bobaId, "Gold", effectId) == catalog.getSellPrice(bobaId, "Gold", nil),
+			"Unknown effects act like nil"
+		)
+	end
+	local profile = persistence.module.sanitize({
+		version = 1,
+		pedestals = {
+			{ slot = 1, bobaId = bobaId, mutation = "Gold" },
+			{ slot = 2, bobaId = bobaId, mutation = "Gold", effect = "Unknown" },
+			{ slot = 3, bobaId = bobaId, mutation = "Gold", effect = 4 },
+			{ slot = 4, bobaId = bobaId, mutation = "Gold", effect = "Fizzy" },
+		},
+	})
+	expect(profile.version == 1 and #profile.pedestals == 4, "Effects use the existing save version and slot rules")
+	for index = 1, 3 do
+		local entry = profile.pedestals[index]
+		expect(
+			entry.effect == nil and entry.slot == index and entry.bobaId == bobaId and entry.mutation == "Gold",
+			"An absent or invalid effect leaves the saved pedestal intact"
+		)
+	end
+	expect(profile.pedestals[4].effect == "Fizzy", "Sanitize retains a known effect")
+
+	local guest = makePlayer(301)
+	playerService.PlayerAdded:Fire(guest)
+	local state = State.getState(guest)
+	local base = bases[assert(state.baseId)]
+	local spot = base.CollectZone.Position
+	reject(remotes.EffectRevealed.OnServerEvent:ListenerCount() > 0, "No inbound effect remote")
+	reject(Runway.setEffectOnCarried(guest, "Spicy"), "Setter requires a carried Boba")
+	reject(Runway.setEffectOnPickup("missing", "Spicy"), "Setter requires a live pickup")
+
+	local function grab(pickup: any)
+		movePlayer(guest, pickup:GetPivot().Position + Vector3.new(0, 2, 0))
+		Runway.grab(guest, pickup)
+		return assert(carriedTools(guest)[1])
+	end
+
+	local function checkHidden(model: any)
+		local instances = model:GetDescendants()
+		table.insert(instances, model)
+		for _, instance in instances do
+			reject(string.find(instance.Name, "Effect_", 1, true), "Hidden Boba has no effect model")
+			for key, value in instance:GetAttributes() do
+				reject(string.find(string.lower(key), "effect", 1, true), "Hidden Boba has no effect attribute")
+				reject(catalog.getEffect(value), "Hidden Boba has no effect ID in attributes")
+			end
+		end
+	end
+
+	local function checkHiddenCarry(tool: any, eventCount: number)
+		checkHidden(tool)
+		local snapshot = updates[guest].carrying
+		for key in snapshot do
+			expect(key == "bobaId" or key == "mutation" or key == "pickupId", "Hidden StateSync carrying keys")
+		end
+		expect(tool.Name == "[Gold] " .. boba.name, "Tool uses its ordinary name until reveal")
+		expect(#(effectReveals[guest] or {}) == eventCount, "Hidden Boba emits no reveal event")
+		for _, effect in catalog.Effects do
+			reject(string.find(toasts[guest], effect.id, 1, true), "Hidden effect is absent from toasts")
+		end
+	end
+
+	local function checkReveal(index: number, effectId: string)
+		local reveals = effectReveals[guest]
+		expect(reveals and #reveals == index, "EffectRevealed fires once for this carry")
+		local payload, synced = reveals[index].payload, reveals[index].carrying
+		local keys = 0
+		for _ in payload do
+			keys += 1
+		end
+		expect(
+			keys == 3 and payload.effect == effectId and payload.bobaId == bobaId and payload.mutation == "Gold",
+			"EffectRevealed sends exactly bobaId, mutation, and effect"
+		)
+		expect(synced.effect == effectId and synced.revealed == nil, "Reveal syncs before clearing the carried Boba")
+	end
+
+	local pickup = spawnTestPickup(guest, bobaId, "Gold")
+	local pickupId = pickup:GetAttribute("PickupId")
+	expect(Runway.setEffectOnPickup(pickupId, "Stormy"), "Set an unclaimed pickup effect by ID")
+	expect(Runway.setEffectOnPickup(pickup, nil), "Clear a pickup effect by Model")
+	local cloneBoba = Runway.cloneBoba
+	Runway.cloneBoba = function(id: string, mutation: string)
+		reject(Runway.setEffectOnPickup(pickup, "Stormy"), "Setter rejects a pickup during claim")
+		return cloneBoba(id, mutation)
+	end
+	local tool = grab(pickup)
+	Runway.cloneBoba = cloneBoba
+	reject(state.carrying.effect, "Cleared pickup is grabbed without an effect")
+	checkHiddenCarry(tool, 0)
+	movePlayer(guest, spot)
+	tick(0.1)
+	expect(not effectReveals[guest], "An effectless Boba crossing does not fire")
+	expect(Runway.setEffectOnCarried(guest, "Frosty"), "Setter applies an effect in the safe zone")
+	checkReveal(1, "Frosty")
+	expect(
+		tool.Name == "Frosty [Gold] " .. boba.name and not tool:FindFirstChild("Effect_Frosty", true),
+		"Missing visual assets preserve the immediate reveal and name"
+	)
+	expect(Runway.setEffectOnCarried(guest, nil), "Setter clears a revealed effect")
+	expect(
+		tool.Name == "[Gold] " .. boba.name and not updates[guest].carrying.effect,
+		"Clear updates tool and snapshot"
+	)
+	Base.sellBoba(guest, { mode = "carried" })
+
+	local effectAssets = make("Folder", "BobaEffects", assets)
+	for _, entry in catalog.Effects do
+		local model = make("Model", entry.vfxName, effectAssets)
+		model.PrimaryPart = part("Root", model, 0, 0, 0)
+		model.PrimaryPart.Transparency = 1
+		part("Decoration", model, 2, 3, -1)
+		make("Script", "AssetScript", model)
+		local weld = make("WeldConstraint", "TemplateWeld", model.PrimaryPart)
+		weld.Part0, weld.Part1 = bobas[bobaId].PrimaryPart, model.PrimaryPart
+	end
+	local shell = part("CupShell", bobas[bobaId], 0, 0, 0)
+	local customers = make("Folder", "Customers", assets)
+	local customer = make("Model", "EffectsCustomer", customers)
+	customer.PrimaryPart = part("CupAnchor", customer, 1, 2, -1)
+
+	local function checkVisual(cup: any, effectId: string, scale: number): any
+		local entry = catalog.getEffect(effectId)
+		local visual = assert(cup:FindFirstChild(entry.vfxName))
+		local template = effectAssets[entry.vfxName]
+		local offset = template:GetPivot():ToObjectSpace(template.Decoration.CFrame)
+		expect(
+			cframesMatch(visual:GetPivot(), cup:GetPivot())
+				and visual.Decoration.Size == template.Decoration.Size * scale
+				and cframesMatch(visual.Decoration.CFrame, cup:GetPivot() * (offset.Rotation + offset.Position * scale)),
+			"Effect aligns to the cup pivot at the cup's scale"
+		)
+		reject(visual:FindFirstChildWhichIsA("LuaSourceContainer", true), "Effect clones have no scripts")
+		local mount = cup:FindFirstChild("CupShell", true) or cup.PrimaryPart
+		for _, part in { visual.Root, visual.Decoration } do
+			expect(
+				part.Massless and not part.Anchored and not part.CanCollide and not part.CanTouch and not part.CanQuery,
+				"Effect parts are unanchored, massless, and noninteractive"
+			)
+			local weld = part:FindFirstChildOfClass("WeldConstraint")
+			expect(
+				weld and weld.Part1 == part and weld.Part0 == (if part == visual.Root then mount else visual.Root),
+				"Effect parts remain welded after scaling and replace the template's external weld"
+			)
+		end
+		return visual
+	end
+
+	pickup = spawnTestPickup(guest, bobaId, "Gold")
+	expect(Runway.setEffectOnPickup(pickup, "Spicy"), "Set a runway effect with assets available")
+	reject(Runway.setEffectOnPickup(pickup, "Unknown"), "Pickup setter rejects an unknown effect")
+	checkHidden(pickup)
+	tool = grab(pickup)
+	expect(state.carrying.effect == "Spicy", "Grab preserves the server-only effect")
+	reject(Runway.setEffectOnCarried(guest, "Unknown"), "Carried setter rejects an unknown effect")
+	expect(Runway.setEffectOnCarried(guest, "Spicy"), "Carried setter accepts a valid effect on the runway")
+	checkHiddenCarry(tool, 1)
+	tick(0.1)
+	checkHiddenCarry(tool, 1)
+
+	tool.Parent = guest.Backpack
+	movePlayer(guest, Vector3.new(0, 2, boundary))
+	tick(0.1)
+	checkReveal(2, "Spicy")
+	local cup = tool:FindFirstChildOfClass("Model")
+	local spicy = checkVisual(cup, "Spicy", 0.5)
+	expect(tool.Name == "Spicy [Gold] " .. boba.name, "Safe-zone reveal renames the unequipped Tool")
+	movePlayer(guest, Vector3.new(0, 2, boundary + 4))
+	tick(0.1)
+	expect(spicy.Parent == cup and updates[guest].carrying.effect == "Spicy", "Walking back keeps the effect revealed")
+	movePlayer(guest, spot)
+	tick(0.1)
+	checkReveal(2, "Spicy")
+	expect(Runway.setEffectOnCarried(guest, "Stormy"), "A revealed effect can be replaced")
+	reject(spicy.Parent, "Replacing a revealed effect removes the old visual")
+	local stormy = checkVisual(cup, "Stormy", 0.5)
+	expect(
+		#effectReveals[guest] == 2 and updates[guest].carrying.effect == "Stormy",
+		"Replacement syncs without re-firing"
+	)
+	expect(Runway.setEffectOnCarried(guest, nil), "Clear a revealed effect with an attached visual")
+	reject(stormy.Parent or updates[guest].carrying.effect, "Clearing removes both the visual and the synced effect")
+	expect(Runway.setEffectOnCarried(guest, "Stormy"), "Restore the effect on the same carry")
+	stormy = checkVisual(cup, "Stormy", 0.5)
+
+	movePlayer(guest, Vector3.new(0, 2, boundary + 4))
+	local before = activeBobas:GetChildren()
+	remotes.DropBoba.OnServerEvent:Fire(guest)
+	reject(stormy.Parent or tool.Parent, "Dropping destroys the revealed effect and Tool")
+	for _, candidate in activeBobas:GetChildren() do
+		if not table.find(before, candidate) then
+			pickup = candidate
+			break
+		end
+	end
+	checkHidden(pickup)
+	tool = grab(pickup)
+	checkHiddenCarry(tool, 2)
+	expect(state.carrying.effect == "Stormy", "Manual drop retains the server-only effect when grabbed again")
+
+	movePlayer(guest, spot)
+	remotes.DepositBoba.OnServerEvent:Fire(guest, 1)
+	checkReveal(3, "Stormy")
+	expect(
+		not state.carrying
+			and updates[guest].pedestals[1].effect == "Stormy"
+			and state.discovered[bobaId .. ":Gold"]
+			and not state.discovered[bobaId .. ":Gold:Stormy"],
+		"Deposit reveals, transfers the effect, and keeps the existing discovery key"
+	)
+	checkSnapshotIncome(updates[guest], state.rebirthLevel, "Effect deposit")
+
+	local function placedCup(): any
+		for _, model in placedBobas:GetChildren() do
+			if model:GetAttribute("BobaId") == bobaId and model:FindFirstChild("Effect_Stormy") then
+				return model
+			end
+		end
+		error("Expected the customer's Stormy cup")
+	end
+
+	local placed = placedCup()
+	local placedEffect = checkVisual(placed, "Stormy", 1)
+	local customerClone = placedBobas:FindFirstChild(customer.Name)
+	expect(cframesMatch(placed:GetPivot(), customerClone.CupAnchor.CFrame), "Placed effect follows the customer's cup")
+	playerService.PlayerRemoving:Fire(guest)
+	table.remove(players, assert(table.find(players, guest)))
+	local saved = persistence.store.records.player_301
+	expect(
+		saved.version == 1 and saved.pedestals[1].effect == "Stormy" and not saved.carrying,
+		"V1 save stores the effect"
+	)
+	reject(placedEffect.Parent, "Leaving cleans up the placed effect")
+
+	guest = makePlayer(301)
+	playerService.PlayerAdded:Fire(guest)
+	state = State.getState(guest)
+	expect(
+		updates[guest].pedestals[1].effect == "Stormy" and not effectReveals[guest],
+		"Rejoin restores the placed effect"
+	)
+	checkSnapshotIncome(updates[guest], state.rebirthLevel, "Restored effect")
+	local template = bobas[bobaId]
+	template.Parent = nil
+	Base.restorePedestals(guest)
+	local anchor = base.Pedestals.Pedestal_1.SlotAnchor
+	local pedestalEffect = assert(anchor:FindFirstChild("Effect_Stormy"))
+	expect(cframesMatch(pedestalEffect:GetPivot(), anchor.CFrame), "Missing cup falls back to the pedestal anchor")
+	template.Parent = bobas
+	shell:Destroy()
+	Base.restorePedestals(guest)
+	reject(pedestalEffect.Parent, "Restoring the cup cleans up the fallback effect")
+	placedEffect = checkVisual(placedCup(), "Stormy", 1)
+
+	local cash = state.cash
+	movePlayer(guest, spot)
+	Base.sellBoba(guest, { mode = "slot", slotIndex = 1 })
+	expect(state.cash == cash + baseIncome * 5 * 12, "Slot sell pays the Stormy Gold price")
+	reject(placedEffect.Parent, "Slot sell destroys the effect")
+	pickup = spawnTestPickup(guest, bobaId, "Gold")
+	expect(Runway.setEffectOnPickup(pickup, "Spicy"), "Set an effect before a carried sale")
+	grab(pickup)
+	movePlayer(guest, spot)
+	cash = state.cash
+	Base.sellBoba(guest, { mode = "carried" })
+	checkReveal(1, "Spicy")
+	expect(not state.carrying and state.cash == cash + baseIncome * 3.5 * 12, "Carried sale reveals and pays the boost")
+
+	for _, success in { true, false } do
+		state.pedestals = {
+			{ slot = 1, bobaId = bobaId, mutation = "Gold", effect = "Fizzy", incomePerSec = 0 },
+			{ slot = 2, bobaId = bobaId, mutation = "Normal", effect = "Stormy", incomePerSec = 0 },
+			{ slot = 3, bobaId = bobaId, mutation = "Normal", effect = "Spicy", incomePerSec = 0 },
+		}
+		Base.restorePedestals(guest)
+		Base.shakeBobas(guest, { slotIndices = { 3, 2, 1 } }, function()
+			return if success then 0 else 0.99
+		end)
+		local result = updates[guest].pedestals[1]
+		expect(
+			#state.pedestals == 1
+				and result.slot == 1
+				and result.effect == "Stormy"
+				and result.mutation == (if success then "Diamond" else "Gold"),
+			"Shaker keeps the strongest effect on either outcome"
+		)
+		checkVisual(placedCup(), "Stormy", 1)
+	end
+	table.insert(
+		state.pedestals,
+		{ slot = 2, bobaId = bobaId, mutation = "Normal", effect = "Fizzy", incomePerSec = 0 }
+	)
+	Base.restorePedestals(guest)
+	cash = state.cash
+	Base.sellBoba(guest, { mode = "all" })
+	expect(state.cash == cash + baseIncome * (5 + 1.25) * 12, "Sell all sums each boosted price")
+	playerService.PlayerRemoving:Fire(guest)
+	table.remove(players, assert(table.find(players, guest)))
+	customers:Destroy()
+	effectAssets:Destroy()
+end
+
 persistence.verifyGear()
+persistence.verifyEffects()
 persistence.verify()
 
 local baristaSource = fs.readFile("src/server/BaristaAIService.luau")

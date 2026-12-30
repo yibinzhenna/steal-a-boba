@@ -2,10 +2,11 @@
 
 local GearCatalog = require(game:GetService("ReplicatedStorage").Shared.GearCatalog)
 
-export type Carrying = { bobaId: string, mutation: string, pickupId: string }
-export type Pedestal = { slot: number, bobaId: string, mutation: string, incomePerSec: number }
+type CarryingSnapshot = { bobaId: string, mutation: string, pickupId: string, effect: string? }
+export type Carrying = CarryingSnapshot & { revealed: boolean? }
+export type Pedestal = { slot: number, bobaId: string, mutation: string, effect: string?, incomePerSec: number }
 
-export type PlayerState = {
+type PlayerProgress = {
 	cash: number,
 	pendingCash: number,
 	incomePerSec: number,
@@ -13,7 +14,6 @@ export type PlayerState = {
 	walkSpeed: number,
 	rebirthLevel: number,
 	rebirthMulti: number,
-	carrying: Carrying?,
 	baseId: string?,
 	pedestals: { Pedestal },
 	-- Each discovery is keyed by bobaId .. ":" .. mutation.
@@ -24,7 +24,13 @@ export type PlayerState = {
 	settings: { cameraShake: boolean, gearVisible: boolean },
 }
 
-export type Snapshot = PlayerState & { rushHourRemaining: number, isRushHour: boolean, cashPerSecond: number }
+export type PlayerState = PlayerProgress & { carrying: Carrying? }
+export type Snapshot = PlayerProgress & {
+	carrying: CarryingSnapshot?,
+	rushHourRemaining: number,
+	isRushHour: boolean,
+	cashPerSecond: number,
+}
 
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type RushHourProvider = () -> (number, boolean)
@@ -105,7 +111,12 @@ end
 function PlayerStateService.recalcStats(state: PlayerState)
 	local income = 0
 	for _, pedestal in state.pedestals do
-		pedestal.incomePerSec = catalog.computeIncome(pedestal.bobaId, pedestal.mutation, state.rebirthLevel) or 0
+		pedestal.incomePerSec = catalog.computeIncome(
+			pedestal.bobaId,
+			pedestal.mutation,
+			state.rebirthLevel,
+			pedestal.effect
+		) or 0
 		income += pedestal.incomePerSec
 	end
 	state.incomePerSec = income
@@ -127,18 +138,39 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		return nil
 	end
 	PlayerStateService.recalcStats(state)
-	local snapshot = table.clone(state) :: Snapshot
-	snapshot.cashPerSecond = state.incomePerSec
-	snapshot.carrying = if state.carrying then table.clone(state.carrying) else nil
-	snapshot.discovered = table.clone(state.discovered)
-	snapshot.ownedGear = table.clone(state.ownedGear)
-	snapshot.settings = table.clone(state.settings)
-	snapshot.pedestals = table.create(#state.pedestals)
+	local carrying = state.carrying
+	local pedestals: { Pedestal } = table.create(#state.pedestals)
 	for index, pedestal in state.pedestals do
-		snapshot.pedestals[index] = table.clone(pedestal)
+		pedestals[index] = table.clone(pedestal)
 	end
-	snapshot.rushHourRemaining, snapshot.isRushHour = rushHourProvider()
-	return snapshot
+	local rushHourRemaining, isRushHour = rushHourProvider()
+	return {
+		cash = state.cash,
+		pendingCash = state.pendingCash,
+		incomePerSec = state.incomePerSec,
+		cashPerSecond = state.incomePerSec,
+		speedLevel = state.speedLevel,
+		walkSpeed = state.walkSpeed,
+		rebirthLevel = state.rebirthLevel,
+		rebirthMulti = state.rebirthMulti,
+		carrying = if carrying
+			then {
+				bobaId = carrying.bobaId,
+				mutation = carrying.mutation,
+				pickupId = carrying.pickupId,
+				effect = if carrying.revealed then carrying.effect else nil,
+			}
+			else nil,
+		baseId = state.baseId,
+		pedestals = pedestals,
+		discovered = table.clone(state.discovered),
+		tutorialDone = state.tutorialDone,
+		ownedGear = table.clone(state.ownedGear),
+		equippedShoe = state.equippedShoe,
+		settings = table.clone(state.settings),
+		rushHourRemaining = rushHourRemaining,
+		isRushHour = isRushHour,
+	}
 end
 
 function PlayerStateService.syncPlayer(player: Player)

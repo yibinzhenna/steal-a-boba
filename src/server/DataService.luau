@@ -5,7 +5,7 @@ local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 
 type PlayerState = typeof(require(script.Parent.PlayerStateService).createState())
-type SavedPedestal = { slot: number, bobaId: string, mutation: string }
+type SavedPedestal = { slot: number, bobaId: string, mutation: string, effect: string? }
 type RawTable = { [any]: unknown }
 
 export type SaveData = {
@@ -101,7 +101,13 @@ function DataService.sanitize(raw: unknown): SaveData
 		local bobaId, mutation = entry.bobaId, entry.mutation
 		if slot and not occupied[slot] and validBoba(bobaId, mutation) then
 			occupied[slot] = true
-			table.insert(pedestals, { slot = slot, bobaId = bobaId :: string, mutation = mutation :: string })
+			local effect = Catalog.getEffect(entry.effect)
+			table.insert(pedestals, {
+				slot = slot,
+				bobaId = bobaId :: string,
+				mutation = mutation :: string,
+				effect = if effect then effect.id else nil,
+			})
 		end
 	end
 	table.sort(pedestals, function(a, b)
@@ -172,10 +178,13 @@ local function applyProfile(state: PlayerState, profile: SaveData)
 	state.settings = table.clone(profile.settings)
 	state.pedestals = {}
 	for _, entry in profile.pedestals do
-		table.insert(
-			state.pedestals,
-			{ slot = entry.slot, bobaId = entry.bobaId, mutation = entry.mutation, incomePerSec = 0 }
-		)
+		table.insert(state.pedestals, {
+			slot = entry.slot,
+			bobaId = entry.bobaId,
+			mutation = entry.mutation,
+			effect = entry.effect,
+			incomePerSec = 0,
+		})
 	end
 end
 

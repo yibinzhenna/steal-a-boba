@@ -5,9 +5,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type StateService = typeof(require(script.Parent.PlayerStateService))
 type PlayerState = typeof(require(script.Parent.PlayerStateService).createState())
+type Effect = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog).Effects[1])
 type BobaVisuals = {
 	cloneBoba: (string, string) -> Model?,
 	clearCarriedVisual: (Player) -> (),
+	attachBobaEffect: (Model | BasePart, string?, boolean?) -> Model?,
+	revealCarriedEffect: (Player) -> boolean,
 	playBurst: ("DepositBurst" | "BonkBurst", CFrame) -> (),
 }
 
@@ -25,6 +28,7 @@ type ShakeSelection = {
 	targetSlot: number,
 	highestMutationIndex: number,
 	bobaId: string,
+	effect: string?,
 }
 
 local BASE_COUNT = 8
@@ -131,6 +135,7 @@ function BaseService.depositState(state: PlayerState, slot: number)
 		slot = slot,
 		bobaId = carrying.bobaId,
 		mutation = carrying.mutation,
+		effect = carrying.effect,
 		incomePerSec = 0,
 	})
 	state.discovered[carrying.bobaId .. ":" .. carrying.mutation] = true
@@ -355,18 +360,32 @@ local function cloneCustomer(slot: number, anchor: BasePart): Model?
 	return customer
 end
 
-local function spawnPlacedBoba(player: Player, base: Base, slot: number, bobaId: string, mutation: string)
+local function spawnPlacedBoba(
+	player: Player,
+	base: Base,
+	slot: number,
+	bobaId: string,
+	mutation: string,
+	effect: string?
+)
 	local anchor = base.anchors[slot]
-	local model = if anchor then bobaVisuals.cloneBoba(bobaId, mutation) else nil
-	if not model or not anchor then
+	if not anchor then
+		return
+	end
+	local slots = placed[player] or {}
+	placed[player] = slots
+	local visuals: { Model } = {}
+	slots[slot] = visuals
+	local model = bobaVisuals.cloneBoba(bobaId, mutation)
+	if not model then
+		local visual = bobaVisuals.attachBobaEffect(anchor, effect)
+		if visual then
+			table.insert(visuals, visual)
+		end
 		return
 	end
 	local customer = cloneCustomer(slot, anchor)
 	local cupAnchor = customer and customer:FindFirstChild("CupAnchor", true)
-	local slots = placed[player] or {}
-	placed[player] = slots
-	local visuals = { model }
-	slots[slot] = visuals
 	if customer then
 		customer:SetAttribute("PedestalSlot", slot)
 		customer.Parent = placedBobas
@@ -374,7 +393,9 @@ local function spawnPlacedBoba(player: Player, base: Base, slot: number, bobaId:
 	end
 	model:PivotTo(if cupAnchor and cupAnchor:IsA("BasePart") then cupAnchor.CFrame else anchor.CFrame)
 	model:SetAttribute("PedestalSlot", slot)
+	bobaVisuals.attachBobaEffect(model, effect)
 	model.Parent = placedBobas
+	table.insert(visuals, model)
 end
 
 function BaseService.restorePedestals(player: Player)
@@ -387,7 +408,7 @@ function BaseService.restorePedestals(player: Player)
 	if base then
 		clearPlaced(player)
 		for _, pedestal in state.pedestals do
-			spawnPlacedBoba(player, base, pedestal.slot, pedestal.bobaId, pedestal.mutation)
+			spawnPlacedBoba(player, base, pedestal.slot, pedestal.bobaId, pedestal.mutation, pedestal.effect)
 		end
 		refreshPlacePrompts(base, state)
 		updatePendingCashSign(base, state.pendingCash)
@@ -399,7 +420,8 @@ local function placeBoba(player: Player, state: PlayerState, base: Base, slot: n
 	if not carrying then
 		return
 	end
-	spawnPlacedBoba(player, base, slot, carrying.bobaId, carrying.mutation)
+	bobaVisuals.revealCarriedEffect(player)
+	spawnPlacedBoba(player, base, slot, carrying.bobaId, carrying.mutation, carrying.effect)
 	BaseService.depositState(state, slot)
 	bobaVisuals.clearCarriedVisual(player)
 	refreshPlacePrompts(base, state)
@@ -443,7 +465,8 @@ function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
 			playerState.sendToast(player, "Grab a Boba to sell first.", "warning")
 			return
 		end
-		price = catalog.getSellPrice(carrying.bobaId, carrying.mutation)
+		bobaVisuals.revealCarriedEffect(player)
+		price = catalog.getSellPrice(carrying.bobaId, carrying.mutation, carrying.effect)
 		state.carrying = nil
 		bobaVisuals.clearCarriedVisual(player)
 	elseif mode == "slot" then
@@ -458,7 +481,7 @@ function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
 			return
 		end
 		local pedestal = state.pedestals[index]
-		price = catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)
+		price = catalog.getSellPrice(pedestal.bobaId, pedestal.mutation, pedestal.effect)
 		table.remove(state.pedestals, index)
 		clearPlacedSlot(player, slot)
 	elseif mode == "all" then
@@ -467,7 +490,7 @@ function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
 			return
 		end
 		for _, pedestal in state.pedestals do
-			price += catalog.getSellPrice(pedestal.bobaId, pedestal.mutation)
+			price += catalog.getSellPrice(pedestal.bobaId, pedestal.mutation, pedestal.effect)
 		end
 		table.clear(state.pedestals)
 		clearPlaced(player)
@@ -502,6 +525,7 @@ local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSe
 	local selected: { [number]: boolean } = {}
 	local count, targetSlot, highestMutationIndex = 0, SLOT_COUNT, 0
 	local bobaId: string?
+	local highestEffect: Effect?
 	for key, value in list do
 		local position = getSlotIndex(key)
 		local slot = getSlotIndex(value)
@@ -521,6 +545,10 @@ local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSe
 		count += 1
 		targetSlot = math.min(targetSlot, slot)
 		highestMutationIndex = math.max(highestMutationIndex, catalog.getMutationIndex(pedestal.mutation) or 0)
+		local effect = catalog.getEffect(pedestal.effect)
+		if effect and (not highestEffect or effect.incomeMultiplier > highestEffect.incomeMultiplier) then
+			highestEffect = effect
+		end
 	end
 	if count ~= length or not bobaId then
 		return nil, "Choose pedestals in a list with no gaps."
@@ -531,6 +559,7 @@ local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSe
 		targetSlot = targetSlot,
 		highestMutationIndex = highestMutationIndex,
 		bobaId = bobaId,
+		effect = if highestEffect then highestEffect.id else nil,
 	},
 		nil
 end
@@ -564,8 +593,14 @@ function BaseService.shakeBobas(player: Player, payload: { [string]: unknown }, 
 			clearPlacedSlot(player, slot)
 		end
 	end
-	table.insert(state.pedestals, { slot = targetSlot, bobaId = bobaId, mutation = result, incomePerSec = 0 })
-	spawnPlacedBoba(player, base, targetSlot, bobaId, result)
+	table.insert(state.pedestals, {
+		slot = targetSlot,
+		bobaId = bobaId,
+		mutation = result,
+		effect = selection.effect,
+		incomePerSec = 0,
+	})
+	spawnPlacedBoba(player, base, targetSlot, bobaId, result, selection.effect)
 	refreshPlacePrompts(base, state)
 	playerState.recalcStats(state)
 	if success then

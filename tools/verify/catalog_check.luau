@@ -241,6 +241,25 @@ local catalog = luau.load(catalogSource, catalogEnv)()
 validateCatalog(catalog)
 validateHelpers(catalog)
 
+local effects = catalog.Effects
+local expectedEffects = {
+	{ id = "Fizzy", multiplier = 1.25 },
+	{ id = "Frosty", multiplier = 2 },
+	{ id = "Spicy", multiplier = 3 },
+	{ id = "Stormy", multiplier = 4.5 },
+}
+assert(table.isfrozen(effects) and #effects == #expectedEffects, "Expected four frozen effects")
+for index, expected in expectedEffects do
+	local effect = effects[index]
+	assert(
+		table.isfrozen(effect) and effect.id == expected.id and effect == catalog.getEffect(expected.id),
+		expected.id
+	)
+	assert(effect.incomeMultiplier == expected.multiplier and effect.vfxName == "Effect_" .. expected.id, expected.id)
+	assert(typeof(effect.color) == "Color3", "Missing effect color for " .. expected.id)
+end
+assert(catalog.getEffect("unknown") == nil and catalog.getEffect(nil) == nil, "Invalid effect lookup")
+
 -- Exercise the floor with a low-income Boba fixture because every live price exceeds $10.
 local lowIncomeSource, replaced = string.gsub(catalogSource, "baseIncome = baseIncome,", "baseIncome = 0.5,", 1)
 assert(replaced == 1, "Missing sell price fixture")
@@ -279,6 +298,7 @@ assert(remotes.Definitions.SellBoba == "RemoteEvent", "Missing SellBoba RemoteEv
 assert(remotes.Definitions.ShakeBobas == "RemoteEvent", "Missing ShakeBobas RemoteEvent")
 assert(remotes.Definitions.BuyGear == "RemoteEvent", "Missing BuyGear RemoteEvent")
 assert(remotes.Definitions.EquipGear == "RemoteEvent", "Missing EquipGear RemoteEvent")
+assert(remotes.Definitions.EffectRevealed == "RemoteEvent", "Missing EffectRevealed RemoteEvent")
 
 local function copy(value: any): any
 	if type(value) ~= "table" then
