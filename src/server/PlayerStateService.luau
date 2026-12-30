@@ -1,12 +1,16 @@
 --!strict
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local BobaLevels = require(ReplicatedStorage.Shared.BobaLevels)
 local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 
 type CarryingSnapshot = { bobaId: string, mutation: string, pickupId: string, effect: string? }
 export type Carrying = CarryingSnapshot & { revealed: boolean? }
-export type Pedestal = { slot: number, bobaId: string, mutation: string, effect: string?, incomePerSec: number }
+export type OwnedBoba = { uid: number, bobaId: string, mutation: string, effect: string?, xp: number }
+export type StoredBoba = OwnedBoba & { incomePerSec: number }
+export type Pedestal = StoredBoba & { slot: number }
+type BobaSnapshot = StoredBoba & { level: number, xpToNext: number, sellPrice: number }
 
 type PlayerProgress = {
 	cash: number,
@@ -18,7 +22,6 @@ type PlayerProgress = {
 	rebirthMulti: number,
 	unlockedZone: number,
 	baseId: string?,
-	pedestals: { Pedestal },
 	-- Each discovery is keyed by bobaId .. ":" .. mutation.
 	discovered: { [string]: boolean },
 	tutorialDone: boolean,
@@ -28,9 +31,17 @@ type PlayerProgress = {
 	settings: { cameraShake: boolean, gearVisible: boolean },
 }
 
-export type PlayerState = PlayerProgress & { carrying: Carrying? }
+export type PlayerState = PlayerProgress & {
+	carrying: Carrying?,
+	pedestals: { Pedestal },
+	storage: { StoredBoba },
+	nextBobaUid: number,
+}
 export type Snapshot = PlayerProgress & {
 	carrying: CarryingSnapshot?,
+	pedestals: { BobaSnapshot & { slot: number } },
+	storage: { BobaSnapshot },
+	storageCap: number,
 	rushHourRemaining: number,
 	isRushHour: boolean,
 	activeEvent: string?,
@@ -55,7 +66,38 @@ local eventProvider: () -> (string?, number) = function()
 	return nil, 0
 end
 
-local PlayerStateService = {}
+local PlayerStateService = {
+	StorageCap = 30,
+	MaxBobaUid = 2 ^ 53 - 1,
+}
+
+function PlayerStateService.getBobaUid(value: unknown): number?
+	return if type(value) == "number"
+			and value >= 1
+			and value <= PlayerStateService.MaxBobaUid
+			and value % 1 == 0
+		then value
+		else nil
+end
+
+function PlayerStateService.allocateBobaUid(state: PlayerState): number
+	local uid = state.nextBobaUid
+	assert(uid <= PlayerStateService.MaxBobaUid, "Boba uid counter exhausted")
+	state.nextBobaUid += 1
+	return uid
+end
+
+function PlayerStateService.makePedestal(boba: OwnedBoba, slot: number): Pedestal
+	return {
+		slot = slot,
+		uid = boba.uid,
+		bobaId = boba.bobaId,
+		mutation = boba.mutation,
+		effect = boba.effect,
+		xp = boba.xp,
+		incomePerSec = 0,
+	}
+end
 
 function PlayerStateService.init(bobaCatalog: Catalog, stateRemote: RemoteEvent, toastRemote: RemoteEvent)
 	catalog = bobaCatalog
@@ -82,6 +124,8 @@ function PlayerStateService.createState(): PlayerState
 		carrying = nil,
 		baseId = nil,
 		pedestals = {},
+		storage = {},
+		nextBobaUid = 1,
 		discovered = {},
 		tutorialDone = false,
 		trapCharges = GearCatalog.StartingTrapCharges,
@@ -129,15 +173,32 @@ function PlayerStateService.getState(player: Player): PlayerState?
 	return states[player]
 end
 
+local function getBobaIncome(state: PlayerState, boba: OwnedBoba): number
+	return catalog.computeIncome(
+		boba.bobaId,
+		boba.mutation,
+		state.rebirthLevel,
+		boba.effect,
+		BobaLevels.incomeMultiplier(BobaLevels.levelFromTotalXp(boba.xp))
+	) or 0
+end
+
+-- Stored XP stays fixed, and rebirth clears storage before changing the rate.
+function PlayerStateService.makeStoredBoba(state: PlayerState, boba: OwnedBoba): StoredBoba
+	return {
+		uid = boba.uid,
+		bobaId = boba.bobaId,
+		mutation = boba.mutation,
+		effect = boba.effect,
+		xp = boba.xp,
+		incomePerSec = getBobaIncome(state, boba),
+	}
+end
+
 function PlayerStateService.recalcStats(state: PlayerState)
 	local income = 0
 	for _, pedestal in state.pedestals do
-		pedestal.incomePerSec = catalog.computeIncome(
-			pedestal.bobaId,
-			pedestal.mutation,
-			state.rebirthLevel,
-			pedestal.effect
-		) or 0
+		pedestal.incomePerSec = getBobaIncome(state, pedestal)
 		income += pedestal.incomePerSec
 	end
 	state.incomePerSec = income
@@ -163,17 +224,36 @@ function PlayerStateService.getActiveEvent(): string?
 	return activeEvent
 end
 
+local function getBobaSnapshot(boba: StoredBoba): BobaSnapshot
+	local level, xp, xpToNext = BobaLevels.progress(boba.xp)
+	return {
+		uid = boba.uid,
+		bobaId = boba.bobaId,
+		mutation = boba.mutation,
+		effect = boba.effect,
+		level = level,
+		xp = xp,
+		xpToNext = xpToNext,
+		incomePerSec = boba.incomePerSec,
+		sellPrice = catalog.getSellPrice(boba.bobaId, boba.mutation, boba.effect),
+	}
+end
+
 function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	local state = states[player]
 	if not state then
 		return nil
 	end
-	PlayerStateService.recalcStats(state)
 	local carrying = state.carrying
-	-- Pedestals show their base rates. Weather boosts only the cafe total.
-	local pedestals: { Pedestal } = table.create(#state.pedestals)
+	-- Inventory shows individual rates. Weather boosts only the cafe total.
+	local pedestals: { BobaSnapshot & { slot: number } } = table.create(#state.pedestals)
 	for index, pedestal in state.pedestals do
-		pedestals[index] = table.clone(pedestal)
+		pedestals[index] = getBobaSnapshot(pedestal) :: BobaSnapshot & { slot: number }
+		pedestals[index].slot = pedestal.slot
+	end
+	local storage: { BobaSnapshot } = table.create(#state.storage)
+	for index, boba in state.storage do
+		storage[index] = getBobaSnapshot(boba)
 	end
 	local rushHourRemaining, isRushHour = rushHourProvider()
 	local activeEvent, eventRemaining = eventProvider()
@@ -198,6 +278,8 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 			else nil,
 		baseId = state.baseId,
 		pedestals = pedestals,
+		storage = storage,
+		storageCap = PlayerStateService.StorageCap,
 		discovered = table.clone(state.discovered),
 		tutorialDone = state.tutorialDone,
 		trapCharges = state.trapCharges,

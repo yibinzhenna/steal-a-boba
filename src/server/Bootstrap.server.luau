@@ -217,6 +217,11 @@ local function connectTableAction(name: string, action: (Player, { [string]: unk
 end
 
 connectTableAction("SellBoba", Base.sellBoba)
+connectTableAction("StoreBoba", Base.storeBoba)
+connectTableAction("EquipBoba", Base.equipBoba)
+connectTableAction("SwapBoba", Base.swapBoba)
+connectTableAction("EquipBest", Base.equipBest)
+connectTableAction("SellStoredBoba", Base.sellStoredBoba)
 connectTableAction("ShakeBobas", Base.shakeBobas)
 connectTableAction("BuyGear", Gear.buyGear)
 connectTableAction("UnlockZone", CoinWalls.unlockZone)

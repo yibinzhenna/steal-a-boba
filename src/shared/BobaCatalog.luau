@@ -311,12 +311,21 @@ local function getRebirthTier(tier: number): RebirthTier?
 	return RebirthTiers[tier + 1]
 end
 
-local function computeIncome(bobaId: string, mutationId: string, rebirthTier: number, effectId: string?): number?
+local function computeIncome(
+	bobaId: string,
+	mutationId: string,
+	rebirthTier: number,
+	effectId: string?,
+	levelMultiplier: number?
+): number?
 	local boba = getBoba(bobaId)
 	local mutation = getMutation(mutationId)
 	local rebirth = getRebirthTier(rebirthTier)
 	if boba and mutation and rebirth then
-		return boba.baseIncome * combinedMultiplier(mutation, effectId) * rebirth.cashMultiplier
+		return boba.baseIncome
+			* combinedMultiplier(mutation, effectId)
+			* (levelMultiplier or 1)
+			* rebirth.cashMultiplier
 	end
 	return nil
 end
