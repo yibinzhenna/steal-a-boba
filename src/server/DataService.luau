@@ -19,6 +19,7 @@ export type SaveData = {
 	speedLevel: number,
 	rebirthLevel: number,
 	unlockedZone: number,
+	unlockedSlots: number,
 	pedestals: { SavedPedestal },
 	storage: { SavedBoba },
 	nextBobaUid: number,
@@ -167,7 +168,7 @@ function DataService.sanitize(raw: unknown): SaveData
 	local occupied: { [number]: boolean } = {}
 	for _, value in asTable(record.pedestals) do
 		local entry = asTable(value)
-		local slot = integerInRange(entry.slot, 1, 10)
+		local slot = integerInRange(entry.slot, 1, Catalog.MaxSlots)
 		if not slot or occupied[slot] then
 			continue
 		end
@@ -217,18 +218,50 @@ function DataService.sanitize(raw: unknown): SaveData
 		end
 	end
 	local ownedGear: { [string]: boolean } = {}
+	local hasPurchasedGear = false
 	local gear = asTable(record.ownedGear)
 	for id, entry in GEAR_IDS do
 		local owned = gear[id]
 		ownedGear[id] = if type(owned) == "boolean" then owned else entry.ownedByDefault
+		hasPurchasedGear = hasPurchasedGear or (owned == true and not entry.ownedByDefault)
 	end
 	local equippedShoe: string?
 	local equipped = record.equippedShoe
-	if type(equipped) == "string" and ownedGear[equipped] then
-		local entry = GearCatalog.getGear(equipped)
-		if entry and entry.kind == "speed" then
-			equippedShoe = equipped
+	local equippedGear = if type(equipped) == "string" then GearCatalog.getGear(equipped) else nil
+	if type(equipped) == "string" and equippedGear and equippedGear.kind == "speed" and ownedGear[equipped] then
+		equippedShoe = equipped
+	end
+	local cash = nonnegative(record.cash) or 0
+	local pendingCash = nonnegative(record.pendingCash) or 0
+	local speedLevel = integerInRange(record.speedLevel, 1, #Catalog.SpeedLevels) or 1
+	local rebirthLevel = integerInRange(record.rebirthLevel, 0, #Catalog.RebirthTiers - 1) or 0
+	local tutorialDone = record.tutorialDone == true
+	local unlockedSlots = Catalog.StartingSlots
+	if record.unlockedSlots == nil then
+		if
+			cash > 0
+			or pendingCash > 0
+			or speedLevel > 1
+			or rebirthLevel > 0
+			or unlockedZone > 1
+			or tutorialDone
+			or #pedestals > 0
+			or #storage > 0
+			or next(discovered) ~= nil
+			or (equippedGear and equippedGear.kind == "speed")
+			or hasPurchasedGear
+		then
+			unlockedSlots = Catalog.MaxSlots
 		end
+	else
+		local savedSlots = integerInRange(record.unlockedSlots, -math.huge, math.huge)
+		if savedSlots then
+			unlockedSlots = math.clamp(savedSlots, Catalog.StartingSlots, Catalog.MaxSlots)
+		end
+	end
+	local lastPedestal = pedestals[#pedestals]
+	if lastPedestal then
+		unlockedSlots = math.max(unlockedSlots, lastPedestal.slot)
 	end
 	local settings = asTable(record.settings)
 	local cameraShake, gearVisible = settings.cameraShake, settings.gearVisible
@@ -237,16 +270,17 @@ function DataService.sanitize(raw: unknown): SaveData
 
 	return {
 		version = 1,
-		cash = nonnegative(record.cash) or 0,
-		pendingCash = nonnegative(record.pendingCash) or 0,
-		speedLevel = integerInRange(record.speedLevel, 1, #Catalog.SpeedLevels) or 1,
-		rebirthLevel = integerInRange(record.rebirthLevel, 0, #Catalog.RebirthTiers - 1) or 0,
+		cash = cash,
+		pendingCash = pendingCash,
+		speedLevel = speedLevel,
+		rebirthLevel = rebirthLevel,
 		unlockedZone = unlockedZone,
+		unlockedSlots = unlockedSlots,
 		pedestals = pedestals,
 		storage = storage,
 		nextBobaUid = nextBobaUid,
 		discovered = discovered,
-		tutorialDone = record.tutorialDone == true,
+		tutorialDone = tutorialDone,
 		trapCharges = if record.trapCharges == nil
 			then GearCatalog.StartingTrapCharges
 			else integerInRange(record.trapCharges, 0, GearCatalog.TrapChargeCap) or 0,
@@ -271,6 +305,7 @@ local function applyProfile(state: PlayerState, profile: SaveData)
 	state.speedLevel = profile.speedLevel
 	state.rebirthLevel = profile.rebirthLevel
 	state.unlockedZone = profile.unlockedZone
+	state.unlockedSlots = profile.unlockedSlots
 	state.tutorialDone = profile.tutorialDone
 	state.discovered = table.clone(profile.discovered)
 	state.trapCharges = profile.trapCharges

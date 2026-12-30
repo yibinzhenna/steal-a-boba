@@ -27,6 +27,8 @@ type Base = {
 	ownerLabel: Instance?,
 	anchors: { [number]: BasePart },
 	placePrompts: { [number]: ProximityPrompt },
+	unlockPrompts: { [number]: ProximityPrompt },
+	locks: { [number]: Model },
 }
 
 type ShakeSelection = {
@@ -40,7 +42,6 @@ type ShakeSelection = {
 }
 
 local BASE_COUNT = 6
-local SLOT_COUNT = 10
 local DEPOSIT_DISTANCE = 20
 local PLACE_DISTANCE = 10
 local COLLECT_COOLDOWN = 0.25
@@ -90,18 +91,18 @@ local function isOccupied(state: PlayerState, slot: number): boolean
 end
 
 local function getSlotIndex(slot: unknown): number?
-	if type(slot) == "number" and slot >= 1 and slot <= SLOT_COUNT and slot % 1 == 0 then
+	if type(slot) == "number" and slot >= 1 and slot <= catalog.MaxSlots and slot % 1 == 0 then
 		return slot
 	end
 	return nil
 end
 
-function BaseService.isSlotAvailable(_state: PlayerState, slot: number): boolean
-	return getSlotIndex(slot) ~= nil
+function BaseService.isSlotAvailable(state: PlayerState, slot: number): boolean
+	return getSlotIndex(slot) ~= nil and slot <= state.unlockedSlots
 end
 
 local function findFreeSlot(state: PlayerState): number?
-	for slot = 1, SLOT_COUNT do
+	for slot = 1, catalog.MaxSlots do
 		if BaseService.isSlotAvailable(state, slot) and not isOccupied(state, slot) then
 			return slot
 		end
@@ -112,6 +113,53 @@ end
 local function refreshPlacePrompts(base: Base, state: PlayerState?)
 	for slot, prompt in base.placePrompts do
 		prompt.Enabled = state ~= nil and BaseService.isSlotAvailable(state, slot) and not isOccupied(state, slot)
+	end
+end
+
+local function cloneSeatLock(anchor: BasePart): Model?
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local props = assets and assets:FindFirstChild("Props")
+	local template = props and props:FindFirstChild("PedestalLock")
+	if not template or not template:IsA("Model") or not template.Archivable then
+		return nil
+	end
+
+	local lock = template:Clone()
+	local primary = lock:FindFirstChild("Base", true)
+	if primary and primary:IsA("BasePart") then
+		lock.PrimaryPart = primary
+	end
+	for _, instance in lock:GetDescendants() do
+		if instance:IsA("LuaSourceContainer") or instance:IsA("ProximityPrompt") then
+			instance:Destroy()
+		elseif instance:IsA("BasePart") then
+			instance.Anchored = true
+			instance.CanCollide = false
+			instance.CanTouch = false
+			instance.CanQuery = false
+		end
+	end
+	local anchorTop = (anchor.CFrame * CFrame.new(0, anchor.Size.Y / 2, 0)).Position
+	lock:PivotTo(CFrame.new(anchorTop))
+	lock.Parent = placedBobas
+	return lock
+end
+
+local function refreshSeatUnlocks(base: Base, state: PlayerState?)
+	for slot, prompt in base.unlockPrompts do
+		prompt.Enabled = state ~= nil and slot == state.unlockedSlots + 1
+		local lock = base.locks[slot]
+		if state and not BaseService.isSlotAvailable(state, slot) then
+			if not lock then
+				local newLock = cloneSeatLock(base.anchors[slot])
+				if newLock then
+					base.locks[slot] = newLock
+				end
+			end
+		elseif lock then
+			lock:Destroy()
+			base.locks[slot] = nil
+		end
 	end
 end
 
@@ -127,7 +175,7 @@ function BaseService.canDeposit(
 			return nil, "Choose a pedestal from 1 to 10."
 		end
 		if not BaseService.isSlotAvailable(state, slotIndex) then
-			return nil, "That pedestal is unavailable."
+			return nil, "That seat is locked."
 		end
 		if isOccupied(state, slotIndex) then
 			return nil, "That pedestal is occupied."
@@ -161,6 +209,7 @@ local function takeCarriedBoba(state: PlayerState): OwnedBoba
 end
 
 function BaseService.depositState(state: PlayerState, slot: number): Pedestal
+	assert(BaseService.isSlotAvailable(state, slot), "Cannot deposit into a locked or invalid slot")
 	local pedestal = playerState.makePedestal(takeCarriedBoba(state), slot)
 	table.insert(state.pedestals, pedestal)
 	state.tutorialDone = true
@@ -320,7 +369,10 @@ local function setOwnerText(label: Instance?, text: string)
 end
 
 function BaseService.assignPlayer(player: Player, state: PlayerState)
-	local id = BaseService.claimBase(owners, player, bases)
+	local id = state.baseId
+	if not getOwnedBase(player, id) then
+		id = BaseService.claimBase(owners, player, bases)
+	end
 	state.baseId = id
 	if not id then
 		playerState.sendToast(player, "All cafe bases are occupied.", "warning")
@@ -331,6 +383,7 @@ function BaseService.assignPlayer(player: Player, state: PlayerState)
 	preparePendingCashSign(base.collectZone)
 	updatePendingCashSign(base, state.pendingCash)
 	refreshPlacePrompts(base, state)
+	refreshSeatUnlocks(base, state)
 end
 
 function BaseService.removePlayer(player: Player, state: PlayerState)
@@ -340,6 +393,7 @@ function BaseService.removePlayer(player: Player, state: PlayerState)
 	local base = getOwnedBase(player, id)
 	if base then
 		refreshPlacePrompts(base, nil)
+		refreshSeatUnlocks(base, nil)
 		setOwnerText(base.ownerLabel, "OPEN CAFE")
 		local sign = getPendingCashSign(base.collectZone)
 		if sign then
@@ -437,10 +491,14 @@ function BaseService.restorePedestals(player: Player)
 	local base = getOwnedBase(player, state.baseId)
 	if base then
 		clearPlaced(player)
+		refreshSeatUnlocks(base, nil)
 		for _, pedestal in state.pedestals do
-			spawnPlacedBoba(player, base, pedestal)
+			if BaseService.isSlotAvailable(state, pedestal.slot) then
+				spawnPlacedBoba(player, base, pedestal)
+			end
 		end
 		refreshPlacePrompts(base, state)
+		refreshSeatUnlocks(base, state)
 		updatePendingCashSign(base, state.pendingCash)
 	end
 end
@@ -495,6 +553,43 @@ local function getPlazaBase(player: Player): (PlayerState?, Base?)
 		playerState.sendToast(player, "You need a cafe base first.", "warning")
 	end
 	return state, base
+end
+
+local function purchaseSlot(player: Player, slot: number, cost: number)
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	if slot ~= state.unlockedSlots + 1 then
+		playerState.sendToast(player, "Choose the next locked seat.", "warning")
+		return
+	end
+	if state.cash < cost then
+		playerState.sendToast(player, "You need more cash to unlock this seat.", "warning")
+		return
+	end
+	state.cash -= cost
+	state.unlockedSlots = slot
+	refreshSeatUnlocks(base, state)
+	refreshPlacePrompts(base, state)
+	playerState.syncPlayer(player)
+	playerState.sendToast(player, "Seat " .. slot .. " unlocked!", "success")
+end
+
+function BaseService.unlockSlot(player: Player, payload: { [string]: unknown })
+	for key in payload do
+		if key ~= "slotIndex" then
+			playerState.sendToast(player, "Choose a seat to unlock.", "warning")
+			return
+		end
+	end
+	local slot = getSlotIndex(payload.slotIndex)
+	local cost = slot and catalog.getSlotUnlockCost(slot)
+	if not slot or not cost then
+		playerState.sendToast(player, "Choose a seat to unlock.", "warning")
+		return
+	end
+	purchaseSlot(player, slot, cost)
 end
 
 local function creditSale(player: Player, state: PlayerState, price: number)
@@ -651,7 +746,7 @@ local function equipStoredBoba(player: Player, payload: { [string]: unknown }, s
 		return
 	end
 	if not BaseService.isSlotAvailable(state, slot) then
-		playerState.sendToast(player, "That pedestal is unavailable.", "warning")
+		playerState.sendToast(player, "That seat is locked.", "warning")
 		return
 	end
 	local storageIndex = findBobaByUid(state.storage, uid)
@@ -700,7 +795,7 @@ function BaseService.equipBest(player: Player, payload: { [string]: unknown })
 		return
 	end
 	local availableSlots = {}
-	for slot = 1, SLOT_COUNT do
+	for slot = 1, catalog.MaxSlots do
 		if BaseService.isSlotAvailable(state, slot) then
 			table.insert(availableSlots, slot)
 		end
@@ -786,11 +881,11 @@ local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSe
 	end
 	local list = indices :: { [number]: unknown }
 	local length = #list
-	if length < 3 or length > SLOT_COUNT then
+	if length < 3 or length > catalog.MaxSlots then
 		return nil, "Choose 3 to 10 pedestals."
 	end
 	local selected: { [number]: boolean } = {}
-	local count, targetSlot, highestMutationIndex, highestXp = 0, SLOT_COUNT, 0, 0
+	local count, targetSlot, highestMutationIndex, highestXp = 0, catalog.MaxSlots, 0, 0
 	local bobaId: string?
 	local highestEffect: Effect?
 	for key, value in list do
@@ -798,6 +893,9 @@ local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSe
 		local slot = getSlotIndex(value)
 		if not position or position > length or not slot or selected[slot] then
 			return nil, "Choose different pedestals in a list."
+		end
+		if not BaseService.isSlotAvailable(state, slot) then
+			return nil, "That seat is locked."
 		end
 		local index = findPedestalIndex(state, slot)
 		if not index then
@@ -844,6 +942,10 @@ function BaseService.shakeBobas(player: Player, payload: { [string]: unknown }, 
 		return
 	end
 	local bobaId, targetSlot = selection.bobaId, selection.targetSlot
+	if not BaseService.isSlotAvailable(state, targetSlot) then
+		playerState.sendToast(player, "That seat is locked.", "warning")
+		return
+	end
 	local boba = catalog.getBoba(bobaId)
 	local mutation = catalog.Mutations[selection.highestMutationIndex]
 	local nextMutation = mutation and catalog.getNextMutation(mutation.id)
@@ -976,20 +1078,31 @@ local function findOwnerLabel(base: Instance): (TextLabel | TextButton)?
 	return nil
 end
 
-local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): ProximityPrompt
+local function prepareSlotPrompt(
+	anchor: BasePart,
+	name: string,
+	actionText: string,
+	objectText: string
+): ProximityPrompt
 	local promptParent = anchor:FindFirstChild("PromptPoint") or anchor
-	local existing = promptParent:FindFirstChild("PlacePrompt")
+	local existing = promptParent:FindFirstChild(name)
 	if (not existing or not existing:IsA("ProximityPrompt")) and promptParent ~= anchor then
-		existing = anchor:FindFirstChild("PlacePrompt")
+		existing = anchor:FindFirstChild(name)
 	end
 	local prompt = if existing and existing:IsA("ProximityPrompt") then existing else Instance.new("ProximityPrompt")
-	prompt.Name = "PlacePrompt"
-	prompt.ActionText = "Place"
-	prompt.ObjectText = "Pedestal " .. tostring(slot)
+	prompt.Name = name
+	prompt.ActionText = actionText
+	prompt.ObjectText = objectText
 	prompt.HoldDuration = 0
 	prompt.MaxActivationDistance = PLACE_DISTANCE
 	prompt.RequiresLineOfSight = false
 	prompt.Enabled = false
+	prompt.Parent = promptParent
+	return prompt
+end
+
+local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): ProximityPrompt
+	local prompt = prepareSlotPrompt(anchor, "PlacePrompt", "Place", "Pedestal " .. slot)
 	anchor.CanQuery = true
 	prompt.Triggered:Connect(function(player: Player)
 		local state = playerState.getState(player)
@@ -1014,7 +1127,21 @@ local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): P
 			placeBoba(player, state, base, slot)
 		end
 	end)
-	prompt.Parent = promptParent
+	return prompt
+end
+
+local function prepareUnlockPrompt(id: string, slot: number, anchor: BasePart, cost: number): ProximityPrompt
+	local label = string.format("Seat %d - $%d,%03d", slot, math.floor(cost / 1000), cost % 1000)
+	local prompt = prepareSlotPrompt(anchor, "UnlockPrompt", "Unlock Seat", label)
+	prompt.Triggered:Connect(function(player: Player)
+		if owners[id] ~= player then
+			return
+		end
+		local root = playerState.getLivingRoot(player)
+		if root and (root.Position - anchor.Position).Magnitude <= PLACE_DISTANCE then
+			purchaseSlot(player, slot, cost)
+		end
+	end)
 	return prompt
 end
 
@@ -1041,13 +1168,18 @@ function BaseService.init(
 		local collectZone = findPart(instance, "CollectZone")
 		local anchors: { [number]: BasePart } = {}
 		local placePrompts: { [number]: ProximityPrompt } = {}
+		local unlockPrompts: { [number]: ProximityPrompt } = {}
 		local pedestals = instance:FindFirstChild("Pedestals")
-		for slot = 1, SLOT_COUNT do
+		for slot = 1, catalog.MaxSlots do
 			local pedestal = pedestals and pedestals:FindFirstChild("Pedestal_" .. slot)
 			local anchor = pedestal and findPart(pedestal, "SlotAnchor")
 			if anchor then
 				anchors[slot] = anchor
 				placePrompts[slot] = preparePlacePrompt(id, slot, anchor)
+				local cost = catalog.getSlotUnlockCost(slot)
+				if cost then
+					unlockPrompts[slot] = prepareUnlockPrompt(id, slot, anchor, cost)
+				end
 			end
 		end
 		bases[id] = {
@@ -1056,6 +1188,8 @@ function BaseService.init(
 			ownerLabel = findOwnerLabel(instance),
 			anchors = anchors,
 			placePrompts = placePrompts,
+			unlockPrompts = unlockPrompts,
+			locks = {},
 		}
 		if collectZone then
 			collectZone.Touched:Connect(function(hit: BasePart)

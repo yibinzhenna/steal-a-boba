@@ -270,6 +270,14 @@ local compiled = verifySources("src")
 local catalogSource = fs.readFile(CATALOG_PATH)
 local catalogEnv = { environment = { Color3 = roblox.Color3 } }
 local catalog = luau.load(catalogSource, catalogEnv)()
+assert(catalog.StartingSlots == 4 and catalog.MaxSlots == 10, "Expected four starting seats and ten total")
+for index, cost in { 1000, 5000, 15000, 40000, 100000, 250000 } do
+	local slot = index + 4
+	assert(catalog.SlotUnlockCosts[slot] == cost and catalog.getSlotUnlockCost(slot) == cost, "Wrong seat price")
+end
+for _, slot in { -1, 0, 1, 2, 3, 4, 5.5, 11, math.huge, 0 / 0 } do
+	assert(catalog.getSlotUnlockCost(slot) == nil, "Expected no price outside the purchasable seats")
+end
 validateCatalog(catalog)
 validateHelpers(catalog)
 
@@ -501,6 +509,7 @@ assert(remotes.Definitions.ShakeBobas == "RemoteEvent", "Missing ShakeBobas Remo
 assert(remotes.Definitions.BuyGear == "RemoteEvent", "Missing BuyGear RemoteEvent")
 assert(remotes.Definitions.EquipGear == "RemoteEvent", "Missing EquipGear RemoteEvent")
 assert(remotes.Definitions.UnlockZone == "RemoteEvent", "Missing UnlockZone RemoteEvent")
+assert(remotes.Definitions.UnlockSlot == "RemoteEvent", "Missing UnlockSlot RemoteEvent")
 assert(remotes.Definitions.EffectRevealed == "RemoteEvent", "Missing EffectRevealed RemoteEvent")
 
 local function copy(value: any): any
