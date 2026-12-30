@@ -6,26 +6,31 @@ local DASH = table.freeze({
 	firstDelay = 3,
 	cooldown = 6,
 	minDistance = 8,
-	maxDistance = 18,
+	maxDistance = 28,
 	safeBuffer = 40,
 	edgeInset = 3,
 	windupSeconds = 0.8,
-	windupSpeed = 0.5,
-	maxAimCorrection = math.rad(1),
-	burstSeconds = 0.4,
-	burstSpeed = 2.55,
-	recoverySeconds = 0.75,
+	windupSpeed = 0.2,
+	burstSeconds = 0.95,
+	burstSpeed = 1.95,
+	dodgeLateral = 5,
+	recoverySeconds = 0.14,
+	stumbleSeconds = 0.42,
+	maxDashesPerChase = 2,
 	windupLean = 0.48,
 	burstLean = 0.32,
+	stumbleLean = -0.42,
 })
 
-export type Phase = "windup" | "burst" | "recovery"
+export type Phase = "windup" | "burst" | "recovery" | "stumble"
 export type Bounds = { minX: number, maxX: number, minZ: number, maxZ: number }
 export type Dash = {
 	phase: Phase?,
 	deadline: number,
 	updatedAt: number,
 	direction: Vector3,
+	burstStart: Vector3,
+	dashesThisChase: number,
 	chaseReadyAt: number,
 	cooldownUntil: number,
 }
@@ -41,6 +46,8 @@ function BaristaDash.new(zoneIndex: number): Dash?
 		deadline = 0,
 		updatedAt = 0,
 		direction = Vector3.zero,
+		burstStart = Vector3.zero,
+		dashesThisChase = 0,
 		chaseReadyAt = math.huge,
 		cooldownUntil = 0,
 	}
@@ -52,6 +59,7 @@ end
 
 function BaristaDash.watchCarry(dash: Dash, activeFrom: number?)
 	BaristaDash.cancel(dash)
+	dash.dashesThisChase = 0
 	dash.chaseReadyAt = if activeFrom then activeFrom + DASH.firstDelay else math.huge
 end
 
@@ -76,10 +84,12 @@ function BaristaDash.tryStart(
 ): boolean
 	if
 		dash.phase
+		or dash.dashesThisChase >= DASH.maxDashesPerChase
 		or now < dash.chaseReadyAt
 		or now < dash.cooldownUntil
 		or not inside(bounds, position, safeZoneZ)
 		or not inside(bounds, target, safeZoneZ)
+		or target.Z <= safeZoneZ + DASH.safeBuffer
 	then
 		return false
 	end
@@ -90,6 +100,7 @@ function BaristaDash.tryStart(
 	end
 
 	dash.phase = "windup"
+	dash.dashesThisChase += 1
 	dash.deadline = now + DASH.windupSeconds
 	dash.updatedAt = now
 	dash.cooldownUntil = now + DASH.cooldown
@@ -123,15 +134,6 @@ local function advanceAlong(
 		distance >= room
 end
 
-local function lockDirection(direction: Vector3, targetOffset: Vector3): Vector3
-	if targetOffset.Magnitude == 0 then
-		return direction
-	end
-	local correction = math.atan2(direction:Cross(targetOffset).Y, direction:Dot(targetOffset))
-	local rotation = math.clamp(correction, -DASH.maxAimCorrection, DASH.maxAimCorrection)
-	return CFrame.Angles(0, rotation, 0):VectorToWorldSpace(direction)
-end
-
 -- The returned phase describes the segment that just moved, even if its deadline
 -- also changed the phase for the next frame. Each cue gets its full duration.
 function BaristaDash.advance(
@@ -152,22 +154,36 @@ function BaristaDash.advance(
 		return position, dash.direction, nil
 	end
 	local seconds = math.max(0, math.min(now, dash.deadline) - dash.updatedAt)
+	if phase == "windup" then
+		local offset = flatOffset(position, target)
+		if offset.Magnitude > 0 then
+			dash.direction = offset.Unit
+		end
+	end
 	local direction = dash.direction
 	local endpoint, reachedEdge = position, false
-	if phase ~= "recovery" then
+	if phase == "windup" or phase == "burst" then
 		local rate = if phase == "windup" then DASH.windupSpeed else DASH.burstSpeed
 		endpoint, reachedEdge = advanceAlong(position, direction, seconds * chaseSpeed * rate, bounds, safeZoneZ)
 	end
 
 	dash.updatedAt = now
 	if phase == "windup" and now >= dash.deadline then
-		dash.direction = lockDirection(direction, flatOffset(endpoint, target))
+		local offset = flatOffset(endpoint, target)
+		if offset.Magnitude > 0 then
+			dash.direction = offset.Unit
+		end
+		dash.burstStart = endpoint
 		dash.phase = "burst"
 		dash.deadline = now + DASH.burstSeconds
 	elseif phase == "burst" and (reachedEdge or now >= dash.deadline) then
-		dash.phase = "recovery"
-		dash.deadline = now + DASH.recoverySeconds
-	elseif phase == "recovery" and now >= dash.deadline then
+		-- The XZ determinant gives distance to the infinite line because direction is a unit vector.
+		local offset = flatOffset(dash.burstStart, target)
+		local lateral = math.abs(direction.X * offset.Z - direction.Z * offset.X)
+		local dodged = lateral >= DASH.dodgeLateral
+		dash.phase = if dodged then "stumble" else "recovery"
+		dash.deadline = now + (if dodged then DASH.stumbleSeconds else DASH.recoverySeconds)
+	elseif (phase == "recovery" or phase == "stumble") and now >= dash.deadline then
 		BaristaDash.cancel(dash)
 	end
 	return endpoint, direction, phase

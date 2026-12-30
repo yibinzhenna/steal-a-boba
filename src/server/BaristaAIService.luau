@@ -42,6 +42,7 @@ type Barista = {
 	trapAlert: BillboardGui?,
 	dashAlert: BillboardGui?,
 	dashHighlight: Highlight?,
+	stumbleAlert: BillboardGui?,
 	dash: BaristaDash.Dash?,
 	dashAutoRotate: boolean?,
 	root: BasePart?,
@@ -358,6 +359,8 @@ local function animateStride(barista: Barista, delta: number, now: number, resti
 		lean = BaristaDash.tuning.windupLean
 	elseif dashPhase == "burst" then
 		lean = BaristaDash.tuning.burstLean
+	elseif dashPhase == "stumble" then
+		hip, arm, lean = 0, 0, BaristaDash.tuning.stumbleLean
 	end
 	poseJoint(model, joints.leftHip, hip)
 	poseJoint(model, joints.rightHip, -hip)
@@ -391,8 +394,12 @@ local function syncDash(barista: Barista)
 	if barista.dashHighlight then
 		barista.dashHighlight.Enabled = phase == "windup"
 	end
+	if barista.stumbleAlert then
+		barista.stumbleAlert.Enabled = phase == "stumble"
+	end
 	if barista.aggroAlert then
 		barista.aggroAlert.Enabled = phase ~= "windup"
+			and phase ~= "stumble"
 			and not barista.stunActive
 			and not barista.trapActive
 			and barista.state == "chasing"
@@ -453,10 +460,12 @@ local function updateEffects(barista: Barista, now: number, stateChanged: boolea
 		barista.trapAlert.Enabled = trapped
 	end
 	if barista.aggroAlert then
+		local phase = barista.dash and barista.dash.phase
 		barista.aggroAlert.Enabled = not stunned
 			and not trapped
 			and barista.state == "chasing"
-			and not (barista.dash and barista.dash.phase == "windup")
+			and phase ~= "windup"
+			and phase ~= "stumble"
 	end
 	if barista.sleepAlert then
 		barista.sleepAlert.Enabled = barista.state == "sleeping"
@@ -532,7 +541,7 @@ local function spawnBarista(
 	end
 
 	local dash = BaristaDash.new(entry.index)
-	local dashAlert, dashHighlight
+	local dashAlert, dashHighlight, stumbleAlert
 	if dash then
 		model:SetAttribute("DashState", nil)
 		dashHighlight = Instance.new("Highlight")
@@ -566,6 +575,14 @@ local function spawnBarista(
 				UDim2.fromOffset(112, 40),
 				false
 			)
+			stumbleAlert = createAlert(
+				adornee,
+				"StumbleAlert",
+				"STUMBLE!",
+				Color3.fromRGB(255, 218, 108),
+				UDim2.fromOffset(112, 40),
+				false
+			)
 		end
 	end
 	return {
@@ -580,6 +597,7 @@ local function spawnBarista(
 		dash = dash,
 		dashAlert = dashAlert,
 		dashHighlight = dashHighlight,
+		stumbleAlert = stumbleAlert,
 		root = if rigged and root and root:IsA("BasePart") then root else nil,
 		stunActive = false,
 		trapActive = false,
