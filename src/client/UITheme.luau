@@ -37,6 +37,7 @@ export type Snapshot = {
 	equippedBobas: { EquippedBoba },
 	storage: { OwnedBoba },
 	storageCap: number,
+	unlockedSlots: number,
 	unlockedZone: number,
 	trapCharges: number,
 	ownedGear: { [string]: boolean },
@@ -494,6 +495,7 @@ function Theme.modal(
 	root.BackgroundTransparency = 1
 	root.Active = false
 	root.Visible = false
+	root:SetAttribute("PreferredWidth", width)
 	root.Parent = parent
 
 	local body = Theme.panel(root, "Body", Theme.Palette.body, 15, 4)
@@ -528,7 +530,7 @@ function Theme.modal(
 			content.CanvasPosition = Vector2.zero
 			wasPhone = phone
 		end
-		local left = if parent:GetAttribute("SideMenu") or not phone then Theme.MenuGutter else 8
+		local left = if parent:GetAttribute("SideMenu") then Theme.MenuGutter else 8
 		local headerHeight = if phone then 52 else 66
 		local bodyWidth = math.max(1, math.min(width, available.X - left - 8))
 		local targetHeight = if phone then math.max(preferredHeight, headerHeight + 10 + 150) else preferredHeight

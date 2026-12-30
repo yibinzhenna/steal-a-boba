@@ -55,6 +55,8 @@ local REVEAL_POP_TIME = 0.16
 local REVEAL_SETTLE_TIME = 0.14
 local REVEAL_HOLD_TIME = 3
 local REVEAL_FADE_TIME = 0.35
+local MIN_MESSAGE_WIDTH = 300
+local MESSAGE_MARGIN = 12
 local SPEED_PLUS_FACE = 30
 local SPEED_PLUS_GAP = 7
 local SETTING_SEND_INTERVAL = 0.25
@@ -494,9 +496,6 @@ function HUDController.start(deps: Deps)
 		income.Position = UDim2.fromOffset(0, speedHeight + cashHeight + 4)
 		income.Size = UDim2.new(1, 0, 0, incomeHeight)
 		incomeLimit.MaxTextSize = if portrait then 19 elseif phone then 20 else 24
-		local compactMessages = compactLandscape or (portrait and chaseClearance > 0)
-		local bannerHeight = if compactMessages then 24 else Theme.BannerHeight
-		local toastHeight = if compactMessages then 29 else Theme.ToastHeight
 		local messageWidth = if phone and not portrait then math.min(410, size.X - 304) else size.X - 24
 		local gridButtonHeight = if phone or touch then Theme.MinTouchTarget else 38
 		local gridHeight = 2 * gridButtonHeight + Theme.MenuGap
@@ -511,10 +510,8 @@ function HUDController.start(deps: Deps)
 				and footerTop >= gridHeight + 20
 				and size.X >= 2 * Theme.MenuGutter + 336 + math.abs(topLeft.X - bottomRight.X)
 			)
-		local sideGrid = grid and not portrait
-		modalLayer:SetAttribute("SideMenu", sideGrid)
 		local menuTop = if portrait
-			then chaseClearance + (if compactMessages then 1 else 7)
+			then chaseClearance + (if chaseClearance > 0 then 1 else 7)
 			elseif grid then math.max(7, (12 + footerTop - 8 - gridHeight) / 2)
 			else 7
 		-- On short tablets the centered chase badge can reach the top row of the grid.
@@ -525,12 +522,35 @@ function HUDController.start(deps: Deps)
 		then
 			menuTop = math.max(menuTop, math.min(chaseClearance - 3, footerTop - gridHeight - 1))
 		end
+		local belowGrid = false
+		local menuEdge = Theme.MenuGutter
+		local rightEdge = size.X - MESSAGE_MARGIN
+		-- Reserve room for the Rush pop when deciding whether the stack can sit beside the grid.
+		if not phone and rightEdge - menuEdge < MIN_MESSAGE_WIDTH * RUSH_POP_SCALE + 8 then
+			local stackHeight = math.ceil(RUSH_HEIGHT * RUSH_POP_SCALE)
+				+ Theme.BannerHeight
+				+ Theme.ToastHeight
+				+ math.ceil(56 * REVEAL_POP_SCALE)
+				+ 24
+			belowGrid = math.max(chaseClearance, menuTop + gridHeight + 4) + stackHeight <= footerTop
+			grid = belowGrid
+			if not grid then
+				menuTop = chaseClearance + 7
+			end
+		end
+		local sideGrid = grid and not portrait
+		local preferredWidth = if active then active.root:GetAttribute("PreferredWidth") else nil
+		menuArea.Visible = not sideGrid or type(preferredWidth) ~= "number" or size.X - menuEdge - 8 >= preferredWidth
+		modalLayer:SetAttribute("SideMenu", sideGrid and menuArea.Visible)
+
+		local compactMessages = compactLandscape or (portrait and chaseClearance > 0) or (not phone and not grid)
+		local bannerHeight = if compactMessages then 24 else Theme.BannerHeight
+		local toastHeight = if compactMessages then 29 else Theme.ToastHeight
 		local menuHeight = if grid then gridHeight else 48
 		menuArea.Position = UDim2.fromOffset(if grid then 12 else 10, menuTop)
 		menuArea.Size = if grid
 			then UDim2.fromOffset(Theme.MenuGridWidth, menuHeight)
 			else UDim2.new(1, -20, 0, menuHeight)
-		local menuEdge = Theme.MenuGutter
 		if grid then
 			for index, button in menuButtons do
 				local column = (index - 1) % 3
@@ -565,12 +585,25 @@ function HUDController.start(deps: Deps)
 		local messageTop = if portrait
 			then menuTop + menuHeight + (if compactMessages then 3 else 7)
 			elseif phone then math.max(chaseClearance, 56)
+			elseif menuArea.Visible and (belowGrid or not grid) then math.max(
+				chaseClearance,
+				menuTop + menuHeight + 7
+			)
 			else chaseClearance
-		local function gridMessageWidth(top: number, height: number, width: number): number
-			if sideGrid and top < menuTop + menuHeight + 4 and top + height > menuTop - 9 then
-				return math.max(1, math.min(width, size.X - 2 * menuEdge))
+		local function messageLane(top: number, height: number, width: number, minimum: number): (number, number)
+			local left = MESSAGE_MARGIN
+			if sideGrid and menuArea.Visible and top < menuTop + menuHeight + 4 and top + height > menuTop - 9 then
+				left = menuEdge
 			end
-			return width
+			if not phone and top < footerTop + footerHeight and top + height > footerTop then
+				left = math.max(left, 12 + speedRow.Size.X.Offset + 4)
+			end
+			local centeredWidth = math.min(width, size.X - 2 * left)
+			if centeredWidth >= math.min(width, minimum) then
+				return centeredWidth, 0
+			end
+			-- Both edges are in the HUD's inset-safe coordinates.
+			return math.min(width, rightEdge - left), (left + rightEdge - size.X) / 2
 		end
 		-- Compact landscape needs the center lane for Drop while carrying.
 		local slotClear = active == nil and not (compactLandscape and (snapshot.carrying or chaseClearance > 0))
@@ -597,12 +630,14 @@ function HUDController.start(deps: Deps)
 			titleHeight = 20
 		end
 		local rushTop = if compactLandscape then 5 else messageTop + 5
-		rushWidth = gridMessageWidth(rushTop, rushHeight * RUSH_POP_SCALE, rushWidth)
+		local rushShift
+		rushWidth, rushShift =
+			messageLane(rushTop, rushHeight * RUSH_POP_SCALE, rushWidth, MIN_MESSAGE_WIDTH * RUSH_POP_SCALE + 8)
 		rushTitle.Size = UDim2.new(1, 0, 0, titleHeight)
 		rushSubtitle.Position = UDim2.fromOffset(0, titleHeight)
 		rushSubtitle.Size = UDim2.new(1, 0, 0, rushHeight - titleHeight)
 		rush.Size = UDim2.fromOffset(math.min(436, (rushWidth - 8) / RUSH_POP_SCALE), rushHeight)
-		rush.Position = UDim2.new(0.5, 0, 0, rushTop)
+		rush.Position = UDim2.new(0.5, rushShift, 0, rushTop)
 		if rush.Visible and not compactLandscape then
 			messageTop += math.ceil(rushHeight * RUSH_POP_SCALE) + 8
 		end
@@ -616,23 +651,20 @@ function HUDController.start(deps: Deps)
 			end
 			return messageWidth
 		end
+		local bannerWidth, bannerShift = messageLane(bannerTop, bannerHeight, size.X * 0.86, MIN_MESSAGE_WIDTH)
 		banner.Size = if phone
 			then UDim2.fromOffset(landscapeMessageWidth(bannerTop, bannerHeight), bannerHeight)
-			else UDim2.new(gridMessageWidth(bannerTop, bannerHeight, size.X * 0.86) / size.X, 0, 0, bannerHeight)
-		banner.Position = UDim2.new(0.5, 0, 0, bannerTop)
+			else UDim2.new(bannerWidth / size.X, 0, 0, bannerHeight)
+		banner.Position = UDim2.new(0.5, if phone then 0 else bannerShift, 0, bannerTop)
 		local toastTop = if banner.Visible then bannerGap + bannerHeight + messageGap else messageGap
 		local toastAtBottom = compactLandscape and active ~= nil
+		local toastWidth, toastShift = messageLane(messageTop + toastTop, toastHeight, size.X * 0.68, MIN_MESSAGE_WIDTH)
 		toast.Size = if phone
 			then UDim2.fromOffset(landscapeMessageWidth(toastTop + messageTop, toastHeight), toastHeight)
-			else UDim2.new(
-				gridMessageWidth(messageTop + toastTop, toastHeight, size.X * 0.68) / size.X,
-				0,
-				0,
-				toastHeight
-			)
+			else UDim2.new(toastWidth / size.X, 0, 0, toastHeight)
 		toast.Position = if toastAtBottom
 			then UDim2.new(0.5, 0, 1, -toastHeight - 8)
-			else UDim2.new(0.5, 0, 0, messageTop + toastTop)
+			else UDim2.new(0.5, if phone then 0 else toastShift, 0, messageTop + toastTop)
 		local revealTop = messageTop + toastTop
 		if toast.Visible and not toastAtBottom then
 			revealTop += toastHeight + (if compactLandscape then 3 else Theme.MessageGap)
@@ -645,14 +677,13 @@ function HUDController.start(deps: Deps)
 		revealTitle.TextWrapped = not compactLandscape
 		revealCash.Position = UDim2.fromOffset(0, revealTitleHeight)
 		revealCash.Size = UDim2.new(1, 0, 0, revealCashHeight)
-		reveal.Position = UDim2.new(0.5, 0, 0, revealTop)
-		reveal.Size = UDim2.fromOffset(
-			math.min(500, gridMessageWidth(revealTop, revealHeight * REVEAL_POP_SCALE, size.X - 24) / REVEAL_POP_SCALE),
-			revealHeight
-		)
+		local revealWidth, revealShift =
+			messageLane(revealTop, revealHeight * REVEAL_POP_SCALE, size.X - 24, MIN_MESSAGE_WIDTH * REVEAL_POP_SCALE)
+		reveal.Position = UDim2.new(0.5, revealShift, 0, revealTop)
+		reveal.Size = UDim2.fromOffset(math.min(500, revealWidth / REVEAL_POP_SCALE), revealHeight)
 		local modalTop = if portrait or (not phone and chaseClearance > 0)
 			then messageTop + toastTop + toastHeight + 2
-			elseif phone then 56
+			elseif phone or not grid then 56
 			else 0
 		if reveal.Visible then
 			modalTop = math.max(modalTop, revealTop + math.ceil(revealHeight * REVEAL_POP_SCALE) + 4)

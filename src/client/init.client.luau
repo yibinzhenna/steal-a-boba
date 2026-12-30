@@ -259,6 +259,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 	local pedestals = tableField(data, "pedestals") or {}
 	local equipped, stored = normalizeInventory(pedestals, tableField(data, "storage") or {})
 	local storageCap = numberField(data, "storageCap") or 30
+	local unlockedSlots = rawget(data, "unlockedSlots")
 	local settings = tableField(data, "settings") or {}
 	local event = EventCatalog.getEvent(rawget(data, "activeEvent"))
 
@@ -283,6 +284,9 @@ local function normalize(payload: unknown): Theme.Snapshot
 		equippedBobas = equipped,
 		storage = stored,
 		storageCap = if storageCap >= 1 and storageCap <= 2 ^ 53 - 1 and storageCap % 1 == 0 then storageCap else 30,
+		unlockedSlots = if type(unlockedSlots) == "number" and unlockedSlots % 1 == 0
+			then math.clamp(unlockedSlots, Catalog.StartingSlots, Catalog.MaxSlots)
+			else Catalog.MaxSlots,
 		unlockedZone = numberField(data, "unlockedZone") or 1,
 		trapCharges = if trapCharges % 1 == 0 and trapCharges <= GearCatalog.TrapChargeCap then trapCharges else 0,
 		ownedGear = ownedGear,
@@ -442,6 +446,11 @@ local hud = HUDController.start({
 	requestEquipBest = function(payload)
 		if events.EquipBest then
 			events.EquipBest:FireServer(payload)
+		end
+	end,
+	requestUnlockSlot = function(payload)
+		if events.UnlockSlot then
+			events.UnlockSlot:FireServer(payload)
 		end
 	end,
 	requestSellStoredBoba = function(payload)

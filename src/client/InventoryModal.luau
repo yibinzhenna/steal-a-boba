@@ -9,17 +9,18 @@ local SellModal = require(script.Parent.SellModal)
 local Theme = require(script.Parent.UITheme)
 local palette = Theme.Palette
 
-local PEDESTAL_SLOTS = 10
 local GAP = 8
 local TOUCH = Theme.MinTouchTarget
 local TILE_HEIGHT = 124
 local DETAILS_HEIGHT = 262
+local BACK_SPACE = 45
 
 export type Requests = {
 	requestStoreBoba: ({ uid: number? }) -> (),
 	requestEquipBoba: ({ uid: number }) -> (),
 	requestSwapBoba: ({ uid: number, slotIndex: number }) -> (),
 	requestEquipBest: ({}) -> (),
+	requestUnlockSlot: ({ slotIndex: number }) -> (),
 	requestSellStoredBoba: ({ uid: number }) -> (),
 	requestSell: (SellModal.Payload) -> (),
 }
@@ -105,8 +106,10 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 	local storageCount = text(content, "StorageCount", "", 19)
 	local equipBest = action(content, "EquipBest", "Equip Best", palette.inventory)
 	local storeCarried = action(content, "StoreCarried", "Store carried Boba", palette.index)
+	local unlockSeat = action(content, "UnlockSeat", "", palette.rebirth)
 	storeCarried.Visible = false
-	local headerItems: { GuiObject } = { equippedCount, storageCount, equipBest, storeCarried }
+	unlockSeat.Visible = false
+	local headerActions = { equipBest, unlockSeat, storeCarried }
 
 	local grid = Instance.new("ScrollingFrame")
 	grid.Name = "InventoryGrid"
@@ -137,33 +140,29 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 	local detailName = text(details, "BobaName", "", 24)
 	local back = action(details, "Back", "Back to inventory", palette.settings)
 
-	local function stat(name: string, row: number, column: number): TextLabel
+	local function stat(name: string): TextLabel
 		local label = text(details, name, "", 17)
-		label.Position = UDim2.new(column * 0.5, 8, 0, 86 + row * 24)
 		label.Size = UDim2.new(0.5, -16, 0, 24)
 		return label
 	end
 
-	detailName.Position = UDim2.fromOffset(8, 51)
 	detailName.Size = UDim2.new(1, -16, 0, 32)
 	back.Position = UDim2.fromOffset(8, 6)
 	back.Size = UDim2.fromOffset(134, TOUCH)
 
-	local rarity = stat("Rarity", 0, 0)
-	local mutation = stat("Mutation", 0, 1)
-	local effect = stat("Effect", 1, 0)
-	local level = stat("Level", 1, 1)
-	local income = stat("Income", 2, 0)
-	local price = stat("SellPrice", 2, 1)
+	local rarity = stat("Rarity")
+	local mutation = stat("Mutation")
+	local effect = stat("Effect")
+	local level = stat("Level")
+	local income = stat("Income")
+	local price = stat("SellPrice")
+	local detailStats = { rarity, mutation, effect, level, income, price }
 	local track, fill, xpLabel = Theme.progress(details, palette.inventory, 15)
-	track.Position = UDim2.fromOffset(8, 163)
 	track.Size = UDim2.new(1, -16, 0, 28)
 
 	local move = action(details, "Move", "", palette.inventory)
-	move.Position = UDim2.fromOffset(8, 203)
 	move.Size = UDim2.new(0.5, -12, 0, TOUCH)
 	local sell = action(details, "Sell", "", palette.red)
-	sell.Position = UDim2.new(0.5, 4, 0, 203)
 	sell.Size = move.Size
 
 	local tiles: { [number]: Tile } = {}
@@ -172,6 +171,7 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 	local weakest: Theme.EquippedBoba? = nil
 	local selectedUid: number? = nil
 	local hasFreeSlot = true
+	local nextSeat: number? = nil
 	local sellMultiplier = 1
 	local sellArmed = false
 
@@ -180,19 +180,22 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 		local width = body.Size.X.Offset + content.Size.X.Offset - GAP - content.ScrollBarThickness
 		local height = body.Size.Y.Offset + content.Size.Y.Offset - 8
 		local twoRows = width < 500
-		local split = width >= 540 and height >= TOUCH + GAP + DETAILS_HEIGHT
-		local headerColumns = if twoRows then 2 else 4
+		local headerItems: { GuiObject } = { equippedCount, storageCount }
+		for _, button in headerActions do
+			if button.Visible then
+				table.insert(headerItems, button)
+			end
+		end
 		for index, item in headerItems do
-			item.Position = UDim2.new(
-				(index - 1) % headerColumns / headerColumns,
-				4,
-				0,
-				math.floor((index - 1) / headerColumns) * (TOUCH + GAP)
-			)
-			item.Size = UDim2.new(1 / headerColumns, -8, 0, TOUCH)
+			local secondRow = twoRows and index > 2
+			local columns = if secondRow then #headerItems - 2 elseif twoRows then 2 else #headerItems
+			local column = if secondRow then index - 3 else index - 1
+			item.Position = UDim2.new(column / columns, 4, 0, if secondRow then TOUCH + GAP else 0)
+			item.Size = UDim2.new(1 / columns, -8, 0, TOUCH)
 		end
 
 		local top = if twoRows then 2 * (TOUCH + GAP) else TOUCH + GAP
+		local split = width >= 540 and height >= top + 4 + DETAILS_HEIGHT - BACK_SPACE
 		local splitDetails = split and details.Visible
 		grid.Visible = (split or not details.Visible) and next(tiles) ~= nil
 		back.Visible = details.Visible and not grid.Visible
@@ -205,7 +208,17 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 		empty.Position = grid.Position
 		empty.Size = UDim2.new(1, 0, 0, TOUCH)
 		details.Position = UDim2.new(if splitDetails then 0.55 else 0, 4, 0, top + 4)
-		details.Size = UDim2.new(if splitDetails then 0.45 else 1, -8, 0, DETAILS_HEIGHT)
+		local backSpace = if splitDetails then 0 else BACK_SPACE
+		details.Size = UDim2.new(if splitDetails then 0.45 else 1, -8, 0, DETAILS_HEIGHT - BACK_SPACE + backSpace)
+		detailName.Position = UDim2.fromOffset(8, 6 + backSpace)
+		for index, label in detailStats do
+			local column = (index - 1) % 2
+			local row = math.floor((index - 1) / 2)
+			label.Position = UDim2.new(column * 0.5, 8, 0, 41 + row * 24 + backSpace)
+		end
+		track.Position = UDim2.fromOffset(8, 118 + backSpace)
+		move.Position = UDim2.fromOffset(8, 158 + backSpace)
+		sell.Position = UDim2.new(0.5, 4, 0, 158 + backSpace)
 	end
 
 	local function updateDetails()
@@ -219,7 +232,7 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 		details.Visible = true
 		detailName.Text = info.name
 		rarity.Text = info.rarity
-		rarity.TextColor3 = info.color
+		rarity.TextColor3 = info.color:Lerp(Color3.new(1, 1, 1), 0.45)
 		mutation.Text = boba.mutation
 		effect.Text = "Effect: " .. (if effectInfo then effectInfo.id else "None")
 		effect.TextColor3 = if effectInfo then effectInfo.color else Color3.new(1, 1, 1)
@@ -275,6 +288,11 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 			requests.requestEquipBest({})
 		end
 	end)
+	unlockSeat.Activated:Connect(function()
+		if root.Visible and nextSeat then
+			requests.requestUnlockSlot({ slotIndex = nextSeat })
+		end
+	end)
 	storeCarried.Activated:Connect(function()
 		if root.Visible and storeCarried.Visible then
 			requests.requestStoreBoba({})
@@ -324,17 +342,25 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 			end
 			return a.incomePerSec > b.incomePerSec
 		end)
-		equippedCount.Text = string.format("Equipped %d/%d", #equipped, PEDESTAL_SLOTS)
 		storageCount.Text = string.format("Storage %d/%d", #stored, snapshot.storageCap)
 		storeCarried.Visible = snapshot.carrying
-		hasFreeSlot = #equipped < PEDESTAL_SLOTS
+		local slotToUnlock = snapshot.unlockedSlots + 1
+		local unlockCost = Catalog.getSlotUnlockCost(slotToUnlock)
+		nextSeat = if unlockCost then slotToUnlock else nil
+		unlockSeat.Visible = nextSeat ~= nil
+		unlockSeat.Text = if unlockCost then "Unlock seat " .. Theme.money(unlockCost) else ""
 		sellMultiplier = EventCatalog.getSellMultiplier(snapshot.activeEvent)
 
 		table.clear(ownedByUid)
 		table.clear(slots)
 		weakest = nil
+		local occupiedUnlocked = 0
 		for _, boba in equipped do
 			slots[boba.uid] = boba.slot
+			if boba.slot > snapshot.unlockedSlots then
+				continue
+			end
+			occupiedUnlocked += 1
 			if
 				not weakest
 				or boba.incomePerSec < weakest.incomePerSec
@@ -343,6 +369,8 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 				weakest = boba
 			end
 		end
+		equippedCount.Text = string.format("Equipped %d/%d", occupiedUnlocked, snapshot.unlockedSlots)
+		hasFreeSlot = occupiedUnlocked < snapshot.unlockedSlots
 
 		local function upsert(boba: Theme.OwnedBoba, order: number)
 			local uid = boba.uid

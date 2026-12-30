@@ -8,7 +8,6 @@ local Theme = require(script.Parent.UITheme)
 
 local TutorialArrows = {}
 local ARROW_COUNT = 8
-local PEDESTAL_COUNT = 10
 local MIN_ARROW_SPACING = 4.5
 local FIRST_ZONE = "Zone1_MilkTea"
 local BASE_POINTS = { "CollectZone", "SpawnPoint" }
@@ -116,7 +115,8 @@ end
 local function nearestEmptyPedestal(
 	base: Instance,
 	origin: Vector3,
-	occupied: { [number]: boolean }
+	occupied: { [number]: boolean },
+	unlockedSlots: number
 ): (Instance?, Vector3?)
 	local pedestals = base:FindFirstChild("Pedestals")
 	local directAnchor = if not pedestals then base:FindFirstChild("SlotAnchor") else nil
@@ -124,7 +124,7 @@ local function nearestEmptyPedestal(
 	local nearest: Instance? = nil
 	local destination: Vector3? = nil
 	local bestDistance = math.huge
-	for slot = 1, PEDESTAL_COUNT do
+	for slot = 1, unlockedSlots do
 		if occupied[slot] then
 			continue
 		end
@@ -146,8 +146,12 @@ local function nearestEmptyPedestal(
 	return nearest, destination
 end
 
-local function occupancyChanged(previous: { [number]: boolean }, current: { [number]: boolean }): boolean
-	for slot = 1, PEDESTAL_COUNT do
+local function occupancyChanged(
+	previous: { [number]: boolean },
+	current: { [number]: boolean },
+	unlockedSlots: number
+): boolean
+	for slot = 1, unlockedSlots do
 		if previous[slot] ~= current[slot] then
 			return true
 		end
@@ -232,6 +236,7 @@ function TutorialArrows.start()
 	local returning = false
 	local baseId: string? = nil
 	local occupied: { [number]: boolean } = {}
+	local unlockedSlots = 0
 	local stopped = false
 
 	local pool: { { part: Part, billboard: BillboardGui, glyph: TextLabel } } = {}
@@ -286,7 +291,7 @@ function TutorialArrows.start()
 			if map then
 				local base = findBaseInstance(map, player, baseId)
 				if base then
-					targetInstance, target = nearestEmptyPedestal(base, characterRoot.Position, occupied)
+					targetInstance, target = nearestEmptyPedestal(base, characterRoot.Position, occupied, unlockedSlots)
 					if not targetInstance then
 						targetInstance, target = findBase(map, player, baseId)
 					end
@@ -402,9 +407,16 @@ function TutorialArrows.start()
 				if
 					returning ~= nextReturning
 					or baseId ~= snapshot.baseId
-					or (nextReturning and occupancyChanged(occupied, snapshot.pedestals))
+					or (
+						nextReturning
+						and (
+							unlockedSlots ~= snapshot.unlockedSlots
+							or occupancyChanged(occupied, snapshot.pedestals, unlockedSlots)
+						)
+					)
 				then
 					occupied = snapshot.pedestals
+					unlockedSlots = snapshot.unlockedSlots
 					returning = nextReturning
 					baseId = snapshot.baseId
 					resolve()
