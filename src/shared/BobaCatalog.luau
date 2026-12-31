@@ -331,7 +331,8 @@ local function computeIncome(
 	mutationId: string,
 	rebirthTier: number,
 	effectId: string?,
-	levelMultiplier: number?
+	levelMultiplier: number?,
+	indexBonus: number?
 ): number?
 	local boba = getBoba(bobaId)
 	local mutation = getMutation(mutationId)
@@ -341,6 +342,7 @@ local function computeIncome(
 			* combinedMultiplier(mutation, effectId)
 			* (levelMultiplier or 1)
 			* rebirth.cashMultiplier
+			* (1 + (indexBonus or 0)) -- Decoration bonus is currently zero.
 	end
 	return nil
 end

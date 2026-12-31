@@ -975,11 +975,13 @@ function BaseService.shakeBobas(player: Player, payload: { [string]: unknown }, 
 		effect = selection.effect,
 	}, targetSlot)
 	table.insert(state.pedestals, pedestal)
+	if success then
+		state.discovered[bobaId .. ":" .. result] = true
+	end
 	spawnPlacedBoba(player, base, pedestal)
 	refreshPlacePrompts(base, state)
 	playerState.recalcStats(state)
 	if success then
-		state.discovered[bobaId .. ":" .. result] = true
 		local anchor = base.anchors[targetSlot]
 		if anchor then
 			bobaVisuals.playBurst("DepositBurst", anchor.CFrame)

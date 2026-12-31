@@ -1328,6 +1328,7 @@ local function checkSnapshotIncome(snapshot: any, tier: number, label: string)
 			* multiplier
 			* persistence.levels.incomeMultiplier(pedestal.level)
 			* rebirth.cashMultiplier
+			* (1 + snapshot.indexIncomeBonus)
 		expect(pedestal.incomePerSec == expected, label .. " includes the exact pedestal income")
 		total += expected
 	end
@@ -8048,6 +8049,34 @@ do
 	end
 end
 
+function persistence.verifyIndexSetDeposits()
+	local state = State.createState()
+	state.unlockedSlots = catalog.MaxSlots
+	state.cash = 17
+	state.pendingCash = 3
+	local function deposit(bobaId: string, mutation: string, slot: number)
+		state.carrying = { bobaId = bobaId, mutation = mutation, pickupId = "index-set-test" }
+		Base.depositState(state, slot)
+	end
+
+	for index, zone in catalog.Zones do
+		local pair = catalog.getBobasByZone(zone.id)
+		deposit(pair[1].id, "Gold", index * 2 - 1)
+		expect(
+			state.pedestals[1].incomePerSec == 5 * 1.5 * (1 + (index - 1) / 10),
+			"A single cup from the next zone earns no set bonus"
+		)
+		deposit(pair[2].id, "Rainbow", index * 2)
+		expect(state.pedestals[1].incomePerSec == 5 * 1.5 * (1 + index / 10), "Each completed pair adds 10%")
+	end
+	table.remove(state.pedestals)
+	deposit("classic_milk_tea", "Galaxy", 10)
+	expect(state.pedestals[1].incomePerSec == 5 * 1.5 * 1.5, "All five sets cap at 50% despite extra mutations")
+	expect(state.cash == 17 and state.pendingCash == 3, "Index discoveries and set milestones grant no immediate cash")
+end
+
+persistence.verifyIndexSetDeposits()
+
 function persistence.verifyBobaStorage()
 	local key = "player_607"
 	local id = "classic_milk_tea"
@@ -8085,6 +8114,16 @@ function persistence.verifyBobaStorage()
 		nextBobaUid = 5,
 		pedestals = { record(10, 29, 8) },
 		storage = { record(11, 95) },
+		discovered = {
+			["honey_pearl_tea:Diamond"] = true,
+			["matcha_latte:Gold"] = true,
+			["matcha_cream_boba:Rainbow"] = true,
+			["ube_cloud_boba:Normal"] = true,
+			["classic_milk_tea:Invalid"] = true,
+			["classic_milk_tea:Normal:Spicy"] = true,
+			["taro_pearl:Normal"] = false,
+			["unknown:Normal"] = true,
+		},
 	}
 	local savedRequestOffset = persistence.coinWallElapsed
 	local function fire(who: any, name: string, ...: any)
@@ -8108,6 +8147,16 @@ function persistence.verifyBobaStorage()
 	local snapshot = updates[guest]
 	local pedestal, stored = snapshot.pedestals[1], snapshot.storage[1]
 	expect(
+		#snapshot.completedIndexSets == 1
+			and snapshot.completedIndexSets[1] == catalog.Zones[2].id
+			and snapshot.indexIncomeBonus == 0.1
+			and snapshot.discovered["classic_milk_tea:Invalid"] == nil
+			and snapshot.discovered["classic_milk_tea:Normal:Spicy"] == nil
+			and snapshot.discovered["taro_pearl:Normal"] == nil
+			and snapshot.discovered["unknown:Normal"] == nil,
+		"Legacy saves derive sets only from valid, true discovery keys"
+	)
+	expect(
 		state.pedestals[1].xp == 30
 			and state.storage[1].xp == 95
 			and state.nextBobaUid == 12
@@ -8121,7 +8170,7 @@ function persistence.verifyBobaStorage()
 			and pedestal.level == 2
 			and pedestal.xp == 0
 			and pedestal.xpToNext == 60
-			and pedestal.incomePerSec == 5 * 1.04
+			and pedestal.incomePerSec == 5 * 1.04 * 1.1
 			and pedestal.sellPrice == 60
 			and stored.uid == 11
 			and stored.bobaId == id
@@ -8130,7 +8179,7 @@ function persistence.verifyBobaStorage()
 			and stored.level == 3
 			and stored.xp == 5
 			and stored.xpToNext == 85
-			and stored.incomePerSec == 5 * 1.08
+			and stored.incomePerSec == 5 * 1.08 * 1.1
 			and stored.sellPrice == 60
 			and snapshot.incomePerSec
 				== pedestal.incomePerSec * persistence.eventCatalog.getIncomeMultiplier(snapshot.activeEvent),
@@ -8239,7 +8288,9 @@ function persistence.verifyBobaStorage()
 			and saved.pedestals[1].xp == 95
 			and saved.storage[1].uid == 10
 			and saved.storage[1].xp == 31
-			and saved.storage[1].incomePerSec == nil,
+			and saved.storage[1].incomePerSec == nil
+			and saved.completedIndexSets == nil
+			and saved.indexIncomeBonus == nil,
 		"Save contains total XP and uids with no derived income"
 	)
 	tick(120)
@@ -8278,9 +8329,28 @@ function persistence.verifyBobaStorage()
 		"Store obeys the too-fast return rule before allocating a uid"
 	)
 	startCarry(id)
+	persistence.elapseReturnTime(guest)
+	movePlayer(guest, home)
+	expect(Runway.revealCarriedEffect(guest) and state.carrying.revealed, "The returned Boba can be revealed")
+	expect(not state.discovered[id .. ":Normal"] and updates[guest].indexIncomeBonus == 0.1, "Reveal grants no set")
+	local cashBeforeSale = state.cash
+	fire(guest, "SellBoba", { mode = "carried" })
+	expect(
+		not state.carrying
+			and not state.discovered[id .. ":Normal"]
+			and updates[guest].indexIncomeBonus == 0.1
+			and state.cash == cashBeforeSale + catalog.getSellPrice(id, "Normal", "Spicy"),
+		"Carried sale keeps the catalog price and grants no discovery"
+	)
+	startCarry(id)
 	tick(1)
 	persistence.elapseReturnTime(guest)
 	movePlayer(guest, home)
+	local cashBeforeStore, pendingBeforeStore = state.cash, state.pendingCash
+	expect(
+		not state.discovered[id .. ":Normal"] and updates[guest].indexIncomeBonus == 0.1,
+		"Carry alone grants no set"
+	)
 	fire(guest, "StoreBoba", {})
 	expect(
 		not state.carrying
@@ -8291,6 +8361,17 @@ function persistence.verifyBobaStorage()
 			and state.discovered[id .. ":Normal"]
 			and guest.Character.Humanoid.WalkSpeed == updates[guest].walkSpeed,
 		"Safe carried store reveals, discovers, allocates zero XP, and restores tools and speed"
+	)
+	expect(
+		updates[guest].indexIncomeBonus == 0.2
+			and updates[guest].completedIndexSets[1] == catalog.Zones[1].id
+			and #updates[guest].completedIndexSets == 2
+			and state.pedestals[1].incomePerSec == 5 * 1.08 * 1.2
+			and state.storage[1].incomePerSec == 5 * 1.04 * 1.2
+			and state.storage[2].incomePerSec == 5 * 3 * 1.2
+			and state.cash == cashBeforeStore
+			and state.pendingCash == pendingBeforeStore,
+		"Store-carried completes a set and refreshes both inventories without a cash payout"
 	)
 
 	while #state.storage < 30 do
@@ -8339,7 +8420,9 @@ function persistence.verifyBobaStorage()
 	expect(#state.pedestals == 0 and #state.storage == 30, "Sell All only clears pedestals")
 
 	for slot, xp in { 31, 100, 105 } do
-		table.insert(state.pedestals, State.makePedestal(record(State.allocateBobaUid(state), xp), slot))
+		local input = record(State.allocateBobaUid(state), xp)
+		input.bobaId = "taro_pearl"
+		table.insert(state.pedestals, State.makePedestal(input, slot))
 	end
 	Base.restorePedestals(guest)
 	local nextUid = state.nextBobaUid
@@ -8356,6 +8439,21 @@ function persistence.verifyBobaStorage()
 			and updates[guest].pedestals[1].xp == 15,
 		"Shaker gives its output a fresh uid and the highest input total XP"
 	)
+	expect(
+		state.discovered["taro_pearl:Gold"]
+			and updates[guest].indexIncomeBonus == 0.3
+			and state.pedestals[1].incomePerSec == 65 * 1.5 * 1.08 * 1.3
+			and state.storage[1].incomePerSec
+				== catalog.computeIncome(
+					state.storage[1].bobaId,
+					state.storage[1].mutation,
+					0,
+					state.storage[1].effect,
+					levels.incomeMultiplier(levels.levelFromTotalXp(state.storage[1].xp)),
+					0.3
+				),
+		"Shaker output discovery refreshes both inventories with the new set bonus"
+	)
 	state.pedestals[1].xp = levels.MaxTotalXp - 1
 	State.recalcStats(state)
 	Base.accrueIncome(state, 4)
@@ -8368,6 +8466,10 @@ function persistence.verifyBobaStorage()
 	nextUid = state.nextBobaUid
 	fire(guest, "Rebirth")
 	expect(
+		updates[guest].indexIncomeBonus == 0.3 and state.incomePerSec == 0,
+		"Rebirth keeps sets and clears active income"
+	)
+	expect(
 		#state.storage == 0 and #state.pedestals == 0 and state.pendingCash == 0 and state.nextBobaUid == nextUid,
 		"Rebirth clears both inventories and keeps the uid counter"
 	)
@@ -8377,6 +8479,15 @@ function persistence.verifyBobaStorage()
 	movePlayer(guest, home)
 	fire(guest, "StoreBoba", {})
 	expect(state.storage[1].uid == nextUid and state.nextBobaUid == nextUid + 1, "Rebirth does not reissue a uid")
+	leave(guest)
+	guest = makePlayer(607)
+	playerService.PlayerAdded:Fire(guest)
+	expect(
+		updates[guest].indexIncomeBonus == 0.3
+			and #updates[guest].completedIndexSets == 3
+			and updates[guest].storage[1].incomePerSec == 5 * 3 * 1.5 * 1.3,
+		"Newly completed sets and boosted storage survive rejoin after rebirth"
+	)
 	leave(guest)
 	persistence.coinWallElapsed = savedRequestOffset
 end
