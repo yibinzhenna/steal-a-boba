@@ -302,6 +302,12 @@ function GearService.buyGear(player: Player, payload: { [string]: unknown })
 		playerState.sendToast(player, "You already own those shoes.", "warning")
 	elseif playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map)) then
 		playerState.sendToast(player, "Return to the plaza to buy shoes.", "warning")
+	elseif state.rebirthLevel < shoe.requiredRebirth then
+		playerState.sendToast(
+			player,
+			"Reach Rebirth " .. shoe.requiredRebirth .. " to unlock " .. shoe.name .. "!",
+			"warning"
+		)
 	elseif state.cash < shoe.price then
 		playerState.sendToast(player, "You need " .. shoe.price .. " cash to buy those shoes.", "warning")
 	else

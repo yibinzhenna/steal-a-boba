@@ -26,7 +26,7 @@ export type Boba = {
 
 export type Mutation = { id: string, incomeMultiplier: number, color: Color3, vfxName: string? }
 export type Effect = { id: string, incomeMultiplier: number, color: Color3, vfxName: string }
-export type SpeedLevel = { level: number, cost: number, walkSpeed: number }
+export type SpeedLevel = { level: number, cost: number, walkSpeed: number, requiredRebirth: number }
 export type RebirthTier = { tier: number, requiredCash: number, cashMultiplier: number }
 
 local rgb = Color3.fromRGB
@@ -154,28 +154,32 @@ local Effects: { Effect } = {
 }
 
 local SpeedLevels: { SpeedLevel } = {
-	{ level = 1, cost = 0, walkSpeed = 16 },
-	{ level = 2, cost = 400, walkSpeed = 18 },
-	{ level = 3, cost = 900, walkSpeed = 20 },
-	{ level = 4, cost = 1800, walkSpeed = 23 },
-	{ level = 5, cost = 3500, walkSpeed = 26 },
-	{ level = 6, cost = 6000, walkSpeed = 27 },
-	{ level = 7, cost = 9000, walkSpeed = 28 },
-	{ level = 8, cost = 13000, walkSpeed = 29 },
-	{ level = 9, cost = 18000, walkSpeed = 30 },
-	{ level = 10, cost = 24000, walkSpeed = 31 },
-	{ level = 11, cost = 32000, walkSpeed = 32 },
-	{ level = 12, cost = 45000, walkSpeed = 33 },
-	{ level = 13, cost = 70000, walkSpeed = 34 },
-	{ level = 14, cost = 150000, walkSpeed = 35 },
-	{ level = 15, cost = 300000, walkSpeed = 36 },
+	{ level = 1, cost = 0, walkSpeed = 16, requiredRebirth = 0 },
+	{ level = 2, cost = 400, walkSpeed = 18, requiredRebirth = 0 },
+	{ level = 3, cost = 900, walkSpeed = 20, requiredRebirth = 0 },
+	{ level = 4, cost = 1800, walkSpeed = 23, requiredRebirth = 0 },
+	{ level = 5, cost = 3500, walkSpeed = 26, requiredRebirth = 0 },
+	{ level = 6, cost = 6000, walkSpeed = 27, requiredRebirth = 0 },
+	{ level = 7, cost = 9000, walkSpeed = 28, requiredRebirth = 0 },
+	{ level = 8, cost = 13000, walkSpeed = 29, requiredRebirth = 0 },
+	{ level = 9, cost = 18000, walkSpeed = 30, requiredRebirth = 1 },
+	{ level = 10, cost = 24000, walkSpeed = 31, requiredRebirth = 1 },
+	{ level = 11, cost = 32000, walkSpeed = 32, requiredRebirth = 2 },
+	{ level = 12, cost = 45000, walkSpeed = 33, requiredRebirth = 2 },
+	{ level = 13, cost = 70000, walkSpeed = 34, requiredRebirth = 3 },
+	{ level = 14, cost = 150000, walkSpeed = 35, requiredRebirth = 3 },
+	{ level = 15, cost = 300000, walkSpeed = 36, requiredRebirth = 4 },
 }
 
 local RebirthTiers: { RebirthTier } = {
 	{ tier = 0, requiredCash = 0, cashMultiplier = 1 },
-	{ tier = 1, requiredCash = 5000, cashMultiplier = 1.5 },
-	{ tier = 2, requiredCash = 15000, cashMultiplier = 2 },
-	{ tier = 3, requiredCash = 40000, cashMultiplier = 3 },
+	{ tier = 1, requiredCash = 75000, cashMultiplier = 1.5 },
+	{ tier = 2, requiredCash = 250000, cashMultiplier = 2 },
+	{ tier = 3, requiredCash = 750000, cashMultiplier = 3 },
+	{ tier = 4, requiredCash = 2000000, cashMultiplier = 4.5 },
+	{ tier = 5, requiredCash = 5500000, cashMultiplier = 6.5 },
+	{ tier = 6, requiredCash = 15000000, cashMultiplier = 9.5 },
+	{ tier = 7, requiredCash = 40000000, cashMultiplier = 14 },
 }
 
 local zonesById: { [string]: Zone } = {}
@@ -326,6 +330,18 @@ local function getRebirthTier(tier: number): RebirthTier?
 	return RebirthTiers[tier + 1]
 end
 
+local function getUnlockedSpeedLevels(tier: number): { number }
+	local unlocked: { number } = {}
+	if tier > 0 then
+		for _, speed in SpeedLevels do
+			if speed.requiredRebirth == tier then
+				table.insert(unlocked, speed.level)
+			end
+		end
+	end
+	return unlocked
+end
+
 local function computeIncome(
 	bobaId: string,
 	mutationId: string,
@@ -375,5 +391,6 @@ return table.freeze({
 	getShakeSuccessChance = getShakeSuccessChance,
 	getSpeedLevel = getSpeedLevel,
 	getRebirthTier = getRebirthTier,
+	getUnlockedSpeedLevels = getUnlockedSpeedLevels,
 	computeIncome = computeIncome,
 })

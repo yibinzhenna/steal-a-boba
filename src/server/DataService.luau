@@ -243,7 +243,8 @@ function DataService.sanitize(raw: unknown): SaveData
 	local cash = nonnegative(record.cash) or 0
 	local pendingCash = nonnegative(record.pendingCash) or 0
 	local speedLevel = integerInRange(record.speedLevel, 1, #Catalog.SpeedLevels) or 1
-	local rebirthLevel = integerInRange(record.rebirthLevel, 0, #Catalog.RebirthTiers - 1) or 0
+	local savedRebirth = integerInRange(record.rebirthLevel, 0, math.huge) or 0
+	local rebirthLevel = math.min(savedRebirth, #Catalog.RebirthTiers - 1)
 	local tutorialDone = record.tutorialDone == true
 	local unlockedSlots = Catalog.StartingSlots
 	if record.unlockedSlots == nil then
