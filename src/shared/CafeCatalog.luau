@@ -8,14 +8,14 @@ export type Decoration = {
 }
 
 local Decorations: { Decoration } = {
-	table.freeze({ id = "tea_plant", name = "Tea Plant", price = 25_000, bonus = 0.03 }),
-	table.freeze({ id = "menu_board", name = "Menu Board", price = 110_000, bonus = 0.04 }),
-	table.freeze({ id = "pearl_lamp", name = "Pearl Lamp", price = 360_000, bonus = 0.05 }),
-	table.freeze({ id = "matcha_fountain", name = "Matcha Fountain", price = 950_000, bonus = 0.06 }),
-	table.freeze({ id = "taro_lantern", name = "Taro Lantern", price = 2_000_000, bonus = 0.07 }),
-	table.freeze({ id = "golden_shaker", name = "Golden Shaker", price = 5_500_000, bonus = 0.08 }),
-	table.freeze({ id = "tiger_statue", name = "Tiger Statue", price = 11_000_000, bonus = 0.09 }),
-	table.freeze({ id = "galaxy_display", name = "Galaxy Display", price = 20_000_000, bonus = 0.12 }),
+	table.freeze({ id = "tea_plant", name = "Tea Plant", price = 180_000, bonus = 0.03 }),
+	table.freeze({ id = "menu_board", name = "Menu Board", price = 1_500_000, bonus = 0.04 }),
+	table.freeze({ id = "pearl_lamp", name = "Pearl Lamp", price = 7_500_000, bonus = 0.05 }),
+	table.freeze({ id = "matcha_fountain", name = "Matcha Fountain", price = 17_000_000, bonus = 0.06 }),
+	table.freeze({ id = "taro_lantern", name = "Taro Lantern", price = 33_000_000, bonus = 0.07 }),
+	table.freeze({ id = "golden_shaker", name = "Golden Shaker", price = 62_000_000, bonus = 0.08 }),
+	table.freeze({ id = "tiger_statue", name = "Tiger Statue", price = 83_000_000, bonus = 0.09 }),
+	table.freeze({ id = "galaxy_display", name = "Galaxy Display", price = 162_000_000, bonus = 0.12 }),
 }
 
 local byId: { [string]: Decoration } = {}
@@ -44,7 +44,7 @@ end
 
 return table.freeze({
 	MaxSlots = 20,
-	SecondFloorCost = 2_400_000,
+	SecondFloorCost = 10_000_000,
 	Decorations = table.freeze(Decorations),
 	getDecoration = getDecoration,
 	getDisplayLimit = getDisplayLimit,

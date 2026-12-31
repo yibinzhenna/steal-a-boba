@@ -9509,9 +9509,11 @@ function persistence.verifyCafeUpgrades()
 		"Old saves keep their cafe and default all upgrade fields"
 	)
 	local owned, ordered = {}, {}
+	local upgradeBudget = cafe.SecondFloorCost + catalog.SlotUnlockCosts[10]
 	for _, decoration in decorations do
 		owned[decoration.id] = true
 		table.insert(ordered, decoration.id)
+		upgradeBudget += decoration.price
 	end
 	local grandfathered = data.sanitize({
 		secondFloor = false,
@@ -9551,7 +9553,7 @@ function persistence.verifyCafeUpgrades()
 	)
 
 	local guest = makePlayer(646)
-	persistence.store.records.player_646 = { unlockedSlots = 9, cash = 100_000_000 }
+	persistence.store.records.player_646 = { unlockedSlots = 9, cash = upgradeBudget + 1_000_000 }
 	local loading = true
 	persistence.store.beforeUpdate = function()
 		persistence.store.beforeUpdate = nil
@@ -9697,14 +9699,45 @@ function persistence.verifyCafeUpgrades()
 	local deck = floor.FallbackDeck
 	for slot = 11, 20 do
 		local seat = base.Pedestals["Pedestal_" .. slot]
+		local offset = deck.CFrame:PointToObjectSpace(seat.CFrame.Position)
 		expect(
 			seat.Anchored
 				and seat.SlotAnchor.PlacePrompt.Enabled
 				and seat.CFrame.Y - seat.Size.Y / 2 == deck.CFrame.Y + deck.Size.Y / 2,
 			"Fallback seat " .. slot .. " rests on the deck with a working prompt"
 		)
+		expect(
+			math.abs(offset.X) + seat.Size.X / 2 <= deck.Size.X / 2
+				and math.abs(offset.Z) + seat.Size.Z / 2 <= deck.Size.Z / 2,
+			"The deck covers the full footprint of seat " .. slot
+		)
 	end
-	expect(deck.Anchored and floor.Ladder.Anchored, "Fallback includes a supported deck and climbable access")
+	local groundY = base.CollectZone.CFrame.Y - base.CollectZone.Size.Y / 2
+	local ladder = floor.Ladder
+	expect(deck.Anchored and deck.CanCollide, "Fallback has a solid deck")
+	expect(
+		ladder:IsA("TrussPart")
+			and ladder.Anchored
+			and ladder.CFrame.Y - ladder.Size.Y / 2 == groundY
+			and ladder.CFrame.Y + ladder.Size.Y / 2 >= deck.CFrame.Y + deck.Size.Y / 2,
+		"The ladder reaches the deck from ground level"
+	)
+	local posts, landingRails = 0, 0
+	for _, part in floor:GetChildren() do
+		expect(part.Anchored, "Fallback floor parts are anchored")
+		if part.Name == "Post" then
+			posts += 1
+			expect(part.CFrame.Y - part.Size.Y / 2 == groundY, "Corner posts reach the ground")
+		elseif part.Name == "LandingRail" then
+			landingRails += 1
+			local offset = deck.CFrame:PointToObjectSpace(part.CFrame.Position)
+			expect(
+				math.abs(offset.X) - part.Size.X / 2 > ladder.Size.X / 2,
+				"Landing rails leave the ladder opening clear"
+			)
+		end
+	end
+	expect(posts == 4 and landingRails == 4, "Fallback includes corner supports and split landing rails")
 	local anchor = base.Pedestals.Pedestal_20.SlotAnchor
 	peerState.carrying = table.clone(state.carrying)
 	peerState.baseId = baseId

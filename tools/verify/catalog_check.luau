@@ -289,15 +289,31 @@ do
 	local cafe = luau.load(source)()
 	assert(cafe.MaxSlots == catalog.MaxSlots + 10, "The second floor adds ten seats")
 	assert(cafe.getDisplayLimit(false) == 4 and cafe.getDisplayLimit(true) == 8, "Cafe display limits")
-	assert(cafe.SecondFloorCost % 1 == 0 and cafe.SecondFloorCost >= 1_600_000 and cafe.SecondFloorCost <= 4_000_000)
+	-- Cash per second by tier from the #59 pacing simulation.
+	local incomeByTier = { [0] = 763, 4_097, 13_535, 22_029, 34_286, 51_320, 77_192 }
+	local floorMinutes = cafe.SecondFloorCost / incomeByTier[2] / 60
+	assert(
+		cafe.SecondFloorCost % 1 == 0 and floorMinutes >= 10 and floorMinutes <= 15,
+		"Floor takes 10–15 minutes at T2"
+	)
 	assert(#cafe.Decorations == 8 and cafe.getDecoration("unknown") == nil and cafe.getDecoration(false) == nil)
+	local decorationTiers = { 0, 1, 2, 3, 4, 5, 5, 6 }
 	local previousPrice = 0
+	local previousMinutes = 0
 	local ids = {}
 	for index, decoration in cafe.Decorations do
 		assert(decoration.id:match("^[a-z_]+$") and #decoration.name > 0, "Decoration asset id and display name")
 		assert(not table.find(ids, decoration.id) and cafe.getDecoration(decoration.id) == decoration)
 		assert(decoration.price > previousPrice and decoration.price % 1 == 0, "Ascending cash prices")
 		assert(decoration.bonus > 0 and table.isfrozen(decoration), "Positive, immutable decoration bonus")
+		local minutes = decoration.price / incomeByTier[decorationTiers[index]] / 60
+		assert(minutes > previousMinutes, "Decoration purchase times rise at their expected tiers")
+		previousMinutes = minutes
+		if index == 1 then
+			assert(minutes >= 3 and minutes <= 5, "First decoration takes 3–5 minutes at T0")
+		elseif index == #cafe.Decorations then
+			assert(minutes >= 30 and minutes <= 40, "Last decoration takes 30–40 minutes at T6")
+		end
 		ids[index], previousPrice = decoration.id, decoration.price
 	end
 	local rawBonus = cafe.sumDisplayedBonuses(ids)

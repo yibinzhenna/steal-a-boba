@@ -105,9 +105,41 @@ end
 
 local function makeDeck(floor: Model, ground: CFrame): BasePart
 	local deck = makePart(floor, "FallbackDeck", DECK_SIZE, ground * CFrame.new(0, DECK_HEIGHT - 0.5, 0), CREAM)
-	for _, x in { -10, 10 } do
-		for _, z in { -7, 7 } do
-			makePart(floor, "Post", Vector3.new(1, DECK_HEIGHT - 1, 1), ground * CFrame.new(x, 5, z), CARAMEL)
+	deck.CanCollide = true
+	local edgeX, edgeZ = DECK_SIZE.X / 2 - 0.5, DECK_SIZE.Z / 2 - 0.5
+	local railHeight, openingHalfWidth = 3, 2
+	local postHeight = DECK_HEIGHT + railHeight
+	for _, x in { -edgeX, edgeX } do
+		for _, z in { -edgeZ, edgeZ } do
+			makePart(floor, "Post", Vector3.new(1, postHeight, 1), ground * CFrame.new(x, postHeight / 2, z), CARAMEL)
+		end
+	end
+	for _, side in { -1, 1 } do
+		makePart(
+			floor,
+			"LandingPost",
+			Vector3.new(0.5, railHeight, 0.5),
+			ground * CFrame.new(side * openingHalfWidth, DECK_HEIGHT + railHeight / 2, edgeZ),
+			CARAMEL
+		)
+	end
+	for _, y in { DECK_HEIGHT + 1.25, DECK_HEIGHT + railHeight - 0.25 } do
+		makePart(floor, "BackRail", Vector3.new(edgeX * 2, 0.5, 0.5), ground * CFrame.new(0, y, -edgeZ), CARAMEL)
+		for _, side in { -1, 1 } do
+			makePart(
+				floor,
+				"SideRail",
+				Vector3.new(0.5, 0.5, edgeZ * 2),
+				ground * CFrame.new(side * edgeX, y, 0),
+				CARAMEL
+			)
+			makePart(
+				floor,
+				"LandingRail",
+				Vector3.new(edgeX - openingHalfWidth, 0.5, 0.5),
+				ground * CFrame.new(side * (edgeX + openingHalfWidth) / 2, y, edgeZ),
+				CARAMEL
+			)
 		end
 	end
 	local ladder = Instance.new("TrussPart")
