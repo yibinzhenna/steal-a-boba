@@ -22,6 +22,18 @@ local DROP_DEBOUNCE = 0.3
 local DARK_RED = Color3.fromRGB(112, 8, 31)
 local CRIMSON = Color3.fromRGB(217, 18, 53)
 local CHASE_RED = Color3.fromRGB(235, 40, 40)
+local DASH_WARNINGS: { [string]: { priority: number, text: string } } = {
+	windup = { priority = 3, text = "DASH! MOVE SIDEWAYS" },
+	burst = { priority = 2, text = "DASH!" },
+	stumble = { priority = 1, text = "DODGED!" },
+}
+
+local function disconnectAll(connections: { RBXScriptConnection })
+	for _, connection in connections do
+		connection:Disconnect()
+	end
+	table.clear(connections)
+end
 
 function HeistUrgency.getSafeZoneZ(): number
 	local map = Workspace:FindFirstChild("Map")
@@ -164,9 +176,11 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			then UDim2.fromOffset(104, Theme.MinTouchTarget)
 			else UDim2.fromOffset(124, 46)
 	end
-	controls:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutControls)
-	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutControls)
-	local insetChanged = GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layoutControls)
+	local connections = {
+		controls:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutControls),
+		gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutControls),
+		GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layoutControls),
+	}
 	layoutControls()
 	drop.Active = true
 	drop.Visible = false
@@ -181,6 +195,108 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 	local baseFov: number? = nil
 	local unshakenCFrame: CFrame? = nil
 	local shakenCFrame: CFrame? = nil
+
+	local dashWarning: string? = nil
+	local dashWarningSuppressed = false
+	local models: { [Instance]: { RBXScriptConnection } } = {}
+	local runtime: Instance? = nil
+	local baristas: Instance? = nil
+	local runtimeConnections: { RBXScriptConnection } = {}
+	local folderConnections: { RBXScriptConnection } = {}
+
+	local function refreshDashWarning()
+		local priority = 0
+		dashWarning = nil
+		for model in models do
+			local target = model:GetAttribute("DashTargetUserId")
+			local state = model:GetAttribute("DashState")
+			local warning = if typeof(state) == "string" then DASH_WARNINGS[state] else nil
+			if target == player.UserId and warning and warning.priority > priority then
+				priority = warning.priority
+				dashWarning = warning.text
+			end
+		end
+	end
+
+	local function watchModel(model: Instance)
+		if model:IsA("Model") and not models[model] then
+			models[model] = {
+				model:GetAttributeChangedSignal("DashState"):Connect(refreshDashWarning),
+				model:GetAttributeChangedSignal("DashTargetUserId"):Connect(refreshDashWarning),
+			}
+		end
+	end
+
+	local function clearBaristas()
+		disconnectAll(folderConnections)
+		for _, modelConnections in models do
+			disconnectAll(modelConnections)
+		end
+		table.clear(models)
+		dashWarning = nil
+	end
+
+	local function syncBaristas()
+		local folder = runtime and runtime:FindFirstChild("ActiveBaristas")
+		if folder == baristas then
+			return
+		end
+		clearBaristas()
+		baristas = folder
+		if folder then
+			folderConnections = {
+				folder.ChildAdded:Connect(function(model)
+					watchModel(model)
+					refreshDashWarning()
+				end),
+				folder.ChildRemoved:Connect(function(model)
+					if models[model] then
+						disconnectAll(models[model])
+						models[model] = nil
+						refreshDashWarning()
+					end
+				end),
+			}
+			for _, model in folder:GetChildren() do
+				watchModel(model)
+			end
+			refreshDashWarning()
+		end
+	end
+
+	local function syncRuntime()
+		local current = Workspace:FindFirstChild("Runtime")
+		if current == runtime then
+			return
+		end
+		disconnectAll(runtimeConnections)
+		runtime = current
+		if current then
+			runtimeConnections = {
+				current.ChildAdded:Connect(syncBaristas),
+				current.ChildRemoved:Connect(syncBaristas),
+			}
+		end
+		syncBaristas()
+	end
+
+	table.insert(
+		connections,
+		Workspace.ChildAdded:Connect(function(child)
+			if child.Name == "Runtime" then
+				syncRuntime()
+			end
+		end)
+	)
+	table.insert(
+		connections,
+		Workspace.ChildRemoved:Connect(function(child)
+			if child == runtime then
+				syncRuntime()
+			end
+		end)
+	)
+	syncRuntime()
 
 	local function clearShake(current: Camera?)
 		-- Clear our previous offset if the camera controller has left that pose in place.
@@ -230,7 +346,9 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 		end
 
 		local character = player.Character
-		local root = if carrying and character then character:FindFirstChild("HumanoidRootPart") else nil
+		local humanoid = if carrying and character then character:FindFirstChildWhichIsA("Humanoid") else nil
+		local alive = not humanoid or humanoid.Health > 0
+		local root = if carrying and character and alive then character:FindFirstChild("HumanoidRootPart") else nil
 		local position = if root and root:IsA("BasePart") then root.Position else nil
 		local active = position ~= nil and position.Z > HeistUrgency.getSafeZoneZ()
 		if position and not active then
@@ -249,7 +367,8 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			edge.BackgroundColor3 = if flash then CRIMSON else tint
 		end
 		banner.Visible = active
-		badge.Visible = active and distance <= WARNING_RANGE
+		local warning = if active and not dashWarningSuppressed then dashWarning else nil
+		badge.Visible = active and (warning ~= nil or distance <= WARNING_RANGE)
 		local nextClearance = 0
 		if active then
 			local inset = GuiService:GetGuiInset()
@@ -258,10 +377,17 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			bannerStroke.Thickness = (4 + 0.8 * pulse) * strokeScale
 			nextClearance = top + banner.Size.Y.Offset
 			if badge.Visible then
-				badge.Text = string.format("BOBARISTA CHASING! %dm", math.max(1, math.floor(distance + 0.5)))
+				if warning then
+					badge.Text = warning
+				else
+					badge.Text = string.format("BOBARISTA CHASING! %dm", math.max(1, math.floor(distance + 0.5)))
+				end
 				nextClearance += badge.Position.Y.Offset + badge.Size.Y.Offset
 			end
 			nextClearance += 6
+		end
+		if not badge.Visible then
+			badge.Text = ""
 		end
 		if clearance ~= nextClearance then
 			clearance = nextClearance
@@ -310,6 +436,12 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			shakenCFrame = current.CFrame
 		end
 	end
+	local function suppressDashWarning()
+		dashWarningSuppressed = true
+		render(0)
+	end
+	table.insert(connections, player.CharacterRemoving:Connect(suppressDashWarning))
+	table.insert(connections, player.CharacterAdded:Connect(suppressDashWarning))
 	RunService:BindToRenderStep(RENDER_STEP, Enum.RenderPriority.Camera.Value + 1, render)
 
 	return {
@@ -320,8 +452,11 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 				end
 				carrying = snapshot.carrying
 				drop.Visible = carrying
-				render(0)
+			elseif not dashWarningSuppressed then
+				return
 			end
+			dashWarningSuppressed = false
+			render(0)
 		end,
 		onToast = function(message: string, _kind: string?)
 			local now = os.clock()
@@ -346,7 +481,9 @@ function HeistUrgency.start(setChaseClearance: (number) -> ())
 			clearShake(camera)
 			restoreFov(camera)
 			setChaseClearance(0)
-			insetChanged:Disconnect()
+			disconnectAll(connections)
+			disconnectAll(runtimeConnections)
+			clearBaristas()
 			controls:Destroy()
 			gui:Destroy()
 		end,

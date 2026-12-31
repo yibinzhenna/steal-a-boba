@@ -764,8 +764,10 @@ end
 
 local function signal()
 	local handlers: { [any]: boolean } = {}
+	local connections = 0
 	return {
 		Connect = function(_, handler)
+			connections += 1
 			handlers[handler] = true
 			return {
 				Disconnect = function()
@@ -784,6 +786,9 @@ local function signal()
 				total += 1
 			end
 			return total
+		end,
+		connectCount = function(_)
+			return connections
 		end,
 	}
 end
@@ -910,7 +915,10 @@ local function mockInstances(viewport: Vector2)
 		do
 			object[event] = signal()
 		end
-		if class == "ColorCorrectionEffect" then
+		if class == "Player" then
+			object.CharacterAdded = signal()
+			object.CharacterRemoving = signal()
+		elseif class == "ColorCorrectionEffect" then
 			object.Enabled = true
 			object.TintColor = roblox.Color3.new(1, 1, 1)
 			object.Brightness = 0
@@ -3205,12 +3213,15 @@ local function checkUrgency(
 	line:SetAttribute("SafeZoneZ", 10)
 	local character = newInstance("Model")
 	local root = child("Part", "HumanoidRootPart", character)
+	local humanoid = child("Humanoid", "Humanoid", character)
+	humanoid.Health = 100
 	root.Position = vector(0, 0, 11)
 	local pose = roblox.CFrame.new(1, 2, 3)
 	local camera = { FieldOfView = 70, CFrame = pose }
 	workspace.CurrentCamera = camera
 	services.Workspace = workspace
 	local player = newInstance("Player")
+	player.UserId = 42
 	player.Character = character
 	player.WaitForChild = function()
 		return playerGui
@@ -3257,7 +3268,11 @@ local function checkUrgency(
 		end,
 	}
 	local urgencyModule = luau.load(clientSources["HeistUrgency.luau"], { environment = environment })()
-	local urgency = urgencyModule.start(hud.setChaseClearance)
+	local clearance = 0
+	local urgency = urgencyModule.start(function(pixels)
+		clearance = pixels
+		hud.setChaseClearance(pixels)
+	end)
 	local gui = query(playerGui, "Name", "HeistUrgency")
 	local banner = query(gui, "Name", "RunBanner")
 	local badge = query(banner, "Name", "BaristaWarning")
@@ -3415,7 +3430,9 @@ local function checkUrgency(
 	assert(requests == 1, "Drop must debounce double taps")
 
 	local runtime = child("Folder", "Runtime", workspace)
+	workspace.ChildAdded:Fire(runtime)
 	local baristas = child("Folder", "ActiveBaristas", runtime)
+	runtime.ChildAdded:Fire(baristas)
 	local part = child("Part", "BaristaPart", baristas)
 	part.Position = root.Position + vector(46, 0, 0)
 	step(1)
@@ -3847,11 +3864,205 @@ local function checkUrgency(
 	root.Position = vector(0, 0, 1)
 	step(1)
 
+	local function checkDash()
+		local function expectBadge(expected: string?, reason: string)
+			step(0)
+			assert(badge.Visible == (expected ~= nil) and badge.Text == (expected or ""), reason)
+		end
+		local function modelAt(parent: any, distance: number, state: string?)
+			local model = child("Model", "Bobarista", nil)
+			model.GetPivot = function()
+				return roblox.CFrame.new(root.Position + vector(distance, 0, 0))
+			end
+			model:SetAttribute("DashState", state)
+			model:SetAttribute("DashTargetUserId", player.UserId)
+			model.Parent = parent
+			parent.ChildAdded:Fire(model)
+			return model
+		end
+
+		baristas.Parent = nil
+		runtime.ChildRemoved:Fire(baristas)
+		local lateFolder = child("Folder", "ActiveBaristas", nil)
+		local model = modelAt(lateFolder, 80, "windup")
+		expectBadge(nil, "detached ActiveBaristas must not trigger a warning")
+		lateFolder.Parent = runtime
+		runtime.ChildAdded:Fire(lateFolder)
+		expectBadge("DASH! MOVE SIDEWAYS", "late ActiveBaristas must show preloaded windup beyond 45 studs")
+		local addedConnections = runtime.ChildAdded:connectCount()
+		local removedConnections = runtime.ChildRemoved:connectCount()
+		for _, name in { "Unrelated", "Runtime" } do
+			local unrelated = child("Folder", name, workspace)
+			workspace.ChildAdded:Fire(unrelated)
+			unrelated.Parent = nil
+			workspace.ChildRemoved:Fire(unrelated)
+			assert(
+				runtime.ChildAdded:count() == 1
+					and runtime.ChildRemoved:count() == 1
+					and runtime.ChildAdded:connectCount() == addedConnections
+					and runtime.ChildRemoved:connectCount() == removedConnections,
+				"unrelated Workspace children must not rebind Runtime listeners"
+			)
+		end
+		runtime.Parent = nil
+		workspace.ChildRemoved:Fire(runtime)
+		expectBadge(nil, "removing Runtime must clear the dash")
+		assert(
+			runtime.ChildAdded:count() == 0 and runtime.ChildRemoved:count() == 0,
+			"Runtime removal must disconnect listeners"
+		)
+		runtime.Parent = workspace
+		workspace.ChildAdded:Fire(runtime)
+		expectBadge("DASH! MOVE SIDEWAYS", "late Runtime must discover preloaded ActiveBaristas models")
+
+		checkChaseText(badge, 2.75, 3)
+		local bounds = rect(badge, rect(banner, viewport))
+		assert(near(clearance, bounds.y + bounds.height - insetY + 6), "chase clearance must include the forced badge")
+		assert(
+			near(bounds.x + bounds.width / 2, width / 2)
+				and badge.TextXAlignment == roblox.Enum.TextXAlignment.Center
+				and contains(device, bounds),
+			"forced dash badge must be centered inside the safe area"
+		)
+		-- The mock has no font metrics. Budget 0.65 em per capital on average,
+		-- plus room for the outline at the maximum allowed text size.
+		assert(
+			#badge.Text * badgeTextSize * 0.65 + 6 <= bounds.width and badgeTextSize + 6 <= bounds.height,
+			"dash text must fit the chase badge at its maximum text size"
+		)
+		for _, neighbor in neighbors do
+			assert(separate(bounds, neighbor), "forced dash badge must clear the menu and stats")
+		end
+		assert(
+			separate(bounds, dropBounds) and separate(bounds, rect(plus, rowBounds)),
+			"dash badge must clear controls"
+		)
+		if touch then
+			checkNativeZones(bounds, device, "dash badge")
+		end
+		hud.update(empty)
+		hud.showToast("Welcome")
+		checkMessages(hudLayer)
+		hud.update(normalize({ isRushHour = true, carrying = true }))
+		if landscape then
+			assert(not rush.Visible, "Compact landscape Rush must wait for the chase lane to clear")
+		else
+			services.advance(0.17)
+			checkRushBounds(true)
+		end
+		hud.update(empty)
+
+		part.Position = root.Position + vector(20, 0, 0)
+		part.Parent = lateFolder
+		lateFolder.ChildAdded:Fire(part)
+		local chase = "BOBARISTA CHASING! 20m"
+		model:SetAttribute("DashTargetUserId", 99)
+		expectBadge(chase, "another player must not see the dash warning")
+		model:SetAttribute("DashTargetUserId", tostring(player.UserId))
+		expectBadge(chase, "a string UserId must not trigger the dash warning")
+		model:SetAttribute("DashTargetUserId", nil)
+		expectBadge(chase, "a missing target must not trigger the dash warning")
+		model:SetAttribute("DashState", nil)
+		model:SetAttribute("DashState", "windup")
+		expectBadge(chase, "a replicated state must wait for a target")
+		model:SetAttribute("DashTargetUserId", player.UserId)
+		expectBadge("DASH! MOVE SIDEWAYS", "state-first replication must show windup")
+		model:SetAttribute("DashState", nil)
+		expectBadge(chase, "nil DashState must restore the chase badge")
+		model:SetAttribute("DashTargetUserId", nil)
+		model:SetAttribute("DashTargetUserId", player.UserId)
+		expectBadge(chase, "a replicated target must wait for a state")
+		model:SetAttribute("DashState", "windup")
+		expectBadge("DASH! MOVE SIDEWAYS", "target-first replication must show windup")
+		part.Position = root.Position + vector(60, 0, 0)
+		model:SetAttribute("DashState", "burst")
+		expectBadge("DASH!", "burst must force the badge beyond 45 studs")
+		model:SetAttribute("DashState", "stumble")
+		expectBadge("DODGED!", "stumble must force the badge beyond 45 studs")
+		model:SetAttribute("DashState", "recovery")
+		expectBadge(nil, "recovery beyond 45 studs must hide the badge")
+		part.Position = root.Position + vector(20, 0, 0)
+		expectBadge(chase, "recovery must restore the chase badge")
+		model:SetAttribute("DashState", "unknown")
+		expectBadge(chase, "unknown DashState must restore the chase badge")
+
+		model:SetAttribute("DashState", "stumble")
+		local burst = modelAt(lateFolder, 90, "burst")
+		expectBadge("DASH!", "burst must take priority over stumble")
+		local windup = modelAt(lateFolder, 100, "windup")
+		expectBadge("DASH! MOVE SIDEWAYS", "windup must take priority over burst")
+		windup:Destroy()
+		lateFolder.ChildRemoved:Fire(windup)
+		expectBadge("DASH!", "removing a model must clear its dash warning")
+		burst.Parent = nil
+		lateFolder.ChildRemoved:Fire(burst)
+		expectBadge("DODGED!", "removing burst must reveal the remaining stumble")
+		for _, removed in { windup, burst } do
+			assert(
+				removed:GetAttributeChangedSignal("DashState"):count() == 0
+					and removed:GetAttributeChangedSignal("DashTargetUserId"):count() == 0,
+				"removed models must disconnect both attribute listeners"
+			)
+		end
+
+		model:SetAttribute("DashState", "windup")
+		expectBadge("DASH! MOVE SIDEWAYS", "windup must be visible before a drop")
+		carry(false)
+		expectBadge(nil, "dropping must clear the dash warning")
+		carry(true)
+		expectBadge("DASH! MOVE SIDEWAYS", "an active carry must show the current dash")
+		root.Position = vector(0, 0, 0)
+		expectBadge(nil, "entering the safe zone must clear the dash warning")
+		root.Position = vector(0, 0, 1)
+		expectBadge("DASH! MOVE SIDEWAYS", "leaving the safe zone must use the current dash")
+		humanoid.Health = 0
+		expectBadge(nil, "death must clear the dash warning")
+		humanoid.Health = 100
+		player.CharacterRemoving:Fire(character)
+		expectBadge(chase, "CharacterRemoving must clear the dash warning")
+		assert(banner.Visible and drop.Visible and edge.Visible, "CharacterRemoving must preserve the normal chase HUD")
+		player.Character = nil
+		expectBadge(nil, "the dash warning must stay hidden without a character")
+		assert(drop.Visible, "the carry snapshot must keep Drop visible without a character")
+		carry(true)
+		local respawn = newInstance("Model")
+		local respawnRoot = child("Part", "HumanoidRootPart", respawn)
+		respawnRoot.Position = root.Position
+		player.Character = respawn
+		player.CharacterAdded:Fire(respawn)
+		expectBadge(chase, "CharacterAdded must clear the dash warning")
+		assert(banner.Visible and drop.Visible and edge.Visible, "CharacterAdded must preserve the normal chase HUD")
+		carry(true)
+		expectBadge("DASH! MOVE SIDEWAYS", "the next snapshot must lift dash suppression even when carry is unchanged")
+		model:SetAttribute("DashTargetUserId", 99)
+		expectBadge(chase, "changing targets must restore the normal chase badge")
+		model:SetAttribute("DashTargetUserId", player.UserId)
+		expectBadge("DASH! MOVE SIDEWAYS", "the current target must regain the warning")
+		return lateFolder, model
+	end
+	local dashFolder, dashModel = checkDash()
 	urgency.destroy()
-	assert(render == nil and gui.Parent == nil, "destroy must unbind animation and remove the GUI")
+	assert(clearance == 0, "destroy must clear the chase clearance")
+	assert(
+		render == nil and gui.Parent == nil and controls.Parent == nil,
+		"destroy must unbind animation and remove the GUI"
+	)
 	assert(
 		drop.Activated:count() == 0 and player:GetAttributeChangedSignal("CameraShakeEnabled"):count() == 0,
 		"destroy must disconnect Drop and shake preference listeners"
+	)
+	assert(
+		workspace.ChildAdded:count() == 0
+			and workspace.ChildRemoved:count() == 0
+			and runtime.ChildAdded:count() == 0
+			and runtime.ChildRemoved:count() == 0
+			and dashFolder.ChildAdded:count() == 0
+			and dashFolder.ChildRemoved:count() == 0
+			and dashModel:GetAttributeChangedSignal("DashState"):count() == 0
+			and dashModel:GetAttributeChangedSignal("DashTargetUserId"):count() == 0
+			and player.CharacterRemoving:count() == 0
+			and player.CharacterAdded:count() == 0,
+		"destroy must disconnect all dash and character listeners"
 	)
 	assert(replacement.FieldOfView == 116 and replacement.CFrame == replacementPose, "destroy must restore the camera")
 
@@ -4483,7 +4694,7 @@ local function checkRemoteBinding(clientSources: Sources)
 		},
 	})
 	wiring()
-	assert(workspace.ChildAdded:count() == 1, "client must start coin walls even without UnlockZone or a runway")
+	assert(workspace.ChildAdded:count() == 2, "client must start coin walls even without UnlockZone or a runway")
 	gui = query(playerGui, "Name", "BobaHUD")
 	local toastLabel = query(query(gui, "Name", "Messages"), "Name", "Toast")
 	local rush = query(query(gui, "Name", "Messages"), "Name", "RushHourBanner")
@@ -7287,6 +7498,44 @@ reject(
 )
 reject("HeistUrgency.luau", "UDim2.fromScale(1, 0.14)", "UDim2.fromScale(1, 1)", "full-screen urgency backdrop")
 reject("HeistUrgency.luau", "edge.Active = false", "edge.Active = true", "urgency edges must let clicks pass through")
+for _, mutation in
+	{
+		{ "target == player.UserId", "target == target", "another player must not see the dash warning" },
+		{ "target == player.UserId", 'typeof(target) == "number"', "another player must not see the dash warning" },
+		{
+			"target == player.UserId",
+			"tostring(target) == tostring(player.UserId)",
+			"a string UserId must not trigger",
+		},
+		{ "target == player.UserId", "target == nil or target == player.UserId", "a missing target must not trigger" },
+		{ '"DASH! MOVE SIDEWAYS"', '"DASH!"', "late ActiveBaristas must show preloaded windup" },
+		{
+			'model:GetAttributeChangedSignal("DashTargetUserId"):Connect(refreshDashWarning)',
+			'model:GetAttributeChangedSignal("DashTargetUserId"):Connect(function() if dashWarning then refreshDashWarning() end end)',
+			"state-first replication must show windup",
+		},
+		{
+			'model:GetAttributeChangedSignal("DashState"):Connect(refreshDashWarning)',
+			'model:GetAttributeChangedSignal("DashState"):Connect(function() if dashWarning then refreshDashWarning() end end)',
+			"target-first replication must show windup",
+		},
+		{ "models[model] = nil", "do end", "removing a model must clear its dash warning" },
+		{ "priority = 3", "priority = 1", "windup must take priority over burst" },
+		{ "not humanoid or humanoid.Health > 0", "true", "death must clear the dash warning" },
+		{
+			"player.CharacterAdded:Connect(suppressDashWarning)",
+			"player.CharacterAdded:Connect(function() end)",
+			"CharacterAdded must clear the dash warning",
+		},
+		{
+			"nextClearance += badge.Position.Y.Offset + badge.Size.Y.Offset",
+			"nextClearance += if warning then 0 else badge.Position.Y.Offset + badge.Size.Y.Offset",
+			"chase clearance must include the forced badge",
+		},
+	}
+do
+	reject("HeistUrgency.luau", mutation[1], mutation[2], mutation[3], checkUrgency)
+end
 for _, mutation in
 	{
 		{ "UDim2.fromScale(1, 0.14)", "UDim2.fromScale(1, 0.24)", "urgency must use thin outer bands" },
