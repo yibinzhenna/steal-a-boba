@@ -2,8 +2,10 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local BobaLevels = require(ReplicatedStorage.Shared.BobaLevels)
+local CafeCatalog = require(ReplicatedStorage.Shared.CafeCatalog)
 local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 
+local CafeVisuals = require(script.Parent.CafeVisuals)
 local PlayerStates = require(script.Parent.PlayerStateService)
 
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
@@ -29,6 +31,8 @@ type Base = {
 	placePrompts: { [number]: ProximityPrompt },
 	unlockPrompts: { [number]: ProximityPrompt },
 	locks: { [number]: Model },
+	cafe: CafeVisuals.Cafe,
+	upperConnections: { [number]: RBXScriptConnection },
 }
 
 type ShakeSelection = {
@@ -45,6 +49,7 @@ local BASE_COUNT = 6
 local DEPOSIT_DISTANCE = 20
 local PLACE_DISTANCE = 10
 local COLLECT_COOLDOWN = 0.25
+local SLOT_RANGE_MESSAGE = "Choose a pedestal from 1 to " .. CafeCatalog.MaxSlots .. "."
 
 local catalog: Catalog
 local playerState: StateService
@@ -57,6 +62,7 @@ local owners: { [string]: Player } = {}
 local placed: { [Player]: { [number]: { Model } } } = {}
 local lastCollect: { [Player]: number } = {}
 local shakeRng: (() -> number)?
+local refreshCafe: (string, Base, PlayerState?) -> ()
 
 local BaseService = {}
 
@@ -91,18 +97,23 @@ local function isOccupied(state: PlayerState, slot: number): boolean
 end
 
 local function getSlotIndex(slot: unknown): number?
-	if type(slot) == "number" and slot >= 1 and slot <= catalog.MaxSlots and slot % 1 == 0 then
+	if type(slot) == "number" and slot >= 1 and slot <= CafeCatalog.MaxSlots and slot % 1 == 0 then
 		return slot
 	end
 	return nil
 end
 
 function BaseService.isSlotAvailable(state: PlayerState, slot: number): boolean
-	return getSlotIndex(slot) ~= nil and slot <= state.unlockedSlots
+	return getSlotIndex(slot) ~= nil
+		and (if slot <= catalog.MaxSlots then slot <= state.unlockedSlots else state.secondFloor)
+end
+
+local function getSlotLimit(state: PlayerState): number
+	return if state.secondFloor then CafeCatalog.MaxSlots else state.unlockedSlots
 end
 
 local function findFreeSlot(state: PlayerState): number?
-	for slot = 1, catalog.MaxSlots do
+	for slot = 1, getSlotLimit(state) do
 		if BaseService.isSlotAvailable(state, slot) and not isOccupied(state, slot) then
 			return slot
 		end
@@ -171,7 +182,7 @@ function BaseService.canDeposit(
 ): (number?, string?)
 	if slotIndex ~= nil then
 		if not getSlotIndex(slotIndex) then
-			return nil, "Choose a pedestal from 1 to 10."
+			return nil, SLOT_RANGE_MESSAGE
 		end
 		if not BaseService.isSlotAvailable(state, slotIndex) then
 			return nil, "That seat is locked."
@@ -393,6 +404,7 @@ function BaseService.assignPlayer(player: Player, state: PlayerState)
 	setOwnerText(base.ownerLabel, player.DisplayName .. "'s Cafe")
 	preparePendingCashSign(base.collectZone)
 	updatePendingCashSign(base, state.pendingCash)
+	refreshCafe(id, base, state)
 	refreshPlacePrompts(base, state)
 	refreshSeatUnlocks(base, state)
 end
@@ -402,7 +414,8 @@ function BaseService.removePlayer(player: Player, state: PlayerState)
 	lastCollect[player] = nil
 	local id = state.baseId
 	local base = getOwnedBase(player, id)
-	if base then
+	if id and base then
+		refreshCafe(id, base, nil)
 		refreshPlacePrompts(base, nil)
 		refreshSeatUnlocks(base, nil)
 		setOwnerText(base.ownerLabel, "OPEN CAFE")
@@ -499,10 +512,12 @@ function BaseService.restorePedestals(player: Player)
 		return
 	end
 	playerState.recalcStats(state)
-	local base = getOwnedBase(player, state.baseId)
-	if base then
+	local id = state.baseId
+	local base = getOwnedBase(player, id)
+	if id and base then
 		clearPlaced(player)
 		refreshSeatUnlocks(base, nil)
+		refreshCafe(id, base, state)
 		for _, pedestal in state.pedestals do
 			if BaseService.isSlotAvailable(state, pedestal.slot) then
 				spawnPlacedBoba(player, base, pedestal)
@@ -603,6 +618,114 @@ function BaseService.unlockSlot(player: Player, payload: { [string]: unknown })
 	purchaseSlot(player, slot, cost)
 end
 
+function BaseService.buySecondFloor(player: Player, payload: { [string]: unknown })
+	if next(payload) ~= nil then
+		playerState.sendToast(player, "That request didn't work. Try again!", "warning")
+		return
+	end
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	if state.secondFloor then
+		playerState.sendToast(player, "You already own the second floor.", "warning")
+		return
+	end
+	if state.unlockedSlots ~= catalog.MaxSlots then
+		playerState.sendToast(player, "Unlock all 10 ground seats first.", "warning")
+		return
+	end
+	if state.cash < CafeCatalog.SecondFloorCost then
+		playerState.sendToast(player, "You need more cash to buy the second floor.", "warning")
+		return
+	end
+	state.cash -= CafeCatalog.SecondFloorCost
+	state.secondFloor = true
+	BaseService.restorePedestals(player)
+	playerState.syncPlayer(player)
+	playerState.sendToast(player, "Second floor unlocked!", "success")
+end
+
+local function getDecorationRequest(
+	player: Player,
+	payload: { [string]: unknown },
+	allowDisplayed: boolean
+): CafeCatalog.Decoration?
+	for key in payload do
+		if key ~= "decorationId" and not (allowDisplayed and key == "displayed") then
+			playerState.sendToast(player, "That request didn't work. Try again!", "warning")
+			return nil
+		end
+	end
+	local decoration = CafeCatalog.getDecoration(payload.decorationId)
+	if not decoration then
+		playerState.sendToast(player, "Choose a cafe decoration.", "warning")
+	end
+	return decoration
+end
+
+function BaseService.buyDecoration(player: Player, payload: { [string]: unknown })
+	local decoration = getDecorationRequest(player, payload, false)
+	if not decoration then
+		return
+	end
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	if state.ownedDecorations[decoration.id] then
+		playerState.sendToast(player, "You already own this decoration.", "warning")
+		return
+	end
+	if state.cash < decoration.price then
+		playerState.sendToast(player, "You need more cash to buy this decoration.", "warning")
+		return
+	end
+	state.cash -= decoration.price
+	state.ownedDecorations[decoration.id] = true
+	playerState.syncPlayer(player)
+	playerState.sendToast(player, "Bought " .. decoration.name .. "!", "success")
+end
+
+function BaseService.setDecorationDisplayed(player: Player, payload: { [string]: unknown })
+	local decoration = getDecorationRequest(player, payload, true)
+	if not decoration then
+		return
+	end
+	local displayed = payload.displayed
+	if type(displayed) ~= "boolean" then
+		playerState.sendToast(player, "Choose whether to display this decoration.", "warning")
+		return
+	end
+	local state, base = getPlazaBase(player)
+	if not state or not base then
+		return
+	end
+	if not state.ownedDecorations[decoration.id] then
+		playerState.sendToast(player, "Buy this decoration first.", "warning")
+		return
+	end
+	local index = table.find(state.displayedDecorations, decoration.id)
+	if displayed then
+		if index then
+			playerState.sendToast(player, "This decoration is already displayed.", "warning")
+			return
+		end
+		if #state.displayedDecorations >= CafeCatalog.getDisplayLimit(state.secondFloor) then
+			playerState.sendToast(player, "Your decoration display slots are full.", "warning")
+			return
+		end
+		table.insert(state.displayedDecorations, decoration.id)
+	elseif index then
+		table.remove(state.displayedDecorations, index)
+	else
+		return
+	end
+	CafeVisuals.refreshDecorations(base.cafe, state.displayedDecorations)
+	playerState.recalcStats(state)
+	playerState.syncPlayer(player)
+end
+
 local function creditSale(player: Player, state: PlayerState, price: number)
 	price *= EventCatalog.getSellMultiplier(playerState.getActiveEvent())
 	state.cash += price
@@ -633,7 +756,11 @@ function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
 	elseif mode == "slot" then
 		local slot = getSlotIndex(payload.slotIndex)
 		if not slot then
-			playerState.sendToast(player, "Choose a pedestal from 1 to 10.", "warning")
+			playerState.sendToast(player, SLOT_RANGE_MESSAGE, "warning")
+			return
+		end
+		if not BaseService.isSlotAvailable(state, slot) then
+			playerState.sendToast(player, "That seat is locked.", "warning")
 			return
 		end
 		local index = findPedestalIndex(state, slot)
@@ -646,15 +773,20 @@ function BaseService.sellBoba(player: Player, payload: { [string]: unknown })
 		table.remove(state.pedestals, index)
 		clearPlacedSlot(player, slot)
 	elseif mode == "all" then
-		if #state.pedestals == 0 then
+		local sold = false
+		for index = #state.pedestals, 1, -1 do
+			local pedestal = state.pedestals[index]
+			if BaseService.isSlotAvailable(state, pedestal.slot) then
+				price += catalog.getSellPrice(pedestal.bobaId, pedestal.mutation, pedestal.effect)
+				table.remove(state.pedestals, index)
+				clearPlacedSlot(player, pedestal.slot)
+				sold = true
+			end
+		end
+		if not sold then
 			playerState.sendToast(player, "Your pedestals are empty.", "warning")
 			return
 		end
-		for _, pedestal in state.pedestals do
-			price += catalog.getSellPrice(pedestal.bobaId, pedestal.mutation, pedestal.effect)
-		end
-		table.clear(state.pedestals)
-		clearPlaced(player)
 	else
 		playerState.sendToast(player, "Choose which Boba to sell.", "warning")
 		return
@@ -733,6 +865,10 @@ function BaseService.storeBoba(player: Player, payload: { [string]: unknown })
 			return
 		end
 		local pedestal = state.pedestals[index]
+		if not BaseService.isSlotAvailable(state, pedestal.slot) then
+			playerState.sendToast(player, "That seat is locked.", "warning")
+			return
+		end
 		table.remove(state.pedestals, index)
 		table.insert(state.storage, playerState.makeStoredBoba(state, pedestal))
 		clearPlacedSlot(player, pedestal.slot)
@@ -752,7 +888,7 @@ local function equipStoredBoba(player: Player, payload: { [string]: unknown }, s
 	local explicitSlot = payload.slotIndex ~= nil or swap
 	local slot = if explicitSlot then getSlotIndex(payload.slotIndex) else findFreeSlot(state)
 	if not slot then
-		local message = if explicitSlot then "Choose a pedestal from 1 to 10." else "Your pedestals are full."
+		local message = if explicitSlot then SLOT_RANGE_MESSAGE else "Your pedestals are full."
 		playerState.sendToast(player, message, "warning")
 		return
 	end
@@ -806,7 +942,7 @@ function BaseService.equipBest(player: Player, payload: { [string]: unknown })
 		return
 	end
 	local availableSlots = {}
-	for slot = 1, catalog.MaxSlots do
+	for slot = 1, getSlotLimit(state) do
 		if BaseService.isSlotAvailable(state, slot) then
 			table.insert(availableSlots, slot)
 		end
@@ -887,16 +1023,18 @@ function BaseService.setShakeRng(rng: (() -> number)?)
 end
 
 local function getShakeSelection(state: PlayerState, indices: unknown): (ShakeSelection?, string?)
+	local limit = if state.secondFloor then CafeCatalog.MaxSlots else catalog.MaxSlots
+	local lengthMessage = "Choose 3 to " .. limit .. " pedestals."
 	if type(indices) ~= "table" then
-		return nil, "Choose 3 to 10 pedestals."
+		return nil, lengthMessage
 	end
 	local list = indices :: { [number]: unknown }
 	local length = #list
-	if length < 3 or length > catalog.MaxSlots then
-		return nil, "Choose 3 to 10 pedestals."
+	if length < 3 or length > limit then
+		return nil, lengthMessage
 	end
 	local selected: { [number]: boolean } = {}
-	local count, targetSlot, highestMutationIndex, highestXp = 0, catalog.MaxSlots, 0, 0
+	local count, targetSlot, highestMutationIndex, highestXp = 0, limit, 0, 0
 	local bobaId: string?
 	local highestEffect: Effect?
 	for key, value in list do
@@ -1109,10 +1247,10 @@ local function prepareSlotPrompt(
 	return prompt
 end
 
-local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): ProximityPrompt
+local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): (ProximityPrompt, RBXScriptConnection)
 	local prompt = prepareSlotPrompt(anchor, "PlacePrompt", "Place", "Pedestal " .. slot)
 	anchor.CanQuery = true
-	prompt.Triggered:Connect(function(player: Player)
+	local connection = prompt.Triggered:Connect(function(player: Player)
 		local state = playerState.getState(player)
 		if
 			not state
@@ -1128,14 +1266,36 @@ local function preparePlacePrompt(id: string, slot: number, anchor: BasePart): P
 		local root = playerState.getLivingRoot(player)
 		if
 			base
+			and base.anchors[slot] == anchor
 			and root
-			and (root.Position - anchor.Position).Magnitude <= PLACE_DISTANCE
+			and (root.Position - anchor.CFrame.Position).Magnitude <= PLACE_DISTANCE
 			and not playerState.isOnRunway(root.Position.Z, playerState.getSafeZoneZ(map))
 		then
 			placeBoba(player, state, base, slot)
 		end
 	end)
-	return prompt
+	return prompt, connection
+end
+
+refreshCafe = function(id: string, base: Base, state: PlayerState?)
+	if state and state.secondFloor then
+		for slot, seat in CafeVisuals.showSecondFloor(base.cafe) do
+			if not base.anchors[slot] then
+				base.anchors[slot] = seat.anchor
+				base.placePrompts[slot], base.upperConnections[slot] = preparePlacePrompt(id, slot, seat.anchor)
+			end
+		end
+	else
+		for slot, connection in base.upperConnections do
+			connection:Disconnect()
+			base.placePrompts[slot].Enabled = false
+			base.placePrompts[slot] = nil
+			base.anchors[slot] = nil
+		end
+		table.clear(base.upperConnections)
+		CafeVisuals.hideSecondFloor(base.cafe)
+	end
+	CafeVisuals.refreshDecorations(base.cafe, state and state.displayedDecorations)
 end
 
 local function prepareUnlockPrompt(id: string, slot: number, anchor: BasePart, cost: number): ProximityPrompt
@@ -1175,6 +1335,7 @@ function BaseService.init(
 			continue
 		end
 		local collectZone = findPart(instance, "CollectZone")
+		local spawnPoint = findPart(instance, "SpawnPoint")
 		local anchors: { [number]: BasePart } = {}
 		local placePrompts: { [number]: ProximityPrompt } = {}
 		local unlockPrompts: { [number]: ProximityPrompt } = {}
@@ -1193,12 +1354,14 @@ function BaseService.init(
 		end
 		bases[id] = {
 			collectZone = collectZone,
-			spawnPoint = findPart(instance, "SpawnPoint"),
+			spawnPoint = spawnPoint,
 			ownerLabel = findOwnerLabel(instance),
 			anchors = anchors,
 			placePrompts = placePrompts,
 			unlockPrompts = unlockPrompts,
 			locks = {},
+			cafe = CafeVisuals.new(instance, collectZone, spawnPoint),
+			upperConnections = {},
 		}
 		if collectZone then
 			collectZone.Touched:Connect(function(hit: BasePart)

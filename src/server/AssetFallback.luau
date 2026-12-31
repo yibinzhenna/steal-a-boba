@@ -132,12 +132,15 @@ end
 local function ensureBases(bases: Instance, boundary: number)
 	for index = 1, 6 do
 		local name = "Base_" .. index
-		local base = ensureContainer(bases, name, "Model")
+		local base, created = ensureContainer(bases, name, "Model")
 		if not base then
 			continue
 		end
 
 		local center = Vector3.new((index - 3.5) * 26, 0, boundary - 43)
+		if created and base:IsA("Model") then
+			base.WorldPivot = CFrame.new(center)
+		end
 		local spawn = ensurePart(base, "SpawnPoint", Vector3.new(4, 0.2, 4), center + Vector3.new(0, 0.1, 8), CREAM)
 		if spawn then
 			spawn.Transparency = 1
