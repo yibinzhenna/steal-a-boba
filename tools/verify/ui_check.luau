@@ -292,11 +292,15 @@ local function validate(sources: Sources)
 	for _, mutation in mutations do
 		expect(index, '"' .. mutation .. '"', "Index mutation")
 	end
-	for _, fragment in { "UIGridLayout", "ScrollingFrame", "Collect 75%", "searchBox", "milestoneTarget", '"???"' } do
+	for _, fragment in { "UIGridLayout", "ScrollingFrame", "collection", "searchBox", "milestoneTarget", '"???"' } do
 		expect(index, fragment, "Index")
 	end
 	expect(index, "math.ceil(0.75 * #Catalog.Bobas)", "Index milestone target")
-	expect(index, 'string.format(" Bobas  (%d / %d)", progress, milestoneTarget)', "Index milestone progress")
+	expect(
+		index,
+		'string.format("%s collection to 75%%  (%d / %d)", mutationId, progress, milestoneTarget)',
+		"Index milestone progress"
+	)
 	expect(theme, '"Search..."', "Search placeholder")
 
 	local rebirth = sources["RebirthModal.luau"]
@@ -1734,6 +1738,274 @@ local function checkDisplayText(text: string)
 	assert(not string.find(string.lower(text), "%f[%a]barista"), "displayed text must use Bobarista")
 end
 
+local function indexParts(gui: any)
+	local root = query(query(gui, "Name", "Modals"), "Name", "IndexModal")
+	local body = query(root, "Name", "Body")
+	local content = query(body, "Name", "Content")
+	local sets = {}
+	for _, child in content:GetChildren() do
+		if child.Name == "ZoneSet" then
+			table.insert(sets, child)
+		end
+	end
+	assert(#sets == #catalog.Zones, "Index needs one set per zone")
+	return root, body, content, sets, query(content, "Name", "IndexBonus")
+end
+
+local function checkIndexNormalization(clientSources: Sources)
+	local normalizeState = loadNormalizer(clientSources["init.client.luau"])
+	for _, payload in { {}, { completedIndexSets = "Zone1_MilkTea", indexIncomeBonus = "0.3" } } do
+		local snapshot = normalizeState(payload)
+		assert(next(snapshot.completedIndexSets) == nil, "Index sets need an empty default")
+		assert(snapshot.indexIncomeBonus == 0, "Index bonus needs a zero default")
+	end
+	local snapshot = normalizeState({
+		completedIndexSets = { [1] = "Zone5_MidnightGalaxy", [2] = false, [4] = "Zone1_MilkTea", extra = "ignored" },
+		discovered = {
+			["classic_milk_tea:Normal"] = true,
+			["classic_milk_tea:Gold"] = true,
+			["classic_milk_tea:"] = true,
+			["honey_pearl_tea:Diamond"] = false,
+			["honey_pearl_tea:Galaxy"] = 1,
+			["honey_pearl_tea:unknown"] = true,
+			["honey_pearl_tea:Gold:extra"] = true,
+			["missing:Normal"] = true,
+		},
+	})
+	local sets = snapshot.completedIndexSets
+	assert(
+		next(sets, 2) == nil and sets[1] == "Zone5_MidnightGalaxy" and sets[2] == "Zone1_MilkTea",
+		"Index sets must keep strings in a dense ordered array"
+	)
+	assert(
+		snapshot.index.Normal
+			and snapshot.index.Normal.classic_milk_tea
+			and snapshot.index.Gold
+			and snapshot.index.Gold.classic_milk_tea,
+		"Index must normalize the server discovery dictionary"
+	)
+	for mutation, bobas in snapshot.index do
+		assert(mutation == "Normal" or mutation == "Gold", "Index must ignore invalid dictionary entries")
+		for id in bobas do
+			assert(id == "classic_milk_tea", "Index must ignore invalid dictionary entries")
+		end
+	end
+	local legacy = normalizeState({ index = { classic_milk_tea = true, honey_pearl_tea = { Diamond = true } } }).index
+	assert(legacy.Normal.classic_milk_tea and legacy.Diamond.honey_pearl_tea, "Index must preserve legacy dictionaries")
+	for _, sample in { { 0 / 0, 0 }, { -0.1, 0 }, { -math.huge, 0 }, { 0.7, 0.5 }, { math.huge, 0.5 }, { 0.3, 0.3 } } do
+		assert(
+			normalizeState({ indexIncomeBonus = sample[1] }).indexIncomeBonus == sample[2],
+			"Index bonus must clamp safely"
+		)
+	end
+end
+
+local function checkIndexSets(clientSources: Sources)
+	local hud, gui, _, newInstance, environment, _, _, modules = startHUD(clientSources, 375, 667)
+	local normalizeState = loadNormalizer(clientSources["init.client.luau"])
+	local root, body, content, sets, bonus = indexParts(gui)
+	local header = query(body, "Name", "Header")
+	local grid = query(content, "Name", "BobaGrid")
+	local search = query(content, "Name", "Search")
+	hud.openModal("Index")
+	local subtitle = query(header, "Text", "Normal")
+	assert(bonus.Text == "Index bonus +0%", "Index must show the starting bonus")
+	for index, zone in catalog.Zones do
+		assert(query(sets[index], "Name", "ZoneName").Text == zone.name, "Index must show zone names in catalog order")
+		assert(
+			query(sets[index], "Name", "SetStatus").Text == "0/" .. #catalog.getBobasByZone(zone.id),
+			"Index must show zero discovery progress"
+		)
+	end
+
+	local catalogVariant = table.clone(catalog)
+	catalogVariant.getBobasByZone = function()
+		return { catalog.Bobas[1] }
+	end
+	local variantEnvironment = table.clone(environment)
+	variantEnvironment.require = function(name)
+		return if name == "Catalog" then catalogVariant else environment.require(name)
+	end
+	local variant = luau.load(clientSources["IndexModal.luau"], { environment = variantEnvironment })()
+		.create(newInstance("Frame"))
+	local variantContent = query(query(variant.root, "Name", "Body"), "Name", "Content")
+	assert(query(variantContent, "Name", "IndexBonus").Text == "Index bonus +0%", "Index must show the starting bonus")
+	assert(
+		query(query(variantContent, "Name", "ZoneSet"), "Name", "SetStatus").Text == "0/1",
+		"Index denominator must follow the catalog"
+	)
+
+	local payload = {
+		discovered = {
+			["classic_milk_tea:Normal"] = true,
+			["classic_milk_tea:Gold"] = true,
+			["honey_pearl_tea:Galaxy"] = false,
+			["matcha_latte:Diamond"] = true,
+			["matcha_cream_boba:Galaxy"] = true,
+		},
+		completedIndexSets = { "Zone5_MidnightGalaxy" },
+		indexIncomeBonus = 0.3,
+	}
+	modules.UITheme.bobaViewport = function(parent)
+		local preview = newInstance("ViewportFrame")
+		preview.Parent = parent
+		return preview
+	end
+	hud.update(normalizeState(payload))
+	local first, second = query(sets[1], "Name", "SetStatus"), query(sets[2], "Name", "SetStatus")
+	local function checkProgress()
+		assert(first.Text == "1/2", "Index must count distinct Bobas and ignore false discoveries")
+		assert(second.Text == "2/2", "Index must count any mutation and wait for server completion")
+	end
+	checkProgress()
+	assert(query(sets[5], "Name", "SetStatus").Text == "SET COMPLETE +10%", "Index must show server-completed sets")
+	assert(bonus.Text == "Index bonus +30%", "Index must show the server bonus")
+	local card = query(grid, "LayoutOrder", 1)
+	assert(
+		query(card, "ClassName", "TextLabel").Text == "Classic Milk Tea",
+		"Index card must unlock for the server dictionary"
+	)
+	local preview = query(card, "ClassName", "ViewportFrame")
+	hud.update(normalizeState(payload))
+	local _, _, _, afterSets, afterBonus = indexParts(gui)
+	assert(afterSets[1] == sets[1] and afterBonus == bonus, "Index must update set UI in place")
+	assert(query(card, "ClassName", "ViewportFrame") == preview, "Index must reuse unchanged previews")
+	query(content, "Text", "Galaxy").Activated:Fire()
+	assert(
+		subtitle.Text == "Galaxy" and subtitle.TextColor3 == catalog.getMutation("Galaxy").color,
+		"Index header must show the selected mutation"
+	)
+	assert(query(card, "ClassName", "TextLabel").Text == "???", "Index must switch the card mutation")
+	checkProgress()
+	search.Text = "no matching boba"
+	search:GetPropertyChangedSignal("Text"):Fire()
+	assert(not card.Visible, "Index must filter its cards by search")
+	checkProgress()
+	hud.update(normalizeState({ indexIncomeBonus = 0.5 }))
+	assert(bonus.Text == "Index bonus +50%", "Index must show the maximum server bonus")
+	assert(
+		first.Text == "0/2" and query(sets[5], "Name", "SetStatus").Text == "0/2",
+		"Index must clear old set progress"
+	)
+	for _, child in root:GetDescendants() do
+		if type(child.Text) == "string" then
+			for _, word in { "cash", "reward", "coin", "claim", "prize" } do
+				assert(
+					not string.find(string.lower(child.Text), word, 1, true),
+					"Index copy must only describe collection progress and bonuses"
+				)
+			end
+		end
+	end
+end
+
+local function checkIndexTextFit(label: any, bounds: any)
+	local textSize = label.TextSize
+	if label.TextScaled then
+		textSize = query(label, "ClassName", "UITextSizeConstraint").MinTextSize
+	end
+	textSize *= bounds.factor
+	assert(textSize >= 14, "Index set text must be at least 14 px")
+
+	local availableWidth = bounds.width - 4
+	local lines = 0
+	for paragraph in (label.Text .. "\n"):gmatch("([^\n]*)\n") do
+		lines += 1
+		local lineWidth = 0
+		for word in paragraph:gmatch("%S+") do
+			-- Approximate Fredoka Bold advances for lowercase and uppercase, digits and symbols.
+			local _, lowercase = word:gsub("%l", "")
+			local wordWidth = (lowercase * 0.52 + (#word - lowercase) * 0.62) * textSize
+			local spacing = if lineWidth > 0 then 0.33 * textSize else 0
+			if label.TextWrapped and lineWidth > 0 and lineWidth + spacing + wordWidth > availableWidth then
+				lines += 1
+				lineWidth = wordWidth
+			else
+				lineWidth += spacing + wordWidth
+			end
+			assert(lineWidth <= availableWidth, "Index set text exceeds label width for " .. label.Text)
+		end
+	end
+	assert(lines * textSize * 1.12 + 4 <= bounds.height, "Index set text exceeds label height for " .. label.Text)
+end
+
+local function checkIndexLayout(gui: any, area: any, touch: boolean, phone: boolean)
+	local root, body, content, sets, bonus = indexParts(gui)
+	local bounds = rect(body, rect(root, rect(root.Parent, area)))
+	checkModalGeometry(body, bounds, touch, phone)
+	local canvas = rect(content, bounds)
+	canvas.x += 4
+	canvas.y += 4
+	canvas.width -= 8 + content.ScrollBarThickness
+	local viewport = table.clone(canvas)
+	viewport.height -= 8
+	local grid = query(content, "Name", "BobaGrid")
+	local gridBounds = rect(grid, canvas)
+	local bonusBounds = rect(bonus, canvas)
+	assert(contains(viewport, bonusBounds) and bonus.TextSize >= 20, "Index bonus must be readable at the top")
+	assert(
+		if phone
+			then not grid.ScrollingEnabled and content.ScrollingEnabled ~= false
+			else math.min(gridBounds.height, viewport.y + viewport.height - gridBounds.y) >= 90,
+		"Index must expose a card row on desktop and scroll on phones"
+	)
+	local parts = { bonusBounds, gridBounds }
+	if area.width == 375 and area.height > area.width then
+		local firstTab = rect(query(content, "Text", mutations[1]), canvas)
+		assert(firstTab.y - canvas.y <= 202, "Index portrait set section must stay within about 200 px")
+	end
+	for _, name in { "Search", "DiscoveryCount", "Progress" } do
+		table.insert(parts, rect(query(content, "Name", name), canvas))
+	end
+	for _, mutation in mutations do
+		table.insert(parts, rect(query(content, "Text", mutation), canvas))
+	end
+	local previousSet
+	for _, set in sets do
+		local setBounds = rect(set, canvas)
+		assert(setBounds.y >= bonusBounds.y + bonusBounds.height, "Index sets must sit below the bonus")
+		assert(
+			not previousSet
+				or setBounds.y > previousSet.y
+				or (setBounds.y == previousSet.y and setBounds.x > previousSet.x),
+			"Index sets must follow catalog order on screen"
+		)
+		previousSet = setBounds
+		table.insert(parts, setBounds)
+		local title, status = query(set, "Name", "ZoneName"), query(set, "Name", "SetStatus")
+		local titleBounds, statusBounds = rect(title, setBounds), rect(status, setBounds)
+		checkIndexTextFit(title, titleBounds)
+		checkIndexTextFit(status, statusBounds)
+		assert(
+			contains(setBounds, titleBounds)
+				and contains(setBounds, statusBounds)
+				and separate(titleBounds, statusBounds),
+			"Index set labels must fit without overlap"
+		)
+	end
+	-- The outer scrolling frame extends to the bottom of the grid.
+	canvas.height = math.max(viewport.height, gridBounds.y + gridBounds.height - canvas.y)
+	for index, part in parts do
+		assert(contains(canvas, part), "Index item must fit the scroll canvas")
+		for prior = 1, index - 1 do
+			assert(separate(part, parts[prior]), "Index content must not overlap")
+		end
+	end
+end
+
+local function checkCompletedIndexLayout(hud: any, gui: any, area: any, touch: boolean, phone: boolean)
+	local completed = {}
+	for _, zone in catalog.Zones do
+		table.insert(completed, zone.id)
+	end
+	hud.update(normalize({ completedIndexSets = completed, indexIncomeBonus = 0.5 }))
+	local _, _, _, sets = indexParts(gui)
+	for _, set in sets do
+		assert(query(set, "Name", "SetStatus").Text == "SET COMPLETE +10%", "Index must show every completed set")
+	end
+	checkIndexLayout(gui, area, touch, phone)
+end
+
 local function checkHUD(clientSources: Sources, width: number, height: number, topInset: number?)
 	local hud, gui, services, _, _, shakeChanges, requests = startHUD(clientSources, width, height, topInset)
 	local area, device, touch = screenAreas(width, height, topInset)
@@ -2085,6 +2357,8 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		assert(not banner.Visible and menuRect.y + menuRect.height < rect(toast, area).y, "compact menu overlaps toast")
 	end
 
+	checkIndexLayout(gui, area, touch, phone)
+	checkCompletedIndexLayout(hud, gui, area, touch, phone)
 	local indexBody = query(query(modals, "Name", "IndexModal"), "Name", "Body")
 	local indexContent = query(indexBody, "Name", "Content")
 	local contentRect = rect(indexContent, rect(indexBody, area))
@@ -2112,7 +2386,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	hud.update(normalize({ index = { Gold = { classic_milk_tea = true, matcha_latte = true, taro_pearl = true } } }))
 	query(indexContent, "Text", "Gold").Activated:Fire()
 	local target = math.ceil(0.75 * #catalog.Bobas)
-	query(track, "Text", string.format("Collect 75%% Gold Bobas  (3 / %d)", target))
+	query(track, "Text", string.format("Gold collection to 75%%  (3 / %d)", target))
 	local fill = query(track, "Name", "Fill")
 	assert(math.abs(fill.Size.X.Scale - 3 / target) < 0.0001, "Index milestone fill disagrees with the count")
 	local complete = {}
@@ -2120,7 +2394,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		complete[boba.id] = true
 	end
 	hud.update(normalize({ index = { Gold = complete } }))
-	query(track, "Text", string.format("Collect 75%% Gold Bobas  (%d / %d)", target, target))
+	query(track, "Text", string.format("Gold collection to 75%%  (%d / %d)", target, target))
 	assert(fill.Size.X.Scale == 1, "Index milestone should stay full after completion")
 
 	hud.update(empty)
@@ -6520,6 +6794,8 @@ checkUrgency(sources, 812, 375, 48)
 checkUrgency(sources, 1280, 720)
 checkUrgency(sources, 800, 600)
 checkUrgency(sources, 800, 528)
+checkIndexNormalization(sources)
+checkIndexSets(sources)
 checkHUD(sources, 1280, 720)
 checkHUD(sources, 667, 375, 36)
 checkHUD(sources, 667, 375, 58)
@@ -6562,6 +6838,104 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+for _, regression in
+	{
+		{ "markKey(key)", 'mark(key, "Normal")', "Index must normalize the server discovery dictionary" },
+		{ "if value == true then", "if value then", "Index must ignore invalid dictionary entries" },
+		{ "if value == true then", 'if type(value) == "boolean" then', "Index must ignore invalid dictionary entries" },
+		{
+			'type(value) == "string" then\n\t\t\ttable.insert(positions',
+			"true then\n\t\t\ttable.insert(positions",
+			"Index sets must keep strings in a dense ordered array",
+		},
+		{
+			"table.sort(positions)",
+			"table.sort(positions, function(a, b) return a > b end)",
+			"Index sets must keep strings in a dense ordered array",
+		},
+		{ "then math.clamp(indexIncomeBonus, 0, 0.5)", "then indexIncomeBonus", "Index bonus must clamp safely" },
+		{ " and indexIncomeBonus == indexIncomeBonus", "", "Index bonus must clamp safely" },
+	}
+do
+	reject("init.client.luau", regression[1], regression[2], regression[3], checkIndexNormalization)
+end
+
+for _, regression in
+	{
+		{ '"Index bonus +0%"', '"Index bonus +10%"', "Index must show the starting bonus" },
+		{ '"0/%d", #bobas', '"0/%d", 2', "Index denominator must follow the catalog" },
+		{ "if completed[set.id] then", "if false then", "Index must show server-completed sets" },
+		{ "snapshot.indexIncomeBonus * 100", "#snapshot.completedIndexSets * 10", "Index must show the server bonus" },
+		{
+			"for _, mutation in Catalog.Mutations do",
+			"for _, mutation in { Catalog.Mutations[selected] } do",
+			"Index must count any mutation",
+		},
+		{ "discovered += 1\n\t\t\t\t\t\t\tbreak", "discovered += 1", "Index must count distinct Bobas" },
+		{
+			"selected = index\n\t\t\tgrid.CanvasPosition",
+			'selected = index\n\t\t\tzoneSets[1].status.Text = "0/2"\n\t\t\tgrid.CanvasPosition',
+			"Index must count distinct Bobas",
+		},
+		{
+			'search:GetPropertyChangedSignal("Text"):Connect(function()',
+			'search:GetPropertyChangedSignal("Text"):Connect(function()\n\t\tzoneSets[1].status.Text = "0/2"',
+			"Index must count distinct Bobas",
+		},
+		{
+			"entry.viewport and entry.silhouette ~= silhouette",
+			"entry.viewport",
+			"Index must reuse unchanged previews",
+		},
+		{ '"No matches"', '"Cash reward"', "Index copy must only describe collection progress and bonuses" },
+		{ "subtitle.Text = mutationId", 'subtitle.Text = "Normal"', "Index header must show the selected mutation" },
+	}
+do
+	reject("IndexModal.luau", regression[1], regression[2], regression[3], checkIndexSets)
+end
+
+local function checkPortraitIndexLayout(clientSources: Sources)
+	local hud, gui = startHUD(clientSources, 375, 667)
+	local area, _, touch = screenAreas(375, 667)
+	hud.openModal("Index")
+	checkIndexLayout(gui, area, touch, true)
+	checkCompletedIndexLayout(hud, gui, area, touch, true)
+end
+
+for _, regression in
+	{
+		{ "then 211 else 102", "then 170 else 102", "Index content must not overlap" },
+		{ "zone.name, 15", "zone.name, 11", "Index set text must be at least 14 px" },
+		{ "-statusWidth - 18, 1", "-statusWidth - 130, 1", "Index set text exceeds label width for Milk Tea" },
+		{
+			"if narrow then 124 else 168",
+			"if narrow then 124 else 100",
+			"Index set text exceeds label height for SET COMPLETE +10%",
+		},
+		{
+			"if narrow then 44 else 26",
+			"if narrow then 44 else 40",
+			"Index portrait set section must stay within about 200 px",
+		},
+		{ "column / columns, 2", "column / columns, -10", "Index item must fit the scroll canvas" },
+	}
+do
+	reject("IndexModal.luau", regression[1], regression[2], regression[3], checkPortraitIndexLayout)
+end
+
+reject(
+	"IndexModal.luau",
+	"set.status.Size = UDim2.new(1, -8, 0, 60)",
+	"set.status.Size = UDim2.new(1, -8, 0, 36)",
+	"Index set text exceeds label height for SET COMPLETE +10%",
+	function(changed)
+		local hud, gui = startHUD(changed, 1280, 720)
+		local area, _, touch = screenAreas(1280, 720)
+		hud.openModal("Index")
+		checkCompletedIndexLayout(hud, gui, area, touch, false)
+	end
+)
 
 for _, regression in
 	{
@@ -7387,7 +7761,6 @@ reject(
 )
 reject("init.client.luau", 'remote.Name == "StateSync"', 'remote.Name == "Toast"', "missing StateSync listener")
 reject("ShopModal.luau", "--!strict", "--!nonstrict", "missing --!strict")
-reject("IndexModal.luau", '"Collect 75% "', '"Collect 50% "', "Collect 75%")
 reject("IndexModal.luau", '"Diamond"', '"Silver"', 'missing "Diamond"')
 reject("UITheme.luau", 'Instance.new("UIStroke")', 'Instance.new("UICorner")', "missing UIStroke")
 reject("RebirthModal.luau", "Theme.modal(", "Theme.panel(", "Theme.modal(")
@@ -7759,8 +8132,8 @@ reject(
 )
 reject(
 	"IndexModal.luau",
-	'string.format(" Bobas  (%d / %d)", progress, milestoneTarget)',
-	'" Bobas"',
+	'string.format("%s collection to 75%%  (%d / %d)", mutationId, progress, milestoneTarget)',
+	'mutationId .. " collection"',
 	"Index milestone progress"
 )
 reject("init.client.luau", "events[name] == remote", "false", "Remote instance guard")
