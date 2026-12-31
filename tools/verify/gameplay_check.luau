@@ -551,6 +551,11 @@ function persistence.loadModule(dataGame: any?, log: ((string) -> ())?): any
 	local dataEnv: any = table.clone(env)
 	dataEnv.game = dataGame or env.game
 	dataEnv.print = log or print
+	dataEnv.os = {
+		time = function()
+			return math.floor(clock)
+		end,
+	}
 	return luau.load(fs.readFile("src/server/DataService.luau"), { environment = dataEnv })()
 end
 
@@ -4423,7 +4428,10 @@ function persistence.verify()
 		expect(state.trapCharges == 2, "Legacy saves missing trap charges start with two")
 		advance(60)
 		data.autosave()
-		expect(store.calls == 1 and store.records.player_101.lockedAt == 5000, "Autosave skips a clean session")
+		expect(
+			store.calls == 1 and store.records.player_101.lastSeen == 5000,
+			"An idle autosave keeps the load timestamp and skips writing"
+		)
 
 		state.cash, state.pendingCash, state.speedLevel, state.rebirthLevel = 500, 90.25, 4, 2
 		state.pedestals = {
@@ -4440,8 +4448,9 @@ function persistence.verify()
 			store.calls == 2
 				and store.records.player_101.cash == 500
 				and store.records.player_101.lockedBy == "test"
-				and store.records.player_101.lockedAt == 5060,
-			"Dirty autosave writes the profile and refreshes the lock"
+				and store.records.player_101.lockedAt == 5060
+				and store.records.player_101.lastSeen == 5060,
+			"Dirty autosave writes the profile, last-seen timestamp, and lock"
 		)
 		data.autosave()
 		expect(store.calls == 2, "Successful autosave makes the session clean")
@@ -4457,9 +4466,13 @@ function persistence.verify()
 		reject(data.getSession(playerA), "Leaving detaches the session immediately")
 		expect(store.calls == 3, "Final save waits for the older autosave")
 		state.cash = 0
+		advance(10)
 		tick(0)
 		local saved = store.records.player_101
-		expect(store.calls == 4 and saved.lockedBy == nil and saved.lockedAt == nil, "Final save releases the lock")
+		expect(
+			store.calls == 4 and saved.lastSeen == 5070 and saved.lockedBy == nil and saved.lockedAt == nil,
+			"Final save stamps the server time and releases the lock"
+		)
 		reject(
 			saved.carrying
 				or saved.baseId
@@ -4531,9 +4544,10 @@ function persistence.verify()
 			store.calls == 2
 				and store.records.player_110.lockedBy == "test"
 				and store.records.player_110.lockedAt == 5300
+				and store.records.player_110.lastSeen == 5300
 				and store.records.player_110.cash == 81
 				and store.records.player_110.extension == "keep",
-			"A clean session refreshes its lock after five minutes"
+			"A clean session refreshes its lock and last-seen timestamp after five minutes"
 		)
 		data.autosave()
 		expect(store.calls == 2, "A refreshed clean lock skips the next autosave")
@@ -4666,7 +4680,14 @@ function persistence.verify()
 		Base.assignPlayer(guest, state)
 		seedEconomy(state)
 		expect(State.isReady(guest) and state.incomePerSec > 0, "The player is ready and earns income before takeover")
-		local takeover = { version = 1, cash = 999, lockedBy = "new server", lockedAt = 5000 }
+		local takeover = {
+			version = 1,
+			cash = 999,
+			pedestals = state.pedestals,
+			lastSeen = 4900,
+			lockedBy = "new server",
+			lockedAt = 5000,
+		}
 		store.records.player_116 = takeover
 		data.autosave()
 		expect(
@@ -4687,7 +4708,15 @@ function persistence.verify()
 		expect(state.pendingCash == pending, "A frozen player stops accruing income after lease loss")
 
 		data.autosave()
-		expect(store.calls == 2 and store.records.player_116 == takeover, "Autosave stops writing after lease loss")
+		reject(data.loadPlayer(guest, state), "The frozen session cannot load again to claim offline cash")
+		expect(
+			store.calls == 2
+				and store.records.player_116 == takeover
+				and takeover.cash == 999
+				and state.cash == 10000
+				and not State.getSnapshot(guest).offlineEarnings,
+			"A lost lease leaves the remote record and offline earnings untouched"
+		)
 		takeover.lockedBy, takeover.lockedAt = nil, nil
 		local rejoin = { UserId = 116 }
 		expect(
@@ -4888,7 +4917,13 @@ function persistence.verify()
 	end
 
 	do
-		local store = persistence.fakeStore({ player_105 = { cash = 44, extension = { value = true } } })
+		local original = {
+			cash = 44,
+			lastSeen = 4900,
+			pedestals = { { slot = 1, bobaId = "classic_milk_tea", mutation = "Normal" } },
+			extension = { value = true },
+		}
+		local store = persistence.fakeStore({ player_105 = original })
 		local data = newPersistence(store)
 		local playerKey = { UserId = 105 }
 		local state = State.createState()
@@ -4907,14 +4942,11 @@ function persistence.verify()
 		local record = store.records.player_105
 		expect(
 			outcome == false
-				and store.calls == 2
-				and record.cash == 44
-				and record.extension.value
-				and not record.lockedBy
-				and not record.lockedAt
+				and store.calls == 1
+				and record == original
 				and state.cash == 0
 				and not data.getSession(playerKey),
-			"A late successful load releases only its lock and leaves the departed session untouched"
+			"A load transform after departure leaves the eligible record untouched"
 		)
 	end
 
@@ -5305,7 +5337,12 @@ function persistence.verify()
 		local carry = assert(closingState.carrying)
 		Runway.awardCarriedEffect(closing, "Frosty")
 		persistence.elapseReturnTime(closing)
-		local lateProfile = { cash = 206, extension = "preserve late profile" }
+		local lateProfile = {
+			cash = 206,
+			lastSeen = clock - 100,
+			pedestals = { { slot = 1, bobaId = "classic_milk_tea", mutation = "Normal" } },
+			extension = "preserve late profile",
+		}
 		persistence.store.records.player_206 = lateProfile
 		persistence.store.beforeUpdate = function()
 			persistence.store.beforeUpdate = nil
@@ -5354,11 +5391,9 @@ function persistence.verify()
 		expect(
 			not State.isReady(late)
 				and lateState.cash == 0
-				and lateRecord.cash == 206
-				and lateRecord.extension == lateProfile.extension
-				and not lateRecord.lockedBy
-				and not lateRecord.lockedAt,
-			"A load finishing during shutdown leaves gameplay disabled and releases its lock without saving defaults"
+				and lateRecord == lateProfile
+				and not State.getSnapshot(late).offlineEarnings,
+			"A load transform during shutdown leaves gameplay disabled and the eligible record untouched"
 		)
 		State.finishLoading(late)
 		reject(State.isReady(late), "A load finishing during shutdown leaves the player frozen")
@@ -5378,12 +5413,236 @@ function persistence.verify()
 			playerService.PlayerRemoving:Fire(leaving)
 			table.remove(players, assert(table.find(players, leaving)))
 		end
-		expect(
-			persistence.store.calls == calls + 3,
-			"Shutdown writes each loaded snapshot and releases the late load once"
-		)
+		expect(persistence.store.calls == calls + 2, "Shutdown writes each loaded snapshot and the late load aborts")
 		customer:Destroy()
 		gearAssets:Destroy()
+	end
+
+	do
+		local function offlineProfile(lastSeen: number?): any
+			return {
+				cash = 70,
+				pendingCash = 2.5,
+				rebirthLevel = 2,
+				lastSeen = lastSeen,
+				discovered = { ["classic_milk_tea:Gold"] = true, ["honey_pearl_tea:Normal"] = true },
+				pedestals = {
+					{ slot = 1, uid = 1, bobaId = "classic_milk_tea", mutation = "Gold", effect = "Frosty", xp = 30 },
+					{ slot = 3, uid = 2, bobaId = "honey_pearl_tea", mutation = "Normal", xp = 29 },
+				},
+				storage = { { uid = 3, bobaId = "taro_pearl", mutation = "Galaxy", effect = "Stormy", xp = 301 } },
+			}
+		end
+		local guest = make("Player", "OfflineEarningsGuest")
+		guest.UserId = 207
+		local key = "player_207"
+		local rate = (5 * (1.5 + 2 - 1) * 1.04 * 2 + 12 * 2) * 1.1
+		local function expectedAmount(seconds: number): number
+			return math.floor(rate * 0.25 * seconds)
+		end
+		State.setEventProvider(function()
+			return "MeteorShower", 60
+		end)
+		for _, elapsed in { 61, 43200, -60, 0 } do
+			local original = offlineProfile(5000)
+			local store = persistence.fakeStore({ [key] = original })
+			local data, _, advance = newPersistence(store)
+			local state = State.addPlayer(guest, true)
+			advance(elapsed)
+			local secondsAway = math.clamp(elapsed, 0, 28800)
+			local amount = expectedAmount(secondsAway)
+			expect(data.loadPlayer(guest, state), "An eligible profile loads with elapsed seconds " .. elapsed)
+			local committed = store.records[key]
+			expect(
+				store.calls == 1
+					and committed.lockedBy == "test"
+					and committed.lastSeen == 5000 + elapsed
+					and committed.cash == 70 + amount
+					and state.cash == committed.cash
+					and state.pendingCash == 2.5,
+				"The load commits capped, whole wallet cash at the 25% pedestal rate alongside lastSeen"
+			)
+			expect(
+				state.pedestals[1].xp == 30
+					and state.pedestals[2].xp == 29
+					and state.storage[1].xp == 301
+					and committed.pedestals[1].xp == 30
+					and committed.pedestals[2].xp == 29
+					and committed.storage[1].xp == 301,
+				"Offline income grants no XP to pedestals or storage"
+			)
+			reject(persistence.module.serialize(state).lastSeen, "lastSeen stays out of state serialization")
+			State.recalcStats(state)
+			State.syncPlayer(guest)
+			expect(
+				updates[guest].indexIncomeBonus == 0.1
+					and updates[guest].activeEvent == "MeteorShower"
+					and math.abs(updates[guest].cashPerSecond - 2 * rate) < 1e-8,
+				"Live income uses the same leveled Index rate with the active weather multiplier"
+			)
+			reject(updates[guest].offlineEarnings, "Loading StateSync does not deliver the popup")
+			State.finishLoading(guest)
+			State.syncPlayer(guest)
+			local popup = updates[guest].offlineEarnings
+			if amount > 0 then
+				expect(
+					popup and popup.secondsAway == secondsAway and popup.amount == amount,
+					"First post-load StateSync includes the capped time and whole cash grant"
+				)
+			else
+				reject(popup, "A zero or backwards gap has no popup")
+			end
+			State.syncPlayer(guest)
+			reject(updates[guest].offlineEarnings, "Later StateSync omits the popup")
+			data.onPlayerRemoving(guest)
+			State.removePlayer(guest)
+			local rejoined = State.addPlayer(guest, true)
+			expect(
+				data.loadPlayer(guest, rejoined) and rejoined.cash == 70 + amount,
+				"An immediate rejoin pays no more"
+			)
+			State.finishLoading(guest)
+			State.syncPlayer(guest)
+			reject(updates[guest].offlineEarnings, "An immediate rejoin has no popup")
+			data.onPlayerRemoving(guest)
+			State.removePlayer(guest)
+		end
+
+		for _, bad in { -1, 0 / 0, math.huge, -math.huge, "4900", false, {} } do
+			reject(persistence.module.sanitize({ lastSeen = bad }).lastSeen, "Invalid lastSeen is discarded")
+		end
+		expect(persistence.module.sanitize({ lastSeen = 0 }).lastSeen == 0, "A zero timestamp is valid")
+		local old = offlineProfile(nil)
+		reject(persistence.module.sanitize(old).lastSeen, "A legacy profile has no lastSeen")
+		local store = persistence.fakeStore({ [key] = old })
+		local data, _, advance = newPersistence(store)
+		local state = State.addPlayer(guest, true)
+		expect(
+			data.loadPlayer(guest, state) and state.cash == 70 and store.records[key].lastSeen == 5000,
+			"A legacy save pays zero and begins tracking lastSeen on its first load"
+		)
+		State.finishLoading(guest)
+		State.syncPlayer(guest)
+		reject(updates[guest].offlineEarnings, "A legacy save has no first-load popup")
+		advance(30)
+		data.onPlayerRemoving(guest)
+		State.removePlayer(guest)
+		expect(store.records[key].lastSeen == 5030, "Leaving advances the legacy save timestamp")
+		advance(60)
+		state = State.addPlayer(guest, true)
+		expect(
+			data.loadPlayer(guest, state) and state.cash == 70 + expectedAmount(60),
+			"A legacy profile earns from its final save on the next rejoin"
+		)
+		data.onPlayerRemoving(guest)
+		State.removePlayer(guest)
+		State.addPlayer(guest)
+		State.syncPlayer(guest)
+		reject(updates[guest].offlineEarnings, "Removal clears a popup that was never sent")
+		State.removePlayer(guest)
+
+		for _, recover in { true, false } do
+			local ambiguousStore = persistence.fakeStore({ [key] = offlineProfile(4900) })
+			local ambiguousData = newPersistence(ambiguousStore)
+			local ambiguousState = State.addPlayer(guest, true)
+			ambiguousStore.afterUpdate = function()
+				ambiguousStore.afterUpdate = nil
+				if not recover then
+					ambiguousStore.beforeUpdate = function()
+						if ambiguousStore.calls <= 4 then
+							error("load request failed")
+						end
+					end
+				end
+				error("load committed but its reply was lost")
+			end
+			expect(
+				ambiguousData.loadPlayer(guest, ambiguousState) == recover,
+				"An ambiguous load uses the usual retries"
+			)
+			local record = ambiguousStore.records[key]
+			State.finishLoading(guest)
+			State.syncPlayer(guest)
+			if recover then
+				expect(
+					record.cash == 70 + expectedAmount(100)
+						and record.lastSeen == 5001
+						and ambiguousState.cash == record.cash
+						and updates[guest].offlineEarnings.amount == expectedAmount(100)
+						and updates[guest].offlineEarnings.secondsAway == 100,
+					"A confirmed retry preserves the initial grant and updates the timestamp without paying again"
+				)
+			else
+				expect(
+					record.cash == 70
+						and record.lastSeen == 4900
+						and record.lockedBy == nil
+						and ambiguousState.cash == 0
+						and not updates[guest].offlineEarnings,
+					"An exhausted ambiguous load rolls back its grant when the store becomes reachable"
+				)
+			end
+			ambiguousData.onPlayerRemoving(guest)
+			State.removePlayer(guest)
+		end
+
+		for _, reason in { "store failure", "foreign lock", "retry", "frozen", "shutdown", "late departure" } do
+			local original = offlineProfile(4900)
+			local guardedStore = persistence.fakeStore({ [key] = original })
+			local guardedData = newPersistence(guardedStore)
+			local guardedState = State.addPlayer(guest, true)
+			local zeroGap = offlineProfile(5000)
+			if reason == "store failure" then
+				guardedStore.beforeUpdate = function(_, transform)
+					if guardedStore.calls <= 4 then
+						expect(transform(original).cash > 70, "Failed request evaluates an eligible transform")
+						error("request failed before commit")
+					end
+				end
+			elseif reason == "foreign lock" then
+				original.lockedBy, original.lockedAt = "another server", 5000
+			elseif reason == "retry" then
+				guardedStore.beforeUpdate = function(_, transform)
+					expect(transform(original).cash > 70, "Discarded transform calculates a grant")
+					guardedStore.records[key] = zeroGap
+				end
+			elseif reason == "frozen" then
+				State.freezePlayer(guest)
+			elseif reason == "shutdown" then
+				guardedData.onBindToClose()
+			else
+				guardedStore.afterUpdate = function()
+					guardedStore.afterUpdate = nil
+					expect(guardedStore.records[key].cash > 70, "The departing load had a committed grant")
+					guardedData.onPlayerRemoving(guest)
+				end
+			end
+
+			local loaded = guardedData.loadPlayer(guest, guardedState)
+			local record = guardedStore.records[key]
+			expect(
+				loaded == (reason == "retry")
+					and guardedState.cash == (if loaded then 70 else 0)
+					and record.cash == 70
+					and record.lastSeen == (if loaded then 5000 else 4900),
+				reason .. " leaves offline cash ungranted"
+			)
+			if reason == "frozen" or reason == "shutdown" then
+				expect(guardedStore.calls == 0, reason .. " stops the load before any write")
+			elseif reason == "foreign lock" then
+				expect(
+					guardedStore.calls == 4 and record == original,
+					"Lock-wait transforms leave the record untouched"
+				)
+			elseif reason == "late departure" then
+				reject(record.lockedBy or record.lockedAt, "A cancelled late commit releases its lease")
+			end
+			State.finishLoading(guest)
+			State.syncPlayer(guest)
+			reject(updates[guest].offlineEarnings, reason .. " sends no offline popup")
+			guardedData.onPlayerRemoving(guest)
+			State.removePlayer(guest)
+		end
 	end
 end
 

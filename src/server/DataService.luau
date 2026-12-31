@@ -8,6 +8,7 @@ local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local PlayerStates = require(script.Parent.PlayerStateService)
 
 type PlayerState = PlayerStates.PlayerState
+type OfflineEarnings = PlayerStates.OfflineEarnings
 type SavedBoba = PlayerStates.OwnedBoba
 type SavedPedestal = SavedBoba & { slot: number }
 type RawTable = { [any]: unknown }
@@ -31,6 +32,7 @@ export type SaveData = {
 	settings: { cameraShake: boolean, gearVisible: boolean },
 	lockedBy: string?,
 	lockedAt: number?,
+	lastSeen: number?,
 }
 
 type Transform = (unknown) -> unknown
@@ -50,6 +52,11 @@ type Dependencies = {
 }
 
 type WriteOutcome = "committed" | "lost" | "error"
+type LoadWrite = {
+	previous: RawTable,
+	cash: unknown,
+	earnings: OfflineEarnings?,
+}
 
 type Session = {
 	key: string,
@@ -68,6 +75,8 @@ local LOCK_REFRESH_SECONDS = 300
 local KEY_WAIT_SECONDS = 20
 local AUTOSAVE_SECONDS = 60
 local SHUTDOWN_SECONDS = 25
+local OFFLINE_RATE = 0.25
+local OFFLINE_CAP_SECONDS = 28800
 local RETRY_DELAYS = { 1, 2, 4 }
 local GEAR_IDS = GearCatalog.Gear
 
@@ -292,11 +301,14 @@ function DataService.sanitize(raw: unknown): SaveData
 		},
 		lockedBy = if validLock then lockedBy :: string else nil,
 		lockedAt = if validLock then lockedAt else nil,
+		lastSeen = nonnegative(record.lastSeen),
 	}
 end
 
 function DataService.serialize(state: PlayerState): SaveData
-	return DataService.sanitize(state)
+	local profile = DataService.sanitize(state)
+	profile.lastSeen = nil
+	return profile
 end
 
 local function applyProfile(state: PlayerState, profile: SaveData)
@@ -412,7 +424,7 @@ function DataService.new(dependencies: Dependencies?)
 	local firstEngineRequest = engineStore ~= nil
 	local confirmed = false
 	local clock = deps.clock or function()
-		return if os.time then os.time() else os.clock()
+		return os.time()
 	end
 	local sleep = deps.sleep or function(seconds: number)
 		task.wait(seconds)
@@ -460,9 +472,11 @@ function DataService.new(dependencies: Dependencies?)
 				return nil
 			end
 			local record = table.clone(if profile then asTable(profile) else current)
+			local now = clock()
+			record.lastSeen = now
 			if not final then
 				record.lockedBy = jobId
-				record.lockedAt = clock()
+				record.lockedAt = now
 			end
 			lastOutcome = "committed"
 			return record
@@ -546,9 +560,43 @@ function DataService.new(dependencies: Dependencies?)
 		local key = "player_" .. player.UserId
 		local session: Session = { key = key, state = state, loaded = false, saveDisabled = false, saving = false }
 		sessions[player] = session
+		local function canLoad(): boolean
+			return sessions[player] == session and not shutdownDeadline and not PlayerStates.isFrozen(player)
+		end
+
+		-- A request error can arrive after the store has already committed the load.
+		local unconfirmed: { [number]: LoadWrite } = {}
+		local function findLoadWrite(record: RawTable): LoadWrite?
+			local lockedAt = nonnegative(record.lockedAt)
+			if record.lockedBy == jobId and lockedAt and record.lastSeen == lockedAt then
+				local write = unconfirmed[lockedAt]
+				if write and record.cash == write.cash then
+					return write
+				end
+			end
+			return nil
+		end
+
+		local function cancelLoad()
+			retryWrite(function()
+				local released = update(key, function(raw)
+					local current = asTable(raw)
+					local write = findLoadWrite(current)
+					if not write then
+						return nil
+					end
+					local record = table.clone(current)
+					record.cash, record.lastSeen = write.previous.cash, write.previous.lastSeen
+					record.lockedBy, record.lockedAt = nil, nil
+					return record
+				end)
+				return released
+			end)
+		end
+
 		local reservationDeadline: number?
 		for attempt = 1, #RETRY_DELAYS + 1 do
-			while activeKeys[key] and sessions[player] == session and not shutdownDeadline do
+			while activeKeys[key] and canLoad() do
 				local now = clock()
 				local deadline = reservationDeadline or now + KEY_WAIT_SECONDS
 				reservationDeadline = deadline
@@ -557,13 +605,27 @@ function DataService.new(dependencies: Dependencies?)
 				end
 				sleep(math.min(0.5, deadline - now))
 			end
-			if sessions[player] ~= session or shutdownDeadline or activeKeys[key] then
+			if not canLoad() or activeKeys[key] then
 				break
 			end
 			activeKeys[key] = session
+			local loadWrite: LoadWrite?
+			local loadTime: number?
 			local ok, result = update(key, function(raw)
+				loadWrite, loadTime = nil, nil
+				if not canLoad() then
+					return nil
+				end
 				local now = clock()
-				local record = table.clone(asTable(raw))
+				local current = asTable(raw)
+				local record = table.clone(current)
+				local committed = findLoadWrite(current)
+				if committed then
+					loadWrite, loadTime = committed, now
+					record.lockedAt, record.lastSeen = now, now
+					return record
+				end
+
 				local owner, lockedAt = record.lockedBy, nonnegative(record.lockedAt)
 				if
 					type(owner) == "string"
@@ -574,39 +636,52 @@ function DataService.new(dependencies: Dependencies?)
 				then
 					return nil
 				end
+				local lastSeen = nonnegative(record.lastSeen)
+				local earnings: OfflineEarnings?
+				if lastSeen and now > lastSeen then
+					local secondsAway = math.min(now - lastSeen, OFFLINE_CAP_SECONDS)
+					local saved = DataService.sanitize(record)
+					local income = PlayerStates.getPedestalIncome(saved.pedestals, saved.rebirthLevel, saved.discovered)
+					local amount = math.floor(income * OFFLINE_RATE * secondsAway)
+					if amount > 0 then
+						earnings = { secondsAway = secondsAway, amount = amount }
+						record.cash = saved.cash + amount
+					end
+				end
+				loadWrite, loadTime = { previous = current, cash = record.cash, earnings = earnings }, now
+				record.lastSeen = now
 				record.lockedBy, record.lockedAt = jobId, now
 				return record
 			end)
+			if loadWrite and loadTime and (not ok or result ~= nil) then
+				unconfirmed[loadTime] = loadWrite
+			end
 			if ok and result ~= nil then
-				if sessions[player] ~= session or shutdownDeadline then
-					-- Shutdown already froze any player whose load was in progress.
-					retryWrite(function()
-						local released = update(key, function(raw)
-							local record = table.clone(asTable(raw))
-							if record.lockedBy ~= jobId then
-								return nil
-							end
-							record.lockedBy, record.lockedAt = nil, nil
-							return record
-						end)
-						return released
-					end)
+				if not canLoad() then
+					cancelLoad()
 					activeKeys[key] = nil
 					return false
 				end
 				local profile = DataService.sanitize(result)
 				session.lastLockAt = profile.lockedAt
-				profile.lockedBy, profile.lockedAt = nil, nil
+				profile.lockedBy, profile.lockedAt, profile.lastSeen = nil, nil, nil
 				applyProfile(state, profile)
+				local earnings = if loadWrite then loadWrite.earnings else nil
+				if earnings and PlayerStates.getState(player) == state then
+					PlayerStates.setOfflineEarnings(player, earnings)
+				end
 				session.lastSaved = profile
 				session.loaded = true
 				return true
 			end
-			activeKeys[key] = nil
 			local delay = RETRY_DELAYS[attempt]
-			if delay and sessions[player] == session and not shutdownDeadline then
+			if delay and canLoad() then
 				sleep(delay)
 			end
+			if (not delay or not canLoad()) and next(unconfirmed) then
+				cancelLoad()
+			end
+			activeKeys[key] = nil
 		end
 		session.saveDisabled = true
 		return false

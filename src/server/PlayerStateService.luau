@@ -11,6 +11,7 @@ export type OwnedBoba = { uid: number, bobaId: string, mutation: string, effect:
 export type StoredBoba = OwnedBoba & { incomePerSec: number }
 export type Pedestal = StoredBoba & { slot: number }
 type BobaSnapshot = StoredBoba & { level: number, xpToNext: number, sellPrice: number }
+export type OfflineEarnings = { secondsAway: number, amount: number }
 
 type PlayerProgress = {
 	cash: number,
@@ -39,6 +40,7 @@ export type PlayerState = PlayerProgress & {
 	nextBobaUid: number,
 }
 export type Snapshot = PlayerProgress & {
+	offlineEarnings: OfflineEarnings?,
 	completedIndexSets: { string },
 	indexIncomeBonus: number,
 	nextSlotCost: number?,
@@ -60,6 +62,7 @@ local states: { [Player]: PlayerState } = {}
 local carrySlows: { [Player]: { carry: Carrying, humanoid: Humanoid, untilTime: number, multiplier: number } } = {}
 local loading: { [Player]: boolean } = {}
 local frozen: { [Player]: boolean } = {}
+local offlineEarnings: { [Player]: OfflineEarnings } = {}
 local catalog: Catalog
 local stateSync: RemoteEvent
 local toast: RemoteEvent
@@ -157,8 +160,17 @@ function PlayerStateService.isReady(player: Player): boolean
 	return states[player] ~= nil and not loading[player] and not frozen[player]
 end
 
+function PlayerStateService.isFrozen(player: Player): boolean
+	return frozen[player] == true
+end
+
 function PlayerStateService.freezePlayer(player: Player)
 	frozen[player] = true
+	offlineEarnings[player] = nil
+end
+
+function PlayerStateService.setOfflineEarnings(player: Player, earnings: OfflineEarnings)
+	offlineEarnings[player] = earnings
 end
 
 function PlayerStateService.finishLoading(player: Player)
@@ -172,6 +184,7 @@ end
 function PlayerStateService.removePlayer(player: Player)
 	loading[player] = nil
 	frozen[player] = nil
+	offlineEarnings[player] = nil
 	states[player] = nil
 	carrySlows[player] = nil
 end
@@ -180,59 +193,72 @@ function PlayerStateService.getState(player: Player): PlayerState?
 	return states[player]
 end
 
-local function isBobaDiscovered(state: PlayerState, bobaId: string): boolean
+local function isBobaDiscovered(discovered: { [string]: boolean }, bobaId: string): boolean
 	for _, mutation in catalog.Mutations do
-		if state.discovered[bobaId .. ":" .. mutation.id] == true then
+		if discovered[bobaId .. ":" .. mutation.id] == true then
 			return true
 		end
 	end
 	return false
 end
 
-local function getIndexSets(state: PlayerState): ({ string }, number)
+local function getIndexSets(discovered: { [string]: boolean }): ({ string }, number)
 	local completed: { string } = {}
 	for _, zone in catalog.Zones do
 		local bobas = catalog.getBobasByZone(zone.id)
-		if #bobas == 2 and isBobaDiscovered(state, bobas[1].id) and isBobaDiscovered(state, bobas[2].id) then
+		if #bobas == 2 and isBobaDiscovered(discovered, bobas[1].id) and isBobaDiscovered(discovered, bobas[2].id) then
 			table.insert(completed, zone.id)
 		end
 	end
 	return completed, math.min(#completed, 5) / 10
 end
 
-local function getBobaIncome(state: PlayerState, boba: OwnedBoba, indexBonus: number): number
+local function getBobaIncome(rebirthLevel: number, boba: OwnedBoba, indexBonus: number): number
 	return catalog.computeIncome(
 		boba.bobaId,
 		boba.mutation,
-		state.rebirthLevel,
+		rebirthLevel,
 		boba.effect,
 		BobaLevels.incomeMultiplier(BobaLevels.levelFromTotalXp(boba.xp)),
 		indexBonus
 	) or 0
 end
 
+function PlayerStateService.getPedestalIncome(
+	pedestals: { OwnedBoba & { slot: number } },
+	rebirthLevel: number,
+	discovered: { [string]: boolean }
+): number
+	local _, indexBonus = getIndexSets(discovered)
+	local income = 0
+	for _, pedestal in pedestals do
+		income += getBobaIncome(rebirthLevel, pedestal, indexBonus)
+	end
+	return income
+end
+
 function PlayerStateService.makeStoredBoba(state: PlayerState, boba: OwnedBoba): StoredBoba
-	local _, indexBonus = getIndexSets(state)
+	local _, indexBonus = getIndexSets(state.discovered)
 	return {
 		uid = boba.uid,
 		bobaId = boba.bobaId,
 		mutation = boba.mutation,
 		effect = boba.effect,
 		xp = boba.xp,
-		incomePerSec = getBobaIncome(state, boba, indexBonus),
+		incomePerSec = getBobaIncome(state.rebirthLevel, boba, indexBonus),
 	}
 end
 
 function PlayerStateService.recalcStats(state: PlayerState)
-	local _, indexBonus = getIndexSets(state)
+	local _, indexBonus = getIndexSets(state.discovered)
 	local income = 0
 	for _, pedestal in state.pedestals do
-		pedestal.incomePerSec = getBobaIncome(state, pedestal, indexBonus)
+		pedestal.incomePerSec = getBobaIncome(state.rebirthLevel, pedestal, indexBonus)
 		income += pedestal.incomePerSec
 	end
 	state.incomePerSec = income
 	for _, boba in state.storage do
-		boba.incomePerSec = getBobaIncome(state, boba, indexBonus)
+		boba.incomePerSec = getBobaIncome(state.rebirthLevel, boba, indexBonus)
 	end
 	local rebirth = catalog.getRebirthTier(state.rebirthLevel) or catalog.RebirthTiers[1]
 	state.rebirthMulti = rebirth.cashMultiplier
@@ -290,8 +316,9 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	local rushHourRemaining, isRushHour = rushHourProvider()
 	local activeEvent, eventRemaining = eventProvider()
 	local income = state.incomePerSec * EventCatalog.getIncomeMultiplier(activeEvent)
-	local completedIndexSets, indexIncomeBonus = getIndexSets(state)
+	local completedIndexSets, indexIncomeBonus = getIndexSets(state.discovered)
 	return {
+		offlineEarnings = if not loading[player] then offlineEarnings[player] else nil,
 		cash = state.cash,
 		pendingCash = state.pendingCash,
 		incomePerSec = income,
@@ -334,6 +361,9 @@ function PlayerStateService.syncPlayer(player: Player)
 	local snapshot = PlayerStateService.getSnapshot(player)
 	if snapshot then
 		stateSync:FireClient(player, snapshot)
+		if snapshot.offlineEarnings then
+			offlineEarnings[player] = nil
+		end
 	end
 end
 
