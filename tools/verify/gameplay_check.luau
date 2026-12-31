@@ -15,6 +15,7 @@ local services = {
 	"EventService",
 	"BaristaAIService",
 	"BaristaDash",
+	"BaristaThrow",
 	"GearService",
 	"ShoeVisuals",
 }
@@ -318,11 +319,11 @@ local function loadService(name: string, serviceEnv: any?): any
 	local environment = serviceEnv or env
 	if name == "BaristaAIService" then
 		environment = table.clone(environment)
-		environment.script = { Parent = { BaristaDash = "BaristaDash" } }
+		environment.script = { Parent = { BaristaDash = "BaristaDash", BaristaThrow = "BaristaThrow" } }
 		local loadModule = environment.require
 		environment.require = function(module: any)
-			if module == "BaristaDash" then
-				return loadService("BaristaDash", serviceEnv)
+			if module == "BaristaDash" or module == "BaristaThrow" then
+				return loadService(module, serviceEnv)
 			end
 			return loadModule(module)
 		end
@@ -356,6 +357,7 @@ local function part(name: string, parent: any, x: number, y: number, z: number):
 	instance.Position = instance.CFrame.Position
 	instance.Size = Vector3.new(2, 1, 2)
 	instance.Anchored = true
+	instance.AssemblyLinearVelocity = Vector3.zero
 	return instance
 end
 
@@ -1449,8 +1451,14 @@ do
 end
 do
 	local Dash = loadService("BaristaDash")
+	local Throw = loadService("BaristaThrow")
 	local dt, wakeDelay, aiInterval, bonkDistance = 1 / 120, 0.4, 0.2, 5
 	local bounds = { minX = -72, maxX = 72, minZ = 0, maxZ = 880 }
+	local walls = {}
+	for index = 2, 5 do
+		local front = (index - 1) * 176 + 10
+		table.insert(walls, { minZ = front, maxZ = front + 5.5 })
+	end
 	local decisionOffsets = { 0, 0.06, 0.13 }
 	local routes = {
 		{ name = "side", offset = Vector3.new(18.33, 0, 0) },
@@ -1486,7 +1494,8 @@ do
 		mode: "baseline" | "dodge" | "one" | "all",
 		aiOffset: number,
 		reaction: number?,
-		sidestepSeconds: number
+		sidestepSeconds: number,
+		throwMode: ("dodge" | "miss")?
 	)
 		local zone = catalog.Zones[index]
 		local cup = catalog.getBobasByZone(zone.id)[1]
@@ -1499,6 +1508,12 @@ do
 		if dash then
 			Dash.watchCarry(dash, wakeAt)
 		end
+		local props = if throwMode then make("Folder", "SimThrowProps", nil) else nil
+		local throw = if props then assert(Throw.new(index, nil, props)) else nil
+		local slot = if throw then Throw.newAttackSlot() else nil
+		local attacks = if throw then { slot = Throw.newAttackSlot() } else nil
+		local throws, hits, slowUntil = 0, 0, 0
+		local throwDodgeAt, throwSide = math.huge, 0
 
 		local frame, now, nextDecision = 0, 0, aiOffset + aiInterval
 		local firstFrameAt = if aiOffset == 0 then dt else aiOffset % dt
@@ -1512,14 +1527,16 @@ do
 		while playerPosition.Z > 0 and not bonked do
 			frame += 1
 			local dodge = now >= dodgeAt - 1e-8 and now < dodgeAt + sidestepSeconds - 1e-8
-			local heading = if dodge then Vector3.new(side, 0, -1).Unit else Vector3.new(0, 0, -1)
-			local timeToSafety = playerPosition.Z / (-heading.Z * speed)
+			local dodgeThrow = now >= throwDodgeAt - 1e-8 and now < throwDodgeAt + 0.4 - 1e-8
+			local heading = Vector3.new(if dodge then side elseif dodgeThrow then throwSide else 0, 0, -1).Unit
+			local velocity = heading * (speed * (if now < slowUntil then Throw.tuning.slowMultiplier else 1))
+			local timeToSafety = playerPosition.Z / -velocity.Z
 			local frameTime = firstFrameAt + (frame - 1) * dt
 			local playerSeconds = math.min(frameTime - now, timeToSafety)
 			local nextTime = now + playerSeconds
 			local decision = nextTime >= nextDecision - 1e-8
 			local beforePlayer, beforeBarista = playerPosition, barista
-			playerPosition += heading * (speed * playerSeconds)
+			playerPosition += velocity * playerSeconds
 			if playerSeconds == timeToSafety then
 				playerPosition = Vector3.new(playerPosition.X, 0, 0)
 			end
@@ -1535,6 +1552,10 @@ do
 					barista += offset.Unit * math.min(zone.chaseSpeed * playerSeconds, offset.Magnitude)
 				end
 			end
+			if throw and Throw.advance(throw, nextTime, playerPosition, 0) then
+				hits += 1
+				slowUntil = nextTime + Throw.tuning.slowSeconds
+			end
 			if decision then
 				nextDecision += aiInterval
 				if playerPosition.Z > 0 and (not dash or dash.phase ~= "burst") then
@@ -1544,21 +1565,61 @@ do
 					dash
 					and not bonked
 					and (mode ~= "one" or fired == 0)
+					and (not attacks or Throw.canAttack(slot, attacks.slot, "dash", nextTime))
 					and Dash.tryStart(dash, nextTime, barista, playerPosition, bounds, 0)
 				then
+					if attacks then
+						Throw.beginAttack(slot, attacks.slot, "dash")
+					end
 					chaseTarget = barista
 				elseif (not dash or not dash.phase) and nextTime >= wakeAt - 1e-8 then
 					chaseTarget = playerPosition
+					if
+						throw
+						and not bonked
+						and Throw.tryStart(
+							throw,
+							slot,
+							attacks,
+							"carry",
+							nextTime,
+							wakeAt,
+							barista,
+							playerPosition,
+							velocity,
+							speed,
+							bounds,
+							0,
+							walls
+						)
+					then
+						throws += 1
+						if throwMode == "dodge" then
+							throwDodgeAt = nextTime + assert(reaction)
+							throwSide = if playerPosition.X > 0 then -1 else 1
+						end
+					end
 				end
 			end
 
 			local phase
 			if dash and dash.phase and not bonked then
+				local deadline = dash.deadline
 				local endpoint, _, segment =
 					Dash.advance(dash, nextTime, barista, playerPosition, zone.chaseSpeed, bounds, 0)
 				barista, phase = endpoint, segment
 				if not dash.phase then
 					chaseTarget = playerPosition
+					if slot then
+						Throw.endAttack(slot, nextTime)
+						local remaining = if segment
+							then math.clamp(nextTime - deadline, 0, playerSeconds)
+							else playerSeconds
+						local offset = chaseTarget - barista
+						if offset.Magnitude > 0 then
+							barista += offset.Unit * math.min(zone.chaseSpeed * remaining, offset.Magnitude)
+						end
+					end
 				end
 				if phase == "burst" and dash.phase == "stumble" then
 					stumbles += 1
@@ -1594,8 +1655,16 @@ do
 			end
 			now = nextTime
 		end
+		if throw then
+			Throw.cancel(throw, now)
+			throw.marker:Destroy()
+			throw.obstacle:Destroy()
+			props:Destroy()
+		end
 
 		return {
+			throws = throws,
+			hits = hits,
 			time = now,
 			closest = closest,
 			bonked = bonked,
@@ -1735,6 +1804,57 @@ do
 			maxCost
 		)
 	)
+
+	local function combinedMetrics(run, control): string
+		return if run.bonked then "caught" else string.format("%+.2f escape", arrivalChange(run, control))
+	end
+
+	print("Zone / route | No attacks (studs) | Dodge both (Δ) | Miss throw (Δ) | Ignore both (Δ)")
+	for index = 4, 5 do
+		for _, route in routes do
+			local label = string.format("%d / %s", index, route.name)
+			local control = simulate(index, route.offset, "baseline", 0, nil, 0)
+			local dodge = simulate(index, route.offset, "dodge", 0, 0.25, 0.70, "dodge")
+			local miss = simulate(index, route.offset, "dodge", 0, 0.25, 0.70, "miss")
+			local ignore = simulate(index, route.offset, "all", 0, nil, 0, "miss")
+			print(
+				string.format(
+					"%s | %.2f | %s | %s | %s",
+					label,
+					control.arrivalGap,
+					combinedMetrics(dodge, control),
+					combinedMetrics(miss, control),
+					combinedMetrics(ignore, control)
+				)
+			)
+			expect(
+				ignore.throws == 1 and ignore.hits == 1 and ignore.fired > 0,
+				label .. " ignoring both exercises the stack"
+			)
+			for _, offset in decisionOffsets do
+				for _, reaction in { 0.20, 0.25, 0.30, 0.35, 0.40 } do
+					local timing = string.format("%s at offset %.2f, reaction %.2f", label, offset, reaction)
+					local dodger = simulate(index, route.offset, "dodge", offset, reaction, 0.70, "dodge")
+					expect(
+						dodger.throws == 1
+							and dodger.hits == 0
+							and dodger.stumbles > 0
+							and not dodger.bonked
+							and dodger.closest > bonkDistance,
+						timing .. " dodges throw and dash and escapes"
+					)
+					local missed = simulate(index, route.offset, "dodge", offset, reaction, 0.70, "miss")
+					expect(missed.throws == 1 and missed.hits == 1, timing .. " straight run takes one throw hit")
+					if route.name ~= "side" then
+						expect(
+							missed.stumbles > 0 and not missed.bonked and missed.closest > bonkDistance,
+							timing .. " escapes after missing the throw and dodging dashes"
+						)
+					end
+				end
+			end
+		end
+	end
 end
 for _, entry in catalog.Zones do
 	local model = activeBaristas[entry.id]
@@ -3857,7 +3977,7 @@ do
 	local carried: { bobaId: string, pickupId: string }?
 	local testState = setmetatable({
 		getState = function()
-			return { carrying = carried }
+			return { carrying = carried, walkSpeed = 16 }
 		end,
 		getLivingRoot = function()
 			return targetRoot
@@ -8685,8 +8805,173 @@ end
 persistence.verifySeatMigration()
 persistence.verifySeatPurchases()
 
+function persistence.verifyThrowRules()
+	local Throw = loadService("BaristaThrow")
+	local tune = Throw.tuning
+	local props = make("Folder", "ThrowTemplates", nil)
+	local markerTemplate = part("WarningMarker", props, 0, 0, 0)
+	markerTemplate:SetAttribute("Art", true)
+	local obstacleTemplate = make("Model", "ThrownObstacle", props)
+	obstacleTemplate.PrimaryPart = part("Core", obstacleTemplate, 0, 0, 0)
+	local decoration = part("Detail", obstacleTemplate, 0, 1, 0)
+	decoration.Anchored = false
+	decoration.CanCollide, decoration.CanTouch, decoration.CanQuery = true, true, true
+
+	local active = make("Folder", "ThrowProps", nil)
+	for zone = 1, 3 do
+		expect(Throw.new(zone, props, active) == nil, "Zones 1–3 cannot create a throw")
+	end
+	local first, second = assert(Throw.new(4, props, active)), assert(Throw.new(5, nil, active))
+	local slotA, slotB = Throw.newAttackSlot(), Throw.newAttackSlot()
+	local carrier = { slot = Throw.newAttackSlot() }
+	local rival = { slot = Throw.newAttackSlot() }
+	local bounds = { minX = -72, maxX = 72, minZ = 0, maxZ = 880 }
+	local walls = { { minZ = 538, maxZ = 543.5 } }
+	local velocity = Vector3.new(0, 0, -30)
+	local target = Vector3.new(0, 3, 606)
+	local function start(throw, slot, attacks, pickupId, now, position, heading)
+		return Throw.tryStart(
+			throw,
+			slot,
+			attacks,
+			pickupId,
+			now,
+			0,
+			position + Vector3.new(0, 0, 18),
+			position,
+			heading or velocity,
+			30,
+			bounds,
+			0,
+			walls
+		)
+	end
+
+	reject(start(first, slotA, carrier, "one", 2, Vector3.new(71, 3, 606)), "Marked area would clip a side wall")
+	reject(start(first, slotA, carrier, "one", 2, Vector3.new(0, 3, 40)), "Carrier is within 40 studs of safety")
+	reject(start(first, slotA, carrier, "one", 2, Vector3.new(0, 3, 75)), "Landing would be inside the safety buffer")
+	reject(start(first, slotA, carrier, "one", 2, Vector3.new(0, 3, 582)), "Landing overlaps a full-width coin wall")
+	reject(start(first, slotA, carrier, "one", 2, Vector3.new(0, 3, 548)), "Carrier is too close to a coin wall")
+	expect(start(first, slotA, carrier, "one", 2, Vector3.new(67, 3, 606)), "A side-wall throw leaves an inward dodge")
+	expect(first.marker:GetAttribute("Art") and first.obstacle:IsA("Model"), "Throw props clone the supplied assets")
+	for _, visual in { first.marker, first.obstacle.Core, first.obstacle.Detail } do
+		expect(
+			visual.Anchored and not visual.CanCollide and not visual.CanTouch and not visual.CanQuery,
+			"Every throw art part is inert"
+		)
+	end
+	Throw.cancel(first, 3)
+	expect(first.marker.Parent == nil and first.obstacle.Parent == nil, "Cancel hides both pooled props")
+	reject(start(second, slotB, carrier, "one", 10, target), "A second Bobarista cannot throw at the same carry")
+	reject(Throw.canAttack(slotA, rival.slot, "dash", 3.99), "Throw delays a dash by the same guard on a new target")
+	reject(Throw.canAttack(slotB, carrier.slot, "dash", 3.99), "Throw delays another guard's dash on the same carrier")
+	expect(Throw.canAttack(slotB, carrier.slot, "dash", 4), "The full one-second attack gap permits a dash")
+	Throw.beginAttack(slotB, carrier.slot, "dash")
+	reject(start(first, slotA, carrier, "two", 10, target), "A dash in progress blocks a different guard's throw")
+	Throw.endAttack(slotB, 10)
+	reject(start(second, slotB, rival, "rival", 10.99, target), "A finished dash delays a throw by the same guard")
+	reject(start(first, slotA, carrier, "two", 10.99, target), "A finished dash delays another guard's throw")
+	expect(start(second, slotB, carrier, "two", 11, target), "A new carry gets its own throw after the dash gap")
+	expect(
+		second.marker:GetAttribute("Fallback") and second.obstacle:GetAttribute("Fallback"),
+		"Missing art has clear fallbacks"
+	)
+	local landing = second.pending.landing
+	local impact = second.pending.impactAt
+	local before, after = landing + Vector3.new(0, 2, 12), landing + Vector3.new(0, 2, -12)
+	reject(Throw.advance(second, impact - 0.02, after, 0), "Crossing the mark during the warning cannot hit")
+	reject(Throw.advance(second, impact - 0.01, before, 0), "The full warning remains safe")
+	expect(
+		second.marker.Parent == active
+			and math.abs(second.marker.CFrame.Z - landing.Z) < 0.001
+			and math.abs(second.marker.CFrame.Y - tune.markerY) < 0.001,
+		"The marker keeps its landing position and height throughout the warning"
+	)
+	expect(Throw.advance(second, impact + 0.02, after, 0), "Sweep catches a carrier who crosses between samples")
+	expect(
+		second.pending == nil and second.marker.Parent == nil and second.obstacle.Parent == nil,
+		"A hit clears the pooled props"
+	)
+	local reusable = first.marker
+	expect(
+		start(first, slotA, rival, "rival", 15, target) and first.marker == reusable,
+		"A later throw reuses the same prop"
+	)
+	reject(Throw.advance(first, 15 + tune.warningSeconds, nil, 0), "No carry at impact cancels without a hit")
+	expect(
+		first.pending == nil and first.marker.Parent == nil and first.obstacle.Parent == nil,
+		"Invalid target cleans up"
+	)
+	expect(start(first, slotA, rival, "later", 18, target), "A fresh carry can start another throw")
+	landing, impact = first.pending.landing, first.pending.impactAt
+	before, after = landing + Vector3.new(0, 2, 12), landing + Vector3.new(0, 2, -12)
+	reject(Throw.advance(first, impact, before, 0), "A carrier outside the landing area stays at full speed")
+	expect(
+		first.marker.Parent == nil
+			and first.obstacle.Parent == active
+			and (first.obstacle:GetPivot().Position - landing).Magnitude < 0.001,
+		"After the warning, the obstacle lands at the marked spot"
+	)
+	reject(Throw.advance(first, impact + 1, after, 0), "A sweep that reaches the mark after expiry misses")
+	expect(first.pending == nil and first.obstacle.Parent == nil, "A missed obstacle expires")
+	for _, throw in { first, second } do
+		throw.marker:Destroy()
+		throw.obstacle:Destroy()
+	end
+	active:Destroy()
+	props:Destroy()
+end
+
+function persistence.verifySlowComposition()
+	local tune = loadService("BaristaThrow").tuning
+	local stateService = loadService("PlayerStateService")
+	stateService.init(catalog, remotes.StateSync, remotes.Toast)
+	local carrier = makePlayer(680)
+	table.remove(players, assert(table.find(players, carrier)))
+	local state = stateService.addPlayer(carrier)
+	local humanoid = carrier.Character.Humanoid
+	local event: string? = nil
+	stateService.setEventProvider(function()
+		return event, 0
+	end)
+	local cup = catalog.getBobasByZone(catalog.Zones[5].id)[1]
+	state.carrying = { bobaId = cup.id, pickupId = "one", mutation = "Normal" }
+	stateService.recalcStats(state)
+	stateService.slowCarry(carrier, "one", tune.slowMultiplier, tune.slowSeconds)
+	event = "WindyDay"
+	stateService.applyAllWalkSpeeds()
+	expect(
+		math.abs(humanoid.WalkSpeed - state.walkSpeed * 1.2 * tune.slowMultiplier) < 0.001,
+		"Event speed changes compose with a throw slow"
+	)
+	state.carrying = nil
+	stateService.recalcStats(state)
+	stateService.applyWalkSpeed(carrier)
+	expect(
+		math.abs(humanoid.WalkSpeed - state.walkSpeed * 1.2) < 0.001,
+		"Ending the carry removes the slow immediately"
+	)
+	tick(tune.slowSeconds / 2)
+	state.carrying = { bobaId = cup.id, pickupId = "two", mutation = "Gold" }
+	stateService.recalcStats(state)
+	stateService.applyWalkSpeed(carrier)
+	expect(math.abs(humanoid.WalkSpeed - state.walkSpeed * 1.2) < 0.001, "The new carry starts at its own speed")
+	stateService.slowCarry(carrier, "two", tune.slowMultiplier, tune.slowSeconds)
+	tick(tune.slowSeconds / 2 + 0.001)
+	expect(
+		math.abs(humanoid.WalkSpeed - state.walkSpeed * 1.2 * tune.slowMultiplier) < 0.001,
+		"The first carry's timer cannot clear a new slow"
+	)
+	event = nil
+	stateService.applyAllWalkSpeeds()
+	tick(tune.slowSeconds / 2)
+	expect(math.abs(humanoid.WalkSpeed - state.walkSpeed) < 0.001, "Expiry restores the current event and carry speed")
+	stateService.removePlayer(carrier)
+end
+
 function persistence.verifyDashRuntime()
 	local Dash = loadService("BaristaDash")
+	local Throw = loadService("BaristaThrow")
 	local tune = Dash.tuning
 	expect(tune.stumbleSeconds > tune.recoverySeconds, "Stumble lasts longer than normal recovery")
 	local dashMap = make("Folder", "DashMap", nil)
@@ -8758,7 +9043,15 @@ function persistence.verifyDashRuntime()
 		local alert = model:FindFirstChild("DashAlert", true)
 		local highlight = model:FindFirstChild("DashHighlight")
 		local stumble = model:FindFirstChild("StumbleAlert", true)
-		local f = { model = model, alert = alert, highlight = highlight, stumble = stumble, home = home, swing = swing }
+		local f = {
+			model = model,
+			alert = alert,
+			highlight = highlight,
+			stumble = stumble,
+			home = home,
+			swing = swing,
+			folder = spawned,
+		}
 		function f.step(seconds: number)
 			fixtureClock += seconds
 			signalForDash:Fire(seconds)
@@ -8776,6 +9069,7 @@ function persistence.verifyDashRuntime()
 		function f.clear(label: string)
 			expect(
 				model:GetAttribute("DashState") == nil
+					and model:GetAttribute("DashTargetUserId") == nil
 					and not (alert and alert.Enabled)
 					and not (highlight and highlight.Enabled)
 					and not (stumble and stumble.Enabled),
@@ -8803,6 +9097,7 @@ function persistence.verifyDashRuntime()
 			expect(waited >= 3.4 - 1e-6 and waited <= 3.61, "First dash starts three active seconds after wake")
 			expect(
 				model:GetAttribute("DashState") == "windup"
+					and model:GetAttribute("DashTargetUserId") == carrier.UserId
 					and alert.Enabled
 					and highlight.Enabled
 					and not stumble.Enabled
@@ -8813,6 +9108,7 @@ function persistence.verifyDashRuntime()
 		function f.checkStumble()
 			expect(
 				model:GetAttribute("DashState") == "stumble"
+					and model:GetAttribute("DashTargetUserId") == carrier.UserId
 					and stumble.Enabled
 					and stumble.TextLabel.Text == "STUMBLE!"
 					and not alert.Enabled
@@ -8833,6 +9129,21 @@ function persistence.verifyDashRuntime()
 			movePlayer(carrier, home.Position + Vector3.new(18, 0, -85))
 			f.step(tune.burstSeconds + 0.001)
 			f.checkStumble()
+		end
+		function f.beginThrow()
+			local state = State.getState(carrier)
+			State.recalcStats(state)
+			State.applyWalkSpeed(carrier)
+			carrier.Character.PrimaryPart.AssemblyLinearVelocity = Vector3.new(0, 0, -state.walkSpeed)
+			for _ = 1, 10 do
+				f.place(home.Position, Vector3.new(0, 0, -18))
+				f.step(0.2)
+				local marker = spawned:FindFirstChild("WarningMarker")
+				if marker then
+					return marker
+				end
+			end
+			error("Expected a running late-zone carrier to draw a throw")
 		end
 		function f.destroy()
 			spawned:Destroy()
@@ -9100,6 +9411,114 @@ function persistence.verifyDashRuntime()
 		f.destroy()
 	end
 
+	do
+		local f = fixture(4)
+		local state = State.getState(carrier)
+		local tuneThrow = Throw.tuning
+		local marker = f.beginThrow()
+		local landing = marker.CFrame.Position
+		carry(rival, 1)
+		State.recalcStats(State.getState(rival))
+		State.applyWalkSpeed(rival)
+		movePlayer(rival, landing)
+		local rivalSpeed = rival.Character.Humanoid.WalkSpeed
+		local baseSpeed = state.walkSpeed
+		local humanoid = carrier.Character.Humanoid
+		local eventMultiplier = persistence.eventCatalog.getWalkSpeedMultiplier(State.getActiveEvent())
+		movePlayer(carrier, landing + Vector3.new(0, 2, 12))
+		f.step(tuneThrow.warningSeconds - 0.01)
+		expect(marker.Parent == f.folder, "The server keeps the warning visible until impact")
+		movePlayer(carrier, landing + Vector3.new(0, 2, -12))
+		f.step(0.03)
+		expect(
+			f.folder:FindFirstChild("ThrownObstacle") == nil
+				and marker.Parent == nil
+				and state.carrying ~= nil
+				and state.walkSpeed == baseSpeed
+				and math.abs(humanoid.WalkSpeed - baseSpeed * eventMultiplier * tuneThrow.slowMultiplier) < 0.001
+				and rival.Character.Humanoid.WalkSpeed == rivalSpeed
+				and State.getState(rival).carrying ~= nil,
+			"Server sweep slows only the intended carrier, keeps both Bobas held and preserves validation speed"
+		)
+		state.speedLevel, state.equippedShoe = 3, "GalaxyKicks"
+		State.recalcStats(state)
+		State.applyWalkSpeed(carrier)
+		expect(
+			math.abs(humanoid.WalkSpeed - state.walkSpeed * eventMultiplier * tuneThrow.slowMultiplier) < 0.001,
+			"Changing speed level and shoes during a hit recomputes the slowed speed"
+		)
+		tick(tuneThrow.slowSeconds - 0.001)
+		expect(
+			math.abs(humanoid.WalkSpeed - state.walkSpeed * eventMultiplier * tuneThrow.slowMultiplier) < 0.001,
+			"Slow holds for the tuned duration"
+		)
+		tick(0.002)
+		eventMultiplier = persistence.eventCatalog.getWalkSpeedMultiplier(State.getActiveEvent())
+		expect(
+			math.abs(humanoid.WalkSpeed - state.walkSpeed * eventMultiplier) < 0.001,
+			"Expiry restores speed with the current shoes, level, carry and event"
+		)
+		state.speedLevel, state.equippedShoe = 1, nil
+		State.getState(rival).carrying = nil
+		local nextZone = catalog.Zones[5].id
+		local nextGuard = f.folder[nextZone]
+		local nextHome = nextGuard:GetPivot()
+		local nextCup = catalog.getBobasByZone(nextZone)[1]
+		state.carrying.bobaId = nextCup.id
+		State.recalcStats(state)
+		local function runPastNextGuard()
+			for _ = 1, 11 do
+				nextGuard:PivotTo(nextHome)
+				movePlayer(carrier, nextHome.Position + Vector3.new(0, 0, -18))
+				f.step(0.2)
+				if f.folder:FindFirstChild("WarningMarker") then
+					return true
+				end
+			end
+			return false
+		end
+		reject(runPastNextGuard(), "Another late-zone guard respects the same carry's spent throw")
+		state.carrying = { bobaId = nextCup.id, pickupId = "next-carry", mutation = "Normal" }
+		expect(runPastNextGuard(), "Another late-zone guard can throw on the next carry")
+		movePlayer(carrier, Vector3.zero)
+		f.step(0.05)
+		f.destroy()
+	end
+
+	for _, reason in { "trap", "stun", "target change", "chase end", "bonk", "drop", "death" } do
+		local f = fixture(5)
+		f.beginThrow()
+		if reason == "trap" then
+			f.arm()
+		elseif reason == "stun" then
+			expect(f.swing(f.model:GetPivot().Position, 1, f.now()) == "stunned", "Swing stuns a throwing guard")
+			expect(f.folder:FindFirstChild("WarningMarker") == nil, "Stun cancels immediately")
+		elseif reason == "target change" then
+			carry(rival, 5)
+			movePlayer(rival, f.model:GetPivot().Position + Vector3.new(0, 0, -8))
+			f.step(0.2)
+			State.getState(rival).carrying = nil
+		elseif reason == "chase end" then
+			movePlayer(carrier, Vector3.zero)
+		elseif reason == "bonk" then
+			movePlayer(carrier, f.model:GetPivot().Position)
+			f.step(0.2)
+			expect(State.getState(carrier).carrying == nil, "Contact can still bonk while a throw is pending")
+		elseif reason == "drop" then
+			expect(Runway.dropCarriedBoba(carrier, "manual"), "Drop ends the pending throw's carry")
+		elseif reason == "death" then
+			carrier.Character.Humanoid.Health = 0
+		end
+		f.step(0.05)
+		expect(
+			f.folder:FindFirstChild("WarningMarker") == nil and f.folder:FindFirstChild("ThrownObstacle") == nil,
+			reason .. " cancels the pending throw and clears both visuals"
+		)
+		carrier.Character.Humanoid.Health = 100
+		carrier.Character.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
+		f.destroy()
+	end
+
 	for _, reason in { "target change", "chase end", "bonk", "drop", "deposit", "death", "leave" } do
 		local f = fixture(3)
 		if reason == "death" then
@@ -9112,11 +9531,25 @@ function persistence.verifyDashRuntime()
 			expect(live.carrying ~= nil, "The death case uses a grabbed Boba with a carried visual")
 		end
 		f.enterStumble()
+		local throwFixture
+		if reason == "deposit" or reason == "leave" then
+			throwFixture = fixture(4)
+			throwFixture.beginThrow()
+		end
 		if reason == "target change" then
 			carry(rival, 3)
 			movePlayer(rival, f.model:GetPivot().Position + Vector3.new(0, 0, -13))
 			f.step(0.2)
 			f.clear("Switching to a nearer carrier cancels the old dash")
+			f.model:PivotTo(f.home)
+			movePlayer(rival, f.home.Position + Vector3.new(0, 0, -16))
+			movePlayer(carrier, Vector3.zero)
+			f.step(tune.cooldown + 0.2)
+			expect(
+				f.model:GetAttribute("DashState") == "windup"
+					and f.model:GetAttribute("DashTargetUserId") == rival.UserId,
+				"A dash against the new carrier publishes the new UserId"
+			)
 			State.getState(rival).carrying = nil
 		elseif reason == "chase end" then
 			movePlayer(carrier, Vector3.new(0, 0, 0))
@@ -9161,6 +9594,16 @@ function persistence.verifyDashRuntime()
 		if reason == "death" then
 			carrier.Character.Humanoid.Health = 100
 		end
+		if throwFixture then
+			throwFixture.step(0.05)
+			expect(
+				throwFixture.folder:FindFirstChild("WarningMarker") == nil
+					and throwFixture.folder:FindFirstChild("ThrownObstacle") == nil,
+				reason .. " clears the warning and obstacle on the next Heartbeat"
+			)
+			carrier.Character.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
+			throwFixture.destroy()
+		end
 		f.destroy()
 	end
 	playerService.PlayerRemoving:Fire(rival)
@@ -9170,6 +9613,8 @@ function persistence.verifyDashRuntime()
 	dashAssets:Destroy()
 end
 
+persistence.verifyThrowRules()
+persistence.verifySlowComposition()
 persistence.verifyDashRuntime()
 persistence.verify()
 

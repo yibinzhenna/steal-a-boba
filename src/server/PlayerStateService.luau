@@ -55,6 +55,7 @@ type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type RushHourProvider = () -> (number, boolean)
 
 local states: { [Player]: PlayerState } = {}
+local carrySlows: { [Player]: { carry: Carrying, humanoid: Humanoid, untilTime: number, multiplier: number } } = {}
 local loading: { [Player]: boolean } = {}
 local frozen: { [Player]: boolean } = {}
 local catalog: Catalog
@@ -170,6 +171,7 @@ function PlayerStateService.removePlayer(player: Player)
 	loading[player] = nil
 	frozen[player] = nil
 	states[player] = nil
+	carrySlows[player] = nil
 end
 
 function PlayerStateService.getState(player: Player): PlayerState?
@@ -319,9 +321,42 @@ function PlayerStateService.applyWalkSpeed(player: Player)
 	local state = states[player]
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if state and humanoid then
-		humanoid.WalkSpeed = state.walkSpeed * EventCatalog.getWalkSpeedMultiplier(PlayerStateService.getActiveEvent())
+	local slow = carrySlows[player]
+	local multiplier = 1
+	if
+		slow
+		and (not state or state.carrying ~= slow.carry or humanoid ~= slow.humanoid or os.clock() >= slow.untilTime)
+	then
+		carrySlows[player] = nil
+	elseif slow then
+		multiplier = slow.multiplier
 	end
+	if state and humanoid then
+		humanoid.WalkSpeed = state.walkSpeed
+			* EventCatalog.getWalkSpeedMultiplier(PlayerStateService.getActiveEvent())
+			* multiplier
+	end
+end
+
+function PlayerStateService.slowCarry(player: Player, pickupId: string, multiplier: number, seconds: number)
+	local state = states[player]
+	local carry = state and state.carrying
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not carry or carry.pickupId ~= pickupId or not humanoid or humanoid.Health <= 0 then
+		return
+	end
+
+	-- Keep the derived walk speed used by runway validation independent of temporary slows.
+	local slow = { carry = carry, humanoid = humanoid, untilTime = os.clock() + seconds, multiplier = multiplier }
+	carrySlows[player] = slow
+	PlayerStateService.applyWalkSpeed(player)
+	task.delay(seconds, function()
+		if carrySlows[player] == slow then
+			carrySlows[player] = nil
+			PlayerStateService.applyWalkSpeed(player)
+		end
+	end)
 end
 
 function PlayerStateService.applyAllWalkSpeeds()
