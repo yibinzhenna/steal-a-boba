@@ -55,13 +55,17 @@ local function normalizeIndex(raw: { [any]: any }): Theme.Discoveries
 		group[bobaId] = true
 	end
 
+	local function markKey(key: string)
+		local bobaId, mutationId = string.match(key, "^([^:]+):([^:]+)$")
+		mark(bobaId or key, mutationId or "Normal")
+	end
+
 	for key, value in next, raw do
 		if type(key) == "number" and type(value) == "string" then
-			local bobaId, mutationId = string.match(value, "^([^:]+):([^:]+)$")
-			mark(bobaId or value, mutationId or "Normal")
+			markKey(value)
 		elseif type(key) == "string" then
 			if value == true then
-				mark(key, "Normal")
+				markKey(key)
 			elseif type(value) == "table" then
 				local mutationFirst = Catalog.getMutation(key) ~= nil
 				for innerKey, discovered in next, value do
@@ -77,6 +81,21 @@ local function normalizeIndex(raw: { [any]: any }): Theme.Discoveries
 		end
 	end
 	return result
+end
+
+local function normalizeCompletedIndexSets(raw: { [any]: any }): { string }
+	local positions: { number } = {}
+	for key, value in next, raw do
+		if type(key) == "number" and key >= 1 and key % 1 == 0 and type(value) == "string" then
+			table.insert(positions, key)
+		end
+	end
+	table.sort(positions)
+	local sets: { string } = {}
+	for _, position in positions do
+		table.insert(sets, raw[position])
+	end
+	return sets
 end
 
 local function normalizePedestals(raw: { [any]: any }): { [number]: boolean }
@@ -262,6 +281,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 	local unlockedSlots = rawget(data, "unlockedSlots")
 	local settings = tableField(data, "settings") or {}
 	local event = EventCatalog.getEvent(rawget(data, "activeEvent"))
+	local indexIncomeBonus = rawget(data, "indexIncomeBonus")
 
 	return {
 		cash = numberField(data, "cash", "Cash") or 0,
@@ -277,6 +297,10 @@ local function normalize(payload: unknown): Theme.Snapshot
 		carriedBoba = normalizeBoba(rawget(data, "carrying")),
 		tutorialStep = step,
 		index = normalizeIndex(tableField(data, "index", "discovered", "Index") or {}),
+		completedIndexSets = normalizeCompletedIndexSets(tableField(data, "completedIndexSets") or {}),
+		indexIncomeBonus = if type(indexIncomeBonus) == "number" and indexIncomeBonus == indexIncomeBonus
+			then math.clamp(indexIncomeBonus, 0, 0.5)
+			else 0,
 		baseId = baseId,
 		baseIndex = baseIndex,
 		pedestals = normalizePedestals(pedestals),

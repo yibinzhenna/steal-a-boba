@@ -7,17 +7,45 @@ local palette = Theme.Palette
 
 local mutationOrder = { "Normal", "Gold", "Diamond", "Rainbow", "Galaxy" }
 local milestoneTarget = math.ceil(0.75 * #Catalog.Bobas)
+local SET_BONUS_PERCENT = 10
+
+type ZoneSet = {
+	id: string,
+	bobas: { Catalog.Boba },
+	panel: Frame,
+	title: TextLabel,
+	status: TextLabel,
+}
 
 local IndexModal = {}
 
 function IndexModal.create(parent: Instance)
-	local root, header, content, close = Theme.modal(parent, "Index", palette.index, 630, 372)
+	local root, header, content, close = Theme.modal(parent, "Index", palette.index, 630, 490)
 	local subtitle = Theme.label(header, "", 23)
 	Theme.fitText(subtitle, 23)
 	subtitle.TextXAlignment = Enum.TextXAlignment.Left
 
+	local bonus = Theme.label(content, "Index bonus +0%", 22)
+	bonus.Name = "IndexBonus"
+	bonus.Size = UDim2.new(1, 0, 0, 30)
+
+	local zoneSets: { ZoneSet } = {}
+	for _, zone in Catalog.Zones do
+		local panel = Theme.panel(content, "ZoneSet", zone.color, 10, 3)
+		local title = Theme.label(panel, zone.name, 15)
+		title.Name = "ZoneName"
+		title.TextWrapped = true
+
+		local bobas = Catalog.getBobasByZone(zone.id)
+		local status = Theme.label(panel, string.format("0/%d", #bobas), 16)
+		status.Name = "SetStatus"
+		status.TextWrapped = true
+		table.insert(zoneSets, { id = zone.id, bobas = bobas, panel = panel, title = title, status = status })
+	end
+
 	local search = Theme.searchBox(content)
 	local count = Theme.label(content, "0 / " .. #Catalog.Bobas, 23)
+	count.Name = "DiscoveryCount"
 	count.AnchorPoint = Vector2.new(1, 0)
 
 	local tabs: { TextButton } = {}
@@ -87,20 +115,51 @@ function IndexModal.create(parent: Instance)
 		local phone = Theme.isPhone(root.AbsoluteSize)
 		subtitle.Position = UDim2.fromOffset(if phone then 100 else 126, 0)
 		subtitle.Size = UDim2.new(0, if phone then 92 else 150, 1, 0)
-		search.Position = UDim2.fromOffset(if phone then 0 else 140, if phone then 112 else 2)
+
+		local stacked = root.AbsoluteSize.X < Theme.PhoneWidth
+		local narrow = root.AbsoluteSize.X < 370
+		local columns = if stacked then 1 else #zoneSets
+		local setHeight = if stacked then (if narrow then 44 else 26) else 102
+		local rowStride = setHeight + 6
+		local setsTop = 34
+		local controlsTop = setsTop + math.ceil(#zoneSets / columns) * rowStride
+		for index, set in zoneSets do
+			local column = (index - 1) % columns
+			local row = math.floor((index - 1) / columns)
+			set.panel.Position = UDim2.new(column / columns, 2, 0, setsTop + row * rowStride)
+			set.panel.Size = UDim2.new(1 / columns, -8, 0, setHeight)
+			if stacked then
+				local statusWidth = if narrow then 124 else 168
+				set.title.Position = UDim2.fromOffset(6, 0)
+				set.title.Size = UDim2.new(1, -statusWidth - 18, 1, 0)
+				set.title.TextXAlignment = Enum.TextXAlignment.Left
+				set.status.Position = UDim2.new(1, -statusWidth - 6, 0, 0)
+				set.status.Size = UDim2.new(0, statusWidth, 1, 0)
+				set.status.TextXAlignment = Enum.TextXAlignment.Right
+			else
+				set.title.Position = UDim2.fromOffset(4, 2)
+				set.title.Size = UDim2.new(1, -8, 0, 38)
+				set.title.TextXAlignment = Enum.TextXAlignment.Center
+				set.status.Position = UDim2.fromOffset(4, 40)
+				set.status.Size = UDim2.new(1, -8, 0, 60)
+				set.status.TextXAlignment = Enum.TextXAlignment.Center
+			end
+		end
+		search.Position = UDim2.fromOffset(if phone then 0 else 140, controlsTop + (if phone then 112 else 2))
 		search.Size = UDim2.new(1, if phone then -85 else -249, 0, 52)
-		count.Position = UDim2.new(1, 0, 0, if phone then 112 else 0)
+		count.Position = UDim2.new(1, 0, 0, controlsTop + (if phone then 112 else 0))
 		count.Size = UDim2.fromOffset(if phone then 78 else 102, 48)
 		for index, tab in tabs do
 			if phone then
-				tab.Position = UDim2.new(((index - 1) % 3) / 3, 2, 0, 2 + math.floor((index - 1) / 3) * 54)
+				tab.Position =
+					UDim2.new(((index - 1) % 3) / 3, 2, 0, controlsTop + 2 + math.floor((index - 1) / 3) * 54)
 				tab.Size = UDim2.new(1 / 3, -8, 0, 48)
 			else
-				tab.Position = UDim2.fromOffset(1, 2 + (index - 1) * 56)
-				tab.Size = UDim2.fromOffset(122, 51)
+				tab.Position = UDim2.fromOffset(1, controlsTop + 2 + (index - 1) * 49)
+				tab.Size = UDim2.fromOffset(122, 48)
 			end
 		end
-		grid.Position = UDim2.fromOffset(if phone then 0 else 136, if phone then 211 else 61)
+		grid.Position = UDim2.fromOffset(if phone then 0 else 136, controlsTop + (if phone then 211 else 102))
 		grid.Size = UDim2.new(
 			1,
 			if phone then 0 else -136,
@@ -109,12 +168,37 @@ function IndexModal.create(parent: Instance)
 		)
 		grid.ScrollingEnabled = not phone
 		layout.CellSize = if phone then UDim2.new(0.5, -9, 0, 90) else UDim2.new(1 / 3, -9, 0, 90)
-		track.Position = UDim2.fromOffset(if phone then 0 else 140, if phone then 170 else 246)
+		track.Position = UDim2.fromOffset(if phone then 0 else 140, controlsTop + (if phone then 170 else 61))
 		track.Size = UDim2.new(1, if phone then 0 else -140, 0, 34)
 	end
 	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
 	local selected = 1
 	local discoveries: Theme.Discoveries = {}
+	local function updateSets(snapshot: Theme.Snapshot)
+		bonus.Text = string.format("Index bonus +%d%%", math.round(snapshot.indexIncomeBonus * 100))
+		local completed: { [string]: boolean } = {}
+		for _, zoneId in snapshot.completedIndexSets do
+			completed[zoneId] = true
+		end
+		for _, set in zoneSets do
+			if completed[set.id] then
+				set.status.Text = string.format("SET COMPLETE +%d%%", SET_BONUS_PERCENT)
+			else
+				local discovered = 0
+				for _, boba in set.bobas do
+					for _, mutation in Catalog.Mutations do
+						local known = discoveries[mutation.id]
+						if known and known[boba.id] then
+							discovered += 1
+							break
+						end
+					end
+				end
+				set.status.Text = string.format("%d/%d", discovered, #set.bobas)
+			end
+		end
+	end
+
 	local function render(retryPreviews: boolean)
 		local mutationId = mutationOrder[selected]
 		local known = discoveries[mutationId] or {}
@@ -162,7 +246,7 @@ function IndexModal.create(parent: Instance)
 		local progress = math.min(discovered, milestoneTarget)
 		fill.Size = UDim2.fromScale(progress / milestoneTarget, 1)
 		fill.BackgroundColor3 = subtitle.TextColor3
-		milestone.Text = "Collect 75% " .. mutationId .. string.format(" Bobas  (%d / %d)", progress, milestoneTarget)
+		milestone.Text = string.format("%s collection to 75%%  (%d / %d)", mutationId, progress, milestoneTarget)
 		for index, stroke in tabStrokes do
 			stroke.Enabled = index == selected
 		end
@@ -191,6 +275,7 @@ function IndexModal.create(parent: Instance)
 		close = close,
 		update = function(snapshot: Theme.Snapshot)
 			discoveries = snapshot.index
+			updateSets(snapshot)
 			render(true)
 		end,
 	}
