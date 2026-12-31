@@ -174,12 +174,12 @@ local SpeedLevels: { SpeedLevel } = {
 local RebirthTiers: { RebirthTier } = {
 	{ tier = 0, requiredCash = 0, cashMultiplier = 1 },
 	{ tier = 1, requiredCash = 75000, cashMultiplier = 1.5 },
-	{ tier = 2, requiredCash = 250000, cashMultiplier = 2 },
-	{ tier = 3, requiredCash = 750000, cashMultiplier = 3 },
-	{ tier = 4, requiredCash = 2000000, cashMultiplier = 4.5 },
-	{ tier = 5, requiredCash = 5500000, cashMultiplier = 6.5 },
-	{ tier = 6, requiredCash = 15000000, cashMultiplier = 9.5 },
-	{ tier = 7, requiredCash = 40000000, cashMultiplier = 14 },
+	{ tier = 2, requiredCash = 1200000, cashMultiplier = 2 },
+	{ tier = 3, requiredCash = 7500000, cashMultiplier = 3 },
+	{ tier = 4, requiredCash = 17000000, cashMultiplier = 4.5 },
+	{ tier = 5, requiredCash = 28000000, cashMultiplier = 6.5 },
+	{ tier = 6, requiredCash = 48000000, cashMultiplier = 9.5 },
+	{ tier = 7, requiredCash = 82000000, cashMultiplier = 14 },
 }
 
 local zonesById: { [string]: Zone } = {}

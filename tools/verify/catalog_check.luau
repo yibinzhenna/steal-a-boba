@@ -180,9 +180,9 @@ local function validateCatalog(catalog: any)
 		lastCost, lastSpeed = speed.cost, speed.walkSpeed
 	end
 
-	local rebirthCosts = { 0, 75000, 250000, 750000, 2000000, 5500000, 15000000, 40000000 }
 	local multipliers = { 1, 1.5, 2, 3, 4.5, 6.5, 9.5, 14 }
-	assert(#catalog.RebirthTiers == #rebirthCosts, "Expected eight rebirth tiers")
+	assert(#catalog.RebirthTiers == #multipliers, "Expected eight rebirth tiers")
+	assert(catalog.RebirthTiers[1].requiredCash == 0, "Starter rebirth tier must be free")
 	local lastRequirement, lastMultiplier = -1, 0
 	for index, rebirth in catalog.RebirthTiers do
 		local requirement = rebirth.requiredCash
@@ -192,10 +192,7 @@ local function validateCatalog(catalog: any)
 			rebirth.cashMultiplier > lastMultiplier and rebirth.cashMultiplier < math.huge,
 			"Rebirth multipliers must increase"
 		)
-		assert(
-			requirement == rebirthCosts[index] and rebirth.cashMultiplier == multipliers[index],
-			"Wrong rebirth balance"
-		)
+		assert(rebirth.cashMultiplier == multipliers[index], "Wrong rebirth multiplier")
 		lastRequirement, lastMultiplier = requirement, rebirth.cashMultiplier
 	end
 end
