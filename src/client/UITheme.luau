@@ -16,7 +16,10 @@ export type SettingKey = "cameraShake" | "gearVisible"
 export type Settings = { cameraShake: boolean, gearVisible: boolean }
 export type SettingPayload = { key: SettingKey, value: boolean }
 
+export type OfflineEarnings = { secondsAway: number, amount: number }
+
 export type Snapshot = {
+	offlineEarnings: OfflineEarnings?,
 	cash: number,
 	cashPerSecond: number,
 	isRushHour: boolean,

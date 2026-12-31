@@ -11,6 +11,7 @@ local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local Theme = require(script.UITheme)
 local HUDController = require(script.HUDController)
+local WelcomeBackPopup = require(script.WelcomeBackPopup)
 local BoothPrompts = require(script.BoothPrompts)
 local TutorialArrows = require(script.TutorialArrows)
 local HeistUrgency = require(script.HeistUrgency)
@@ -39,6 +40,21 @@ local function tableField(data: { [string]: any }, ...: string): { [any]: any }?
 	return matchingField(data, function(value)
 		return type(value) == "table"
 	end, ...)
+end
+
+local function normalizeOfflineEarnings(data: { [string]: any }): Theme.OfflineEarnings?
+	local offline = tableField(data, "offlineEarnings")
+	if not offline then
+		return nil
+	end
+	local secondsAway = numberField(offline, "secondsAway")
+	local amount = numberField(offline, "amount")
+	-- Finite secondsAway outside 0..28800 drops the whole offlineEarnings field without clamping.
+	if not secondsAway or secondsAway > 28800 or not amount or amount <= 0 then
+		return nil
+	end
+	-- Keep the server's exact values, including both endpoints of the time range.
+	return { secondsAway = secondsAway, amount = amount }
 end
 
 local function normalizeIndex(raw: { [any]: any }): Theme.Discoveries
@@ -284,6 +300,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 	local indexIncomeBonus = rawget(data, "indexIncomeBonus")
 
 	return {
+		offlineEarnings = normalizeOfflineEarnings(data),
 		cash = numberField(data, "cash", "Cash") or 0,
 		cashPerSecond = numberField(data, "cashPerSecond", "incomePerSecond", "CashPerSecond") or 0,
 		isRushHour = rawget(data, "isRushHour") == true,
@@ -398,8 +415,9 @@ local urgency = HeistUrgency.start(function(pixels)
 		setChaseClearance(pixels)
 	end
 end)
+local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
 local hud = HUDController.start({
-	playerGui = player:WaitForChild("PlayerGui") :: PlayerGui,
+	playerGui = playerGui,
 	initial = normalize(nil),
 	isInSafeZone = function()
 		local character = player.Character
@@ -488,6 +506,7 @@ local hud = HUDController.start({
 		end
 	end,
 })
+local welcomeBack = WelcomeBackPopup.start(playerGui)
 setChaseClearance = hud.setChaseClearance
 local shakeChanged = player:GetAttributeChangedSignal("CameraShakeEnabled"):Connect(function()
 	hud.setShakeEnabled(isShakeEnabled())
@@ -526,6 +545,7 @@ local function bindRemote(remote: Instance)
 			local snapshot = normalize(payload)
 			weather.update(snapshot.activeEvent)
 			hud.update(snapshot)
+			welcomeBack.update(snapshot)
 			arrows.update(snapshot)
 			urgency.update(snapshot)
 		end)
@@ -645,6 +665,7 @@ script.Destroying:Connect(function()
 	sound.destroy()
 	stopCollectSigns()
 	setChaseClearance = nil
+	welcomeBack.destroy()
 	hud.destroy()
 	folderAdded:Disconnect()
 	folderRemoved:Disconnect()
