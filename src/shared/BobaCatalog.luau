@@ -175,11 +175,11 @@ local RebirthTiers: { RebirthTier } = {
 	{ tier = 0, requiredCash = 0, cashMultiplier = 1 },
 	{ tier = 1, requiredCash = 75000, cashMultiplier = 1.5 },
 	{ tier = 2, requiredCash = 1200000, cashMultiplier = 2 },
-	{ tier = 3, requiredCash = 7500000, cashMultiplier = 3 },
-	{ tier = 4, requiredCash = 17000000, cashMultiplier = 4.5 },
-	{ tier = 5, requiredCash = 28000000, cashMultiplier = 6.5 },
-	{ tier = 6, requiredCash = 48000000, cashMultiplier = 9.5 },
-	{ tier = 7, requiredCash = 82000000, cashMultiplier = 14 },
+	{ tier = 3, requiredCash = 6750000, cashMultiplier = 3 },
+	{ tier = 4, requiredCash = 15500000, cashMultiplier = 4.5 },
+	{ tier = 5, requiredCash = 27500000, cashMultiplier = 6.5 },
+	{ tier = 6, requiredCash = 47000000, cashMultiplier = 9.5 },
+	{ tier = 7, requiredCash = 80000000, cashMultiplier = 14 },
 }
 
 local zonesById: { [string]: Zone } = {}

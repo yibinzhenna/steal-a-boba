@@ -9469,7 +9469,7 @@ end
 persistence.verifyRebirth()
 
 do
-	-- Deterministic pacing model for a solo player on the AssetFallback layout.
+	-- Deterministic solo pacing on the uniform runway from difficulty-queue.md (place v21/v22).
 	type Cup = { baseIncome: number, xp: number }
 	type Cafe = {
 		cash: number,
@@ -9479,20 +9479,34 @@ do
 		unlockedZone: number,
 		cups: { Cup },
 	}
-	type ZoneRun = { baseIncome: number, holdSeconds: number, returnSecondsPerStud: number, runwayDistance: number }
+	type ZoneRun = {
+		baseIncome: number,
+		holdSeconds: number,
+		returnSecondsPerStud: number,
+		padZ: number,
+		runwayDistance: number,
+	}
 
 	local levels = persistence.levels
 	local shoes = env.require(engine.ReplicatedStorage.Shared.GearCatalog).getShoes()
+	local zoneLength, nestX, padOffset, wallInset = 176, 32, 12.96, 10
+	-- Approximate the fixture's 46 studs of plaza depth and a 38-stud lateral approach.
+	local plazaDistance, turnaroundSeconds = 60, 3
 	local zoneRuns: { ZoneRun } = {}
 	-- RunwayService's normal spawn weights. Average income and return time
 	-- separately so slow carries contribute their full share of travel time.
 	local mutationWeights = { Normal = 88, Gold = 8, Diamond = 3, Rainbow = 0.9, Galaxy = 0.1 }
 	for _, zone in catalog.Zones do
+		local padZ = (zone.index - 0.5) * zoneLength - padOffset
+		-- Average the two near-pad diagonals from (0, 0). Alternating nest sides mirror the X distances.
+		local innerDistance = math.sqrt(padZ ^ 2 + (nestX - padOffset) ^ 2)
+		local outerDistance = math.sqrt(padZ ^ 2 + (nestX + padOffset) ^ 2)
 		local run = {
 			baseIncome = 0,
 			holdSeconds = 0,
 			returnSecondsPerStud = 0,
-			runwayDistance = (zone.index - 0.5) * 48,
+			padZ = padZ,
+			runwayDistance = (innerDistance + outerDistance) / 2,
 		}
 		local totalWeight = 0
 		for _, boba in catalog.getBobasByZone(zone.id) do
@@ -9553,8 +9567,8 @@ do
 
 	local function checkChase(zoneIndex: number, speed: number)
 		local zone, run = catalog.Zones[zoneIndex], zoneRuns[zoneIndex]
-		-- Centerline chase from the grab to the boundary. Apply the sleeping
-		-- Bobarista's 0.4 s wake delay (BaristaAIService); ignore special attacks.
+		-- Compare the guard's travel after the 0.4 s wake delay with the carrier's
+		-- travel from the grab to Z 0 along the same path. Ignore special attacks.
 		local returnSeconds = run.runwayDistance * run.returnSecondsPerStud / speed
 		local chaseDistance = zone.chaseSpeed * math.max(0, returnSeconds - 0.4)
 		assert(chaseDistance < run.runwayDistance, "Typical return outrun by " .. zone.name .. " at speed " .. speed)
@@ -9640,14 +9654,23 @@ do
 	local cafe: Cafe =
 		{ cash = 0, speedLevel = 1, shoeMultiplier = 1, seats = catalog.StartingSlots, unlockedZone = 1, cups = {} }
 	local previousMinutes, previousSafeZone = 0, 0
-	local outsideRunwayDistance, turnaroundSeconds = 43, 3
 	local starterGoal = catalog.SpeedLevels[8]
 	assert(
 		starterGoal.requiredRebirth == 0
 			and starterGoal.walkSpeed * bestShoeMultiplier(0) >= catalog.Zones[3].recommendedSpeed,
 		"Tier 0 must reach zone 3's recommended speed with Speed Lv 8 and ungated shoes"
 	)
+	for zoneIndex = 1, 3 do
+		checkChase(zoneIndex, catalog.Zones[zoneIndex].recommendedSpeed)
+	end
 	print("Rebirth pacing (first-minute income is the kept cups' average $/s)")
+	print("Place v21/v22 runway from Z 0 to 880, five 176-stud zones. Average of both near-pad routes from X 0.")
+	print("Nests at X ±32. Near pads at X ±19.04 or ±44.96, Z 75.04/251.04/427.04/603.04/779.04.")
+	print("Plaza walk is 60 studs each way at unencumbered speed (46 Z, ~38 X). Return on the runway at carry speed.")
+	print("The chase starts after a 0.4 s wake delay and ends at Z 0. Deposit and turnaround take 3 s.")
+	print("Buy walls at Z 186/362/538/714 on the outbound leg. The purchase adds no detour or delay.")
+	print("Solo, clear weather, weighted cups and mutations, no effects or special attacks.")
+	print("Both cups count toward the index at zone unlock. Placed cups gain 1 XP/s. Rebirth keeps three cups with XP.")
 	print("Tier | Next | Minutes | Max speed | Safe zone at cap | Zone run | Before $/s | First minute $/s | Kept")
 	for index, tier in catalog.RebirthTiers do
 		local speedCap = tierSpeedCap(tier.tier)
@@ -9671,14 +9694,28 @@ do
 		local elapsed, highestRun = 0, 0
 		while cafe.cash < nextTier.requiredCash do
 			assert(elapsed < 60 * 60, "Rebirth pacing exceeded one hour at tier " .. tier.tier)
+			local zoneAtDeparture = cafe.unlockedZone
 			spendCash(cafe, tier.tier, tier.cashMultiplier, nextTier.requiredCash)
+			local plannedZone = cafe.unlockedZone
 			local speed = walkSpeed(cafe)
-			local zoneIndex = highestRecommendedZone(speed, cafe.unlockedZone)
+			local zoneIndex = highestRecommendedZone(speed, plannedZone)
 			local run = zoneRuns[zoneIndex]
 			checkChase(zoneIndex, speed)
-			local distance = outsideRunwayDistance + run.runwayDistance
-			local tripSeconds = distance / speed + run.holdSeconds + distance * run.returnSecondsPerStud / speed
-			local earnings = accrue(cafe, tier.cashMultiplier, tripSeconds)
+			local outboundSeconds = (plazaDistance + run.runwayDistance) / speed
+			local returnSeconds = (plazaDistance + run.runwayDistance * run.returnSecondsPerStud) / speed
+			local tripSeconds = outboundSeconds + run.holdSeconds + returnSeconds
+			-- The wall cost was reserved by the spending policy. Apply each unlock and its
+			-- index bonus when the straight outbound route crosses the wall's leading edge.
+			cafe.unlockedZone = zoneAtDeparture
+			local earnings, walkedSeconds = 0, 0
+			for wallZone = zoneAtDeparture + 1, plannedZone do
+				local wallZ = (wallZone - 1) * zoneLength + wallInset
+				local wallSeconds = (plazaDistance + run.runwayDistance * wallZ / run.padZ) / speed
+				earnings += accrue(cafe, tier.cashMultiplier, wallSeconds - walkedSeconds)
+				cafe.unlockedZone = wallZone
+				walkedSeconds = wallSeconds
+			end
+			earnings += accrue(cafe, tier.cashMultiplier, tripSeconds - walkedSeconds)
 			deposit(cafe, run.baseIncome)
 			-- Collect after each return. Keeping the fractional pending remainder
 			-- in this balance gives the same affordability for whole-dollar prices.
