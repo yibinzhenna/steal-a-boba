@@ -47,7 +47,10 @@ function ShopModal.create(parent: Instance, requestUpgrade: () -> ())
 			)
 		end
 		comparison.Text = speedText
-		button.Text = if nextLevel then "Upgrade " .. Theme.money(nextLevel.cost) else "MAX"
+		button.Text = if not nextLevel
+			then "MAX"
+			elseif nextLevel.requiredRebirth > snapshot.rebirthTier then "Rebirth " .. nextLevel.requiredRebirth
+			else "Upgrade " .. Theme.money(nextLevel.cost)
 		button.Interactable = nextLevel ~= nil
 		button.BackgroundColor3 = if nextLevel and snapshot.cash >= nextLevel.cost then palette.shop else palette.muted
 	end

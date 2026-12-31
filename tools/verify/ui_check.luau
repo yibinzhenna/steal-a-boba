@@ -308,9 +308,8 @@ local function validate(sources: Sources)
 	for _, fragment in
 		{
 			'"REBIRTH"',
-			"[WARNING]",
-			"requiredCash",
-			"rebirthRequiredBobas",
+			"snapshot.rebirthPreview",
+			"Catalog.getRebirthTier(snapshot.rebirthTier)",
 			"Theme.progress",
 			"math.clamp",
 			"canRebirth",
@@ -583,8 +582,8 @@ assert(
 )
 assert(next(empty.index) == nil and empty.baseId == nil and empty.baseIndex == nil, "incorrect optional state defaults")
 assert(
-	empty.ownedGear.BobaStrawBat and empty.ownedGear.TapiocaTrap and empty.rebirthRequiredBobas == nil,
-	"incorrect default gear or rebirth requirements"
+	empty.ownedGear.BobaStrawBat and empty.ownedGear.TapiocaTrap and empty.rebirthPreview == nil,
+	"incorrect default gear or rebirth preview"
 )
 assert(normalize(true).walkSpeed == 16 and normalize("wrong").cash == 0, "non-table snapshots must use defaults")
 
@@ -598,7 +597,6 @@ local aliases = normalize({
 	carryingBoba = {},
 	baseName = "Base_6",
 	gear = { "TapiocaTrap", "UnknownGear" },
-	rebirthRequiredBobas = { "classic_milk_tea", 1, "unknown", "classic_milk_tea" },
 	discovered = {
 		classic_milk_tea = true,
 		matcha_latte = { Gold = true, Diamond = false },
@@ -617,10 +615,6 @@ assert(aliases.baseIndex == 6, "base name did not resolve")
 assert(
 	aliases.ownedGear.TapiocaTrap and not aliases.ownedGear.BobaStrawBat and aliases.ownedGear.UnknownGear == nil,
 	"gear array did not normalize"
-)
-assert(
-	#aliases.rebirthRequiredBobas == 1 and aliases.rebirthRequiredBobas[1] == "classic_milk_tea",
-	"required Bobas did not filter and deduplicate"
 )
 assert(
 	aliases.index.Normal.classic_milk_tea and aliases.index.Gold.matcha_latte and aliases.index.Galaxy.taro_pearl,
@@ -1157,7 +1151,7 @@ local function checkModalGeometry(body: any, bounds: any, touch: boolean, phone:
 			and content.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
 		"all modals need vertically scrolling content"
 	)
-	if body.Parent.Name ~= "GEAR SHOPModal" then
+	if body.Parent.Name ~= "GEAR SHOPModal" and body.Parent.Name ~= "REBIRTHModal" then
 		assert(content.CanvasSize == roblox.UDim2.fromOffset(0, 0), "modal content must size its canvas automatically")
 	end
 	if touch then
@@ -1477,7 +1471,7 @@ local function startHUD(
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
 	local soundEnabled = true
-	local requests = { upgrades = 0, sells = {}, shakes = {}, gear = {}, inventory = {} }
+	local requests = { upgrades = 0, rebirths = 0, sells = {}, shakes = {}, gear = {}, inventory = {} }
 	local deps: { [string]: any } = {
 		playerGui = playerGui,
 		initial = empty,
@@ -1487,7 +1481,9 @@ local function startHUD(
 		requestUpgrade = function()
 			requests.upgrades += 1
 		end,
-		requestRebirth = function() end,
+		requestRebirth = function()
+			requests.rebirths += 1
+		end,
 		requestBuyGear = function(payload)
 			table.insert(requests.gear, { remote = "BuyGear", payload = payload })
 		end,
@@ -2404,33 +2400,6 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	query(track, "Text", string.format("Gold collection to 75%%  (%d / %d)", target, target))
 	assert(fill.Size.X.Scale == 1, "Index milestone should stay full after completion")
 
-	hud.update(empty)
-	query(menu, "Text", "Rebirth").Activated:Fire()
-	local body = query(query(modals, "Name", "REBIRTHModal"), "Name", "Body")
-	local content = query(body, "Name", "Content")
-	local available = rect(content, rect(body, area))
-	local cta = query(content, "Text", "Rebirth")
-	local progress = rect(query(content, "Name", "Progress"), available)
-	local gap = rect(cta, available).y - (progress.y + progress.height)
-	local row = query(content, "Name", "RequiredBobas")
-	assert(not row.Visible and gap > 0 and gap <= 12, "Rebirth cash-only spacing")
-	assert(not cta.Interactable, "Rebirth must start disabled with zero cash")
-	local requiredCash = catalog.getRebirthTier(1).requiredCash
-	hud.update(normalize({ cash = requiredCash }))
-	assert(cta.Interactable, "Rebirth should enable once the cash requirement is met")
-	hud.update(normalize({ cash = requiredCash, rebirthRequiredBobas = { "classic_milk_tea" } }))
-	available = rect(content, rect(body, area))
-	local rowRect = rect(row, available)
-	assert(row.Visible and rowRect.y + rowRect.height < rect(cta, available).y, "Rebirth row overlaps the CTA")
-	assert(not cta.Interactable, "Rebirth must stay disabled while required Bobas are missing")
-	hud.update(normalize({ rebirthLevel = 1, rebirthTier = 0, cash = requiredCash }))
-	local tierTwo = catalog.getRebirthTier(2)
-	assert(not cta.Interactable, "Rebirth tier 2 must require more cash than tier 1")
-	query(query(content, "Name", "Tier"), "Text", "Tier 2")
-	query(query(content, "Name", "Progress"), "Text", "$75K / $1.2M")
-	hud.update(normalize({ rebirthLevel = 1, cash = tierTwo.requiredCash }))
-	assert(cta.Interactable, "Rebirth tier 2 must enable at its cash requirement")
-
 	local speedRoot = query(modals, "Name", speedShopTitle .. "Modal")
 	local speedBody = query(speedRoot, "Name", "Body")
 	local speedHeader = query(speedBody, "Name", "Header")
@@ -2490,7 +2459,8 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 			and gearContent.ScrollingDirection == roblox.Enum.ScrollingDirection.Y,
 		"GearShop must scroll vertically to fit its cards"
 	)
-	hud.update(normalize({ cash = 500000, trapCharges = 2, ownedGear = { BobaStrawBat = true, TapiocaTrap = false } }))
+	local ownedHitGear = { BobaStrawBat = true, TapiocaTrap = false }
+	hud.update(normalize({ cash = 500000, rebirthLevel = 3, trapCharges = 2, ownedGear = ownedHitGear }))
 	local batCard = query(gearContent, "Name", "BobaStrawBat")
 	local trapCard = query(gearContent, "Name", "TapiocaTrap")
 	for _, hit in
@@ -2620,7 +2590,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		trapButton.Text == "Buy $250" and trapButton.BackgroundColor3 == theme.Palette.muted and trapCount.Text == "0/3",
 		"Unaffordable trap charges retain their price and look dimmed"
 	)
-	hud.update(normalize({ cash = 500000, trapCharges = 3 }))
+	hud.update(normalize({ cash = 500000, rebirthLevel = 3, trapCharges = 3 }))
 	assert(trapButton.Text == "FULL" and trapCount.Text == "3/3", "Trap card shows FULL at the cap")
 	local beforeFullClick = #requests.gear
 	trapButton.Activated:Fire()
@@ -2697,7 +2667,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	query(speedUpgrade, "Text", "Speed Level 2")
 	query(speedUpgrade, "Text", "Speed 18 → 20")
 	assert(tostring(upgrade.Text) == "Upgrade $900", "SpeedShop must update the Cash cost")
-	hud.update(normalize({ speedLevel = 14, equippedShoe = "BobaBlitz", walkSpeed = 35 * 1.7 }))
+	hud.update(normalize({ speedLevel = 14, rebirthLevel = 4, equippedShoe = "BobaBlitz", walkSpeed = 35 * 1.7 }))
 	query(speedUpgrade, "Text", "Speed Level 14")
 	assert(tostring(upgrade.Text) == "Upgrade $300K" and upgrade.Interactable, "level 14 can upgrade")
 	hud.update(normalize({ speedLevel = 15, equippedShoe = "BobaBlitz", walkSpeed = 61.2 }))
@@ -6004,6 +5974,269 @@ local function checkRebirthNormalization(clientSources: Sources)
 	end
 end
 
+local function rebirthBoba(uid: number)
+	return { uid = uid, bobaId = "classic_milk_tea", mutation = "Gold", effect = "Fizzy", level = 4, income = 123 }
+end
+
+local function rebirthOffer()
+	return {
+		cost = 9876,
+		nextTier = {
+			tier = 1,
+			cashMultiplier = 2.75,
+			unlockedSpeedLevels = { 12, 15 },
+			unlockedShoes = { "CometKicks" },
+		},
+		keptBobas = { rebirthBoba(12), rebirthBoba(7), rebirthBoba(9) },
+		resets = { "cash", "pendingCash", "speedLevel", "otherBobas" },
+	}
+end
+
+local function checkRebirthPreviewNormalization(clientSources: Sources)
+	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
+	local function preview(raw: any)
+		return normalizeSnapshot({ rebirthPreview = raw }).rebirthPreview
+	end
+	assert(preview(nil) == nil and preview(false) == nil and preview("max") == nil, "invalid preview container")
+	local offer = rebirthOffer()
+	local valid = preview(offer)
+	assert(
+		valid.cost == 9876
+			and valid.nextTier.tier == 1
+			and valid.nextTier.cashMultiplier == 2.75
+			and not valid.unavailable,
+		"valid offer data"
+	)
+	assert(valid.keptBobas[1].effect == "Fizzy", "valid kept effect")
+	local max = preview({ keptBobas = offer.keptBobas, resets = offer.resets })
+	assert(
+		not max.unavailable and max.cost == nil and max.nextTier == nil and #max.keptBobas == 3 and #max.resets == 4,
+		"valid max preview"
+	)
+	for _, bad in { -1, 0 / 0, math.huge, -math.huge, "1", false } do
+		local badOffer = preview({ cost = bad })
+		assert(badOffer.cost == nil and badOffer.unavailable, "bad cost must be unavailable")
+		badOffer = preview({ cost = 0, nextTier = { tier = 1, cashMultiplier = bad } })
+		assert(badOffer.nextTier == nil and badOffer.unavailable, "bad multiplier must be unavailable")
+		badOffer = preview({ cost = 0, nextTier = { tier = bad, cashMultiplier = 2 } })
+		assert(badOffer.nextTier == nil and badOffer.unavailable, "bad tier must be unavailable")
+	end
+	for _, badTier in
+		{
+			false,
+			{},
+			{ tier = 1.5, cashMultiplier = 2 },
+			{ tier = 8, cashMultiplier = 2 },
+			{ tier = 1, cashMultiplier = 0 },
+		}
+	do
+		local badOffer = preview({ cost = 0, nextTier = badTier })
+		assert(badOffer.nextTier == nil and badOffer.unavailable, "bad tier must be unavailable")
+	end
+	assert(
+		preview({ cost = 0 }).unavailable and preview({ nextTier = offer.nextTier }).unavailable,
+		"partial offer must be unavailable"
+	)
+	offer.nextTier.unlockedSpeedLevels = { 12, 0 / 0, math.huge, -math.huge, -1, 0, 2.5, "9", 15 }
+	offer.nextTier.unlockedShoes = { "CometKicks", "TapiocaTrap", 9, "unknown", "Sneakers" }
+	offer.resets = { "speedLevel", 4, false, "futureFlag" }
+	local validBoba = rebirthBoba(44)
+	validBoba.effect = "UnknownEffect"
+	offer.keptBobas = { false, validBoba, rebirthBoba(44) }
+	for key, badValues in
+		{
+			uid = { 0, -1, 1.5, 2 ^ 53, 0 / 0, math.huge, -math.huge, "9" },
+			bobaId = { "unknown", 1 },
+			mutation = { "unknown", false },
+			level = { 0, 1.5, bobaLevels.MaxLevel + 1, 0 / 0, math.huge, -math.huge, "4" },
+			income = { -1, 0 / 0, math.huge, -math.huge, "4" },
+		}
+	do
+		for _, bad in badValues do
+			local entry = rebirthBoba(100)
+			entry[key] = bad
+			table.insert(offer.keptBobas, entry)
+		end
+	end
+	for _, uid in { 12, 5, 4 } do
+		table.insert(offer.keptBobas, rebirthBoba(uid))
+	end
+	local filtered = preview(offer)
+	local bobas = filtered.keptBobas
+	assert(
+		#bobas == 3 and bobas[1].uid == 44 and bobas[2].uid == 12 and bobas[3].uid == 5,
+		"kept Bobas must filter in server order"
+	)
+	assert(
+		bobas[1].effect == nil and bobas[1].level == 4 and bobas[1].income == 123,
+		"kept details must filter invalid effects"
+	)
+	assert(table.concat(filtered.nextTier.unlockedSpeedLevels, ",") == "12,15", "filter speed unlocks")
+	assert(table.concat(filtered.nextTier.unlockedShoes, ",") == "CometKicks,Sneakers", "filter shoe unlocks")
+	assert(table.concat(filtered.resets, ",") == "speedLevel,futureFlag", "filter reset keys")
+end
+
+local function checkRebirthUI(clientSources: Sources, width: number?, height: number?)
+	local w, h = width or 375, height or 667
+	local hud, gui, _, _, _, _, requests = startHUD(clientSources, w, h)
+	local area, _, touch = screenAreas(w, h)
+	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
+	local modals = query(gui, "Name", "Modals")
+	local root = query(modals, "Name", "REBIRTHModal")
+	local body = query(root, "Name", "Body")
+	local content = query(body, "Name", "Content")
+	local cta = query(content, "Text", "Rebirth")
+	query(query(gui, "Name", "MenuArea"), "Text", "Rebirth").Activated:Fire()
+	assert(root.Visible, "Rebirth menu must open")
+	local function visibleText(parent: any, value: string): any
+		local label = query(parent, "Text", value)
+		assert(label.Visible, "must show " .. value)
+		return label
+	end
+	local function unavailable(raw: any)
+		hud.update(normalizeSnapshot({ cash = 100000, rebirthPreview = raw }))
+		visibleText(content, "Rebirth preview unavailable.")
+		assert(not cta.Interactable and not cta.Visible, "unavailable offer must disable rebirth")
+		cta.Activated:Fire()
+	end
+	unavailable(nil)
+	unavailable({ cost = 0 / 0, nextTier = false })
+	unavailable({ cost = 0 })
+	assert(requests.rebirths == 0, "unavailable offer must not request rebirth")
+
+	local offer = rebirthOffer()
+	local function update(cash: number, carrying: boolean?)
+		hud.update(normalizeSnapshot({ cash = cash, carrying = carrying, rebirthPreview = offer }))
+	end
+	update(5000)
+	visibleText(content, "Current: Rebirth 0 · 1x income")
+	visibleText(content, "Rebirth 1 unlocks 2.75x income")
+	local speeds = visibleText(content, "Speed Lv 12, 15")
+	local shoeUnlock = visibleText(content, "Comet Kicks")
+	local resets = visibleText(content, "Resets\nCash\nPending cash\nSpeed level (back to 1)\nAll other Bobas")
+	visibleText(content, "Bobas kept (level and XP)")
+	visibleText(content, "You keep: shoes, gear, trap charges, Index, seats and coin walls.")
+	visibleText(content, "Need $4.9K more")
+	local progress = query(content, "Name", "Progress")
+	local fill = query(progress, "Name", "Fill")
+	visibleText(progress, "$5K / $9.9K")
+	assert(math.abs(fill.Size.X.Scale - 5000 / 9876) < 1e-6, "cash progress must use preview cost")
+	assert(cta.Visible and not cta.Interactable, "cash shortfall must disable rebirth")
+	cta.Activated:Fire()
+	update(9876, true)
+	visibleText(content, "Place or drop the Boba first.")
+	assert(not cta.Interactable, "carrying must disable rebirth")
+	cta.Activated:Fire()
+	assert(requests.rebirths == 0, "blocked Rebirth action must not request")
+	update(9877)
+	assert(cta.Interactable and fill.Size.X.Scale == 1, "affordable Rebirth must enable and clamp progress")
+	cta.Activated:Fire()
+	assert(requests.rebirths == 1, "Rebirth must request once per click")
+
+	local bounds = rect(body, rect(root, rect(modals, area)))
+	checkModalGeometry(body, bounds, touch, isPhone(area))
+	local viewport = rect(content, bounds)
+	local canvas = table.clone(viewport)
+	canvas.x += 4
+	canvas.y += 4
+	canvas.width -= 8 + content.ScrollBarThickness
+	canvas.height = content.CanvasSize.Y.Offset
+	local rows = {}
+	local cards = {}
+	for _, child in content:GetChildren() do
+		if not child:IsA("GuiObject") or not child.Visible then
+			continue
+		end
+		local row = rect(child, canvas)
+		assert(contains(canvas, row), "Rebirth row must fit scrolling canvas")
+		table.insert(rows, row)
+		if child:IsA("TextLabel") or child:IsA("TextButton") then
+			checkIndexTextFit(child, row)
+		end
+		if child.Name == "KeptBoba" then
+			table.insert(cards, child)
+			for _, label in child:GetChildren() do
+				if label:IsA("TextLabel") then
+					local labelBounds = rect(label, row)
+					assert(contains(row, labelBounds), "kept Boba text must fit its card")
+					checkIndexTextFit(label, labelBounds)
+				end
+			end
+		end
+	end
+	table.sort(rows, function(a, b)
+		return a.y < b.y
+	end)
+	for index = 2, #rows do
+		assert(rows[index - 1].y + rows[index - 1].height < rows[index].y, "Rebirth rows must not overlap")
+	end
+	local buttonBounds = rect(cta, canvas)
+	assert(buttonBounds.width >= 44 and buttonBounds.height >= 44, "Rebirth button must be touch sized")
+	local maxScroll = math.max(0, canvas.height + 8 - viewport.height)
+	assert(
+		buttonBounds.y + buttonBounds.height - maxScroll <= viewport.y + viewport.height,
+		"Rebirth button must be reachable by scrolling"
+	)
+	assert(#cards == 3, "must show three kept Boba cards")
+	for _, card in cards do
+		visibleText(card, catalog.getBoba("classic_milk_tea").name)
+		visibleText(card, "Gold · Lv 4 · $123/s")
+	end
+
+	offer.keptBobas = { rebirthBoba(12) }
+	offer.nextTier.unlockedSpeedLevels = {}
+	offer.nextTier.unlockedShoes = {}
+	offer.cost = 0
+	update(0)
+	assert(cards[1].Visible and not cards[2].Visible and not cards[3].Visible, "must reuse one kept Boba card")
+	assert(cta.Interactable and fill.Size.X.Scale == 1, "zero cost must fill progress")
+	assert(not speeds.Visible and not shoeUnlock.Visible, "multiplier-only offer must hide item unlocks")
+	visibleText(content, "Rebirth 1 unlocks 2.75x income")
+	offer.keptBobas = {}
+	update(0)
+	visibleText(content, "Bobas kept: none")
+	offer.cost = nil
+	offer.nextTier = nil
+	local maxTier = #catalog.RebirthTiers - 1
+	hud.update(normalizeSnapshot({ rebirthLevel = maxTier, rebirthPreview = offer }))
+	visibleText(
+		content,
+		string.format("Current: Rebirth %d · %gx income", maxTier, catalog.getRebirthTier(maxTier).cashMultiplier)
+	)
+	visibleText(content, "You reached max Rebirth!")
+	assert(not resets.Visible, "max tier must hide the resets warning")
+	assert(not cta.Visible and not cta.Interactable and not progress.Visible, "max tier must hide the offer")
+end
+
+local function checkRebirthLocks(clientSources: Sources)
+	local hud, gui = startHUD(clientSources, 375, 667)
+	local modals = query(gui, "Name", "Modals")
+	local speed = query(
+		query(query(query(modals, "Name", "SPEED SHOPModal"), "Name", "Body"), "Name", "Content"),
+		"Name",
+		"SpeedUpgrade"
+	)
+	local shoes = query(query(query(modals, "Name", "GEAR SHOPModal"), "Name", "Body"), "Name", "Content")
+	local galaxy = query(shoes, "Name", "GalaxyKicks")
+	local comet = query(shoes, "Name", "CometKicks")
+	hud.update(normalize({ speedLevel = 8, ownedGear = { CometKicks = true } }))
+	assert(hud.openModal("SpeedShop"), "speed shop must open")
+	local speedButton = query(speed, "Text", "Rebirth 1")
+	hud.update(normalize({ speedLevel = 8, rebirthLevel = 1 }))
+	assert(speedButton.Text == "Upgrade $18K", "speed lock label must clear after rebirth")
+	hud.update(normalize({ speedLevel = 8, ownedGear = { CometKicks = true } }))
+	assert(hud.openModal("GearShop"), "gear shop must open")
+	local galaxyButton = query(galaxy, "Text", "Rebirth 1")
+	local cometButton = query(comet, "Text", "Equip")
+	hud.update(normalize({ speedLevel = 8, ownedGear = { CometKicks = true }, equippedShoe = "CometKicks" }))
+	assert(cometButton.Text == "Equipped", "equipped shoes must ignore Rebirth locks")
+	hud.update(normalize({ speedLevel = 8, rebirthLevel = 1 }))
+	assert(
+		galaxyButton.Text == "Buy $60K" and cometButton.Text == "Rebirth 2",
+		"shoe lock label must clear at its required tier"
+	)
+end
+
 local function checkWeatherNormalization(clientSources: Sources)
 	local normalizeWeather = loadNormalizer(clientSources["init.client.luau"])
 	for _, event in eventCatalog.Events do
@@ -7108,6 +7341,11 @@ for _, size in { { 667, 375 }, { 375, 667 }, { 812, 375 } } do
 end
 
 checkRebirthNormalization(sources)
+checkRebirthPreviewNormalization(sources)
+for _, size in { { 1280, 720 }, { 667, 375 }, { 375, 667 }, { 812, 375 }, { 800, 600 }, { 800, 528 } } do
+	checkRebirthUI(sources, size[1], size[2])
+end
+checkRebirthLocks(sources)
 checkWeatherNormalization(sources)
 checkEventBanner(sources)
 checkEventBanner(sources, 812, 375)
@@ -7171,6 +7409,54 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+for _, regression in
+	{
+		{ "or seen[uid]\n", "\n", "kept Bobas must filter in server order" },
+		{ "else cost == nil or nextTier == nil", "else false", "bad cost must be unavailable" },
+	}
+do
+	reject("init.client.luau", regression[1], regression[2], regression[3], checkRebirthPreviewNormalization)
+end
+reject(
+	"RebirthModal.luau",
+	'"You reached max Rebirth!"',
+	'"Rebirth preview unavailable."',
+	"missing You reached max Rebirth!",
+	checkRebirthUI
+)
+reject("RebirthModal.luau", '"Bobas kept: none"', '"No Bobas"', "missing Bobas kept: none", checkRebirthUI)
+reject(
+	"RebirthModal.luau",
+	"nextTier.tier, nextTier.cashMultiplier",
+	"nextTier.tier, 2",
+	"missing Rebirth 1 unlocks 2.75x income",
+	checkRebirthUI
+)
+reject(
+	"RebirthModal.luau",
+	"if snapshot.carrying then",
+	"if false then",
+	"missing Place or drop the Boba first.",
+	checkRebirthUI
+)
+reject("RebirthModal.luau", "if snapshot.cash < cost then", "if false then", "missing Need $4.9K more", checkRebirthUI)
+reject(
+	"RebirthModal.luau",
+	"content.CanvasSize = UDim2.fromOffset(0, y)",
+	"content.CanvasSize = UDim2.fromOffset(0, 0)",
+	"Rebirth row must fit scrolling canvas",
+	checkRebirthUI
+)
+reject("RebirthModal.luau", 'cash = "Cash"', 'cash = "cash"', "missing Resets", checkRebirthUI)
+reject(
+	"ShopModal.luau",
+	"nextLevel.requiredRebirth > snapshot.rebirthTier",
+	"false",
+	"missing Rebirth 1",
+	checkRebirthLocks
+)
+reject("GearModal.luau", "shoe.requiredRebirth > snapshot.rebirthTier", "false", "missing Rebirth 1", checkRebirthLocks)
 
 checkWelcomeNormalization(sources)
 for _, view in

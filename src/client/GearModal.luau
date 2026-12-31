@@ -150,7 +150,9 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 				button.Text = if equipped then "Equipped" else "Equip"
 				button.BackgroundColor3 = if equipped then palette.index else palette.shop
 			else
-				button.Text = "Buy " .. Theme.money(shoe.price)
+				button.Text = if shoe.requiredRebirth > snapshot.rebirthTier
+					then "Rebirth " .. shoe.requiredRebirth
+					else "Buy " .. Theme.money(shoe.price)
 				button.BackgroundColor3 = if snapshot.cash < shoe.price then palette.muted else palette.shop
 			end
 		end

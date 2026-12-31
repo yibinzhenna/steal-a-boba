@@ -235,6 +235,88 @@ local function normalizeInventory(pedestals: { [any]: any }, storage: { [any]: a
 	return equipped, stored
 end
 
+local function normalizeRebirthNextTier(raw: { [any]: any }): Theme.RebirthNextTier?
+	local tier = numberField(raw, "tier")
+	local multiplier = numberField(raw, "cashMultiplier")
+	if not tier or tier < 1 or not Catalog.getRebirthTier(tier) or not multiplier or multiplier <= 0 then
+		return nil
+	end
+
+	local speedLevels: { number } = {}
+	for _, level in ipairs(tableField(raw, "unlockedSpeedLevels") or {}) do
+		if type(level) == "number" and level >= 1 and level < math.huge and level % 1 == 0 then
+			table.insert(speedLevels, level)
+		end
+	end
+	local shoes: { string } = {}
+	for _, id in ipairs(tableField(raw, "unlockedShoes") or {}) do
+		local gear = if type(id) == "string" then GearCatalog.getGear(id) else nil
+		if gear and gear.kind == "speed" then
+			table.insert(shoes, gear.id)
+		end
+	end
+	return { tier = tier, cashMultiplier = multiplier, unlockedSpeedLevels = speedLevels, unlockedShoes = shoes }
+end
+
+local function normalizeRebirthPreview(data: { [string]: any }): Theme.RebirthPreview?
+	local raw = tableField(data, "rebirthPreview")
+	if not raw then
+		return nil
+	end
+	local keptBobas: { Theme.RebirthKeptBoba } = {}
+	local seen: { [number]: boolean } = {}
+	for _, entry in ipairs(tableField(raw, "keptBobas") or {}) do
+		local boba = normalizeBoba(entry)
+		local mutation = if boba then rawget(entry, "mutation") else nil
+		if not boba or type(mutation) ~= "string" or not Catalog.getMutation(mutation) then
+			continue
+		end
+		local uid = numberField(entry, "uid")
+		local level = numberField(entry, "level")
+		local income = numberField(entry, "income")
+		if
+			not uid
+			or uid < 1
+			or uid > 2 ^ 53 - 1
+			or uid % 1 ~= 0
+			or seen[uid]
+			or not level
+			or level < 1
+			or level > BobaLevels.MaxLevel
+			or level % 1 ~= 0
+			or not income
+		then
+			continue
+		end
+		seen[uid] = true
+		table.insert(keptBobas, {
+			uid = uid,
+			bobaId = boba.bobaId,
+			mutation = boba.mutation,
+			effect = boba.effect,
+			level = level,
+			income = income,
+		})
+		if #keptBobas == 3 then
+			break
+		end
+	end
+	local resets: { string } = {}
+	for _, key in ipairs(tableField(raw, "resets") or {}) do
+		if type(key) == "string" then
+			table.insert(resets, key)
+		end
+	end
+	local cost = numberField(raw, "cost")
+	local tier = tableField(raw, "nextTier")
+	local nextTier = if tier then normalizeRebirthNextTier(tier) else nil
+	-- Both fields must be absent on the wire for max tier. A malformed or partial offer is unavailable.
+	local unavailable = if rawget(raw, "cost") == nil and rawget(raw, "nextTier") == nil
+		then false
+		else cost == nil or nextTier == nil
+	return { keptBobas = keptBobas, cost = cost, nextTier = nextTier, resets = resets, unavailable = unavailable }
+end
+
 local function normalize(payload: unknown): Theme.Snapshot
 	local data: { [string]: any } = if type(payload) == "table" then payload :: { [string]: any } else {}
 	local speedLevel = math.max(1, math.floor(numberField(data, "speedLevel", "SpeedLevel") or 1))
@@ -267,20 +349,6 @@ local function normalize(payload: unknown): Theme.Snapshot
 	end
 	local shoeId = rawget(data, "equippedShoe")
 	local shoe = if type(shoeId) == "string" then GearCatalog.getGear(shoeId) else nil
-	local rawRequired = tableField(data, "rebirthRequiredBobas")
-	local requiredBobas: { string }? = nil
-	if rawRequired then
-		local ids = {}
-		local included: { [string]: boolean } = {}
-		for _, value in ipairs(rawRequired) do
-			if type(value) == "string" and not included[value] and Catalog.getBoba(value) then
-				included[value] = true
-				table.insert(ids, value)
-			end
-		end
-		requiredBobas = ids
-	end
-
 	local rawCarrying = matchingField(data, function(value)
 		local kind = type(value)
 		return kind == "boolean" or kind == "string" or kind == "table"
@@ -336,7 +404,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 			cameraShake = rawget(settings, "cameraShake") ~= false,
 			gearVisible = rawget(settings, "gearVisible") ~= false,
 		},
-		rebirthRequiredBobas = requiredBobas,
+		rebirthPreview = normalizeRebirthPreview(data),
 	}
 end
 
