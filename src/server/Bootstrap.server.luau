@@ -3,6 +3,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+local CafeCatalog = require(ReplicatedStorage.Shared.CafeCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local AssetFallback = require(script.Parent.AssetFallback)
 
@@ -199,7 +200,7 @@ getRemote("DepositBoba").OnServerEvent:Connect(function(player: Player, ...: unk
 	elseif count == 1 and typeof(slotIndex) == "number" then
 		Base.deposit(player, slotIndex)
 	else
-		PlayerState.sendToast(player, "Choose a pedestal from 1 to 10.", "warning")
+		PlayerState.sendToast(player, "Choose a pedestal from 1 to " .. CafeCatalog.MaxSlots .. ".", "warning")
 	end
 end)
 local function connectTableAction(name: string, action: (Player, { [string]: unknown }) -> ())
@@ -226,6 +227,9 @@ connectTableAction("ShakeBobas", Base.shakeBobas)
 connectTableAction("BuyGear", Gear.buyGear)
 connectTableAction("UnlockZone", CoinWalls.unlockZone)
 connectTableAction("UnlockSlot", Base.unlockSlot)
+connectTableAction("BuySecondFloor", Base.buySecondFloor)
+connectTableAction("BuyDecoration", Base.buyDecoration)
+connectTableAction("SetDecorationDisplayed", Base.setDecorationDisplayed)
 connectTableAction("EquipGear", Gear.equipGear)
 connectTableAction("UpdateSetting", function(player, payload)
 	local key, value = payload.key, payload.value

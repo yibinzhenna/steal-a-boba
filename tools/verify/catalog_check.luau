@@ -282,6 +282,30 @@ local catalogSource = fs.readFile(CATALOG_PATH)
 local catalogEnv = { environment = { Color3 = roblox.Color3 } }
 local catalog = luau.load(catalogSource, catalogEnv)()
 assert(catalog.StartingSlots == 4 and catalog.MaxSlots == 10, "Expected four starting seats and ten total")
+do
+	local path = "src/shared/CafeCatalog.luau"
+	local source = fs.readFile(path)
+	validateSource(path, source)
+	local cafe = luau.load(source)()
+	assert(cafe.MaxSlots == catalog.MaxSlots + 10, "The second floor adds ten seats")
+	assert(cafe.getDisplayLimit(false) == 4 and cafe.getDisplayLimit(true) == 8, "Cafe display limits")
+	assert(cafe.SecondFloorCost % 1 == 0 and cafe.SecondFloorCost >= 1_600_000 and cafe.SecondFloorCost <= 4_000_000)
+	assert(#cafe.Decorations == 8 and cafe.getDecoration("unknown") == nil and cafe.getDecoration(false) == nil)
+	local previousPrice = 0
+	local ids = {}
+	for index, decoration in cafe.Decorations do
+		assert(decoration.id:match("^[a-z_]+$") and #decoration.name > 0, "Decoration asset id and display name")
+		assert(not table.find(ids, decoration.id) and cafe.getDecoration(decoration.id) == decoration)
+		assert(decoration.price > previousPrice and decoration.price % 1 == 0, "Ascending cash prices")
+		assert(decoration.bonus > 0 and table.isfrozen(decoration), "Positive, immutable decoration bonus")
+		ids[index], previousPrice = decoration.id, decoration.price
+	end
+	local rawBonus = cafe.sumDisplayedBonuses(ids)
+	assert(rawBonus > 0.5 and catalog.capDecorationBonus(rawBonus) == 0.5, "Decorations reach the shared +50% cap")
+	local base = catalog.computeIncome(starterIds[1], "Normal", 0)
+	assert(catalog.computeIncome(starterIds[1], "Normal", 0, nil, nil, 0.5, rawBonus) == base * 2)
+	assert(catalog.computeIncome(starterIds[1], "Normal", 0, nil, nil, 0.2, 0.1) == base * (1 + 0.2 + 0.1))
+end
 for index, cost in { 1000, 5000, 15000, 40000, 100000, 250000 } do
 	local slot = index + 4
 	assert(catalog.SlotUnlockCosts[slot] == cost and catalog.getSlotUnlockCost(slot) == cost, "Wrong seat price")
@@ -531,6 +555,9 @@ assert(remotes.Definitions.BuyGear == "RemoteEvent", "Missing BuyGear RemoteEven
 assert(remotes.Definitions.EquipGear == "RemoteEvent", "Missing EquipGear RemoteEvent")
 assert(remotes.Definitions.UnlockZone == "RemoteEvent", "Missing UnlockZone RemoteEvent")
 assert(remotes.Definitions.UnlockSlot == "RemoteEvent", "Missing UnlockSlot RemoteEvent")
+for _, name in { "BuySecondFloor", "BuyDecoration", "SetDecorationDisplayed" } do
+	assert(remotes.Definitions[name] == "RemoteEvent", "Missing cafe RemoteEvent " .. name)
+end
 assert(remotes.Definitions.EffectRevealed == "RemoteEvent", "Missing EffectRevealed RemoteEvent")
 
 local function copy(value: any): any
