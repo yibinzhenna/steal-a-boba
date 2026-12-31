@@ -30,6 +30,8 @@ export type Snapshot = {
 	carriedBoba: CarriedBoba?,
 	tutorialStep: "grab" | "return",
 	index: Discoveries,
+	completedIndexSets: { string },
+	indexIncomeBonus: number,
 	baseId: string?,
 	baseIndex: number?,
 	pedestals: { [number]: boolean },
