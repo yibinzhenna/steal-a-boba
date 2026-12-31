@@ -1268,7 +1268,7 @@ local modalWidths = {
 	{ "GearShop", "GEAR SHOP", 520 },
 	{ "Index", "Index", 630 },
 	{ "Inventory", inventoryTitle, 720 },
-	{ "Rebirth", "REBIRTH", 568 },
+	{ "Rebirth", "REBIRTH", 720 },
 	{ "Codes", "Codes", 340 },
 	{ "Settings", "Settings", 340 },
 	{ "Sell", sellTitle, 400 },
@@ -6078,14 +6078,22 @@ end
 
 local function checkRebirthUI(clientSources: Sources, width: number?, height: number?)
 	local w, h = width or 375, height or 667
-	local hud, gui, _, _, _, _, requests = startHUD(clientSources, w, h)
-	local area, _, touch = screenAreas(w, h)
+	local hud, gui, services, _, _, _, requests = startHUD(clientSources, w, h)
+	local area = screenAreas(w, h)
 	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
 	local modals = query(gui, "Name", "Modals")
 	local root = query(modals, "Name", "REBIRTHModal")
 	local body = query(root, "Name", "Body")
 	local content = query(body, "Name", "Content")
-	local cta = query(content, "Text", "Rebirth")
+	local left = query(content, "Name", "RebirthPlan")
+	local right = query(content, "Name", "RebirthOutcome")
+	local cta = query(left, "Text", "Rebirth")
+	local cards = {}
+	for _, child in left:GetChildren() do
+		if child.Name == "KeptBoba" then
+			table.insert(cards, child)
+		end
+	end
 	query(query(gui, "Name", "MenuArea"), "Text", "Rebirth").Activated:Fire()
 	assert(root.Visible, "Rebirth menu must open")
 	local function visibleText(parent: any, value: string): any
@@ -6093,10 +6101,106 @@ local function checkRebirthUI(clientSources: Sources, width: number?, height: nu
 		assert(label.Visible, "must show " .. value)
 		return label
 	end
+	local function checkLayout(hasOutcome: boolean)
+		local modalArea = rect(modals, area)
+		-- Snapshot updates can move the HUD's modal layer. Propagate the resulting size in the mock.
+		if root.AbsoluteSize ~= roblox.Vector2.new(modalArea.width, modalArea.height) then
+			syncModalGeometry(gui, area)
+		end
+		local bounds = rect(body, rect(root, modalArea))
+		assert(
+			contains(area, bounds),
+			string.format(
+				"Rebirth body must fit the safe area at %dx%d (body y=%g, height=%g, safe bottom=%g)",
+				w,
+				h,
+				bounds.y,
+				bounds.height,
+				area.y + area.height
+			)
+		)
+		checkModalGeometry(body, bounds, area.touch, isPhone(area))
+		local viewport = rect(content, bounds)
+		local padding = query(content, "ClassName", "UIPadding")
+		local top, bottom = padding.PaddingTop.Offset, padding.PaddingBottom.Offset
+		local landscape = w > h
+		local canvasHeight = content.CanvasSize.Y.Offset
+		assert(content.CanvasSize.Y.Scale == 0 and content.CanvasSize.X.Offset == 0, "Rebirth needs a vertical canvas")
+		local canvas = {
+			x = viewport.x + padding.PaddingLeft.Offset,
+			y = viewport.y + top,
+			width = viewport.width
+				- padding.PaddingLeft.Offset
+				- padding.PaddingRight.Offset
+				- content.ScrollBarThickness,
+			height = canvasHeight - top - bottom,
+			factor = viewport.factor,
+		}
+		local plan, outcome = rect(left, canvas), rect(right, canvas)
+		assert(right.Visible == hasOutcome, "Rebirth outcome must match the offer")
+		if hasOutcome then
+			if landscape then
+				assert(
+					outcome.y == plan.y and plan.x + plan.width < outcome.x,
+					"Rebirth needs two side-by-side columns"
+				)
+			else
+				assert(outcome.x == plan.x and outcome.y > plan.y + plan.height, "Rebirth portrait must stack columns")
+			end
+		end
+
+		local function checkChildren(parent: any, parentBounds: any)
+			local siblings = {}
+			for _, child in parent:GetChildren() do
+				if not child:IsA("GuiObject") or not child.Visible then
+					continue
+				end
+				local row = rect(child, parentBounds)
+				assert(contains(parentBounds, row), "Rebirth row must fit scrolling canvas and its container")
+				if landscape then
+					assert(contains(viewport, row), "Rebirth element must fit the visible scroll window")
+				end
+				if parent.Name ~= "Progress" then
+					for _, sibling in siblings do
+						assert(separate(sibling, row), "Rebirth elements must not overlap")
+					end
+				end
+				table.insert(siblings, row)
+				if child:IsA("TextLabel") or child:IsA("TextButton") then
+					checkIndexTextFit(child, row)
+				end
+				if child == cta then
+					checkTouchTarget(row)
+					local maxScroll = math.max(0, canvasHeight - viewport.height)
+					assert(
+						row.y + row.height - maxScroll <= viewport.y + viewport.height,
+						"Rebirth button must be reachable"
+					)
+				end
+				checkChildren(child, row)
+			end
+		end
+		if landscape then
+			assert(
+				canvasHeight <= viewport.height,
+				string.format(
+					"Rebirth landscape must not need scrolling at %dx%d (%.1f > %.1f)",
+					w,
+					h,
+					canvasHeight,
+					viewport.height
+				)
+			)
+			assert(content.CanvasPosition.Y == 0, "Rebirth landscape must start at the top")
+		end
+		checkChildren(content, canvas)
+	end
+
 	local function unavailable(raw: any)
 		hud.update(normalizeSnapshot({ cash = 100000, rebirthPreview = raw }))
-		visibleText(content, "Rebirth preview unavailable.")
+		visibleText(left, "Rebirth preview unavailable.")
 		assert(not cta.Interactable and not cta.Visible, "unavailable offer must disable rebirth")
+		checkLayout(false)
 		cta.Activated:Fire()
 	end
 	unavailable(nil)
@@ -6105,82 +6209,81 @@ local function checkRebirthUI(clientSources: Sources, width: number?, height: nu
 	assert(requests.rebirths == 0, "unavailable offer must not request rebirth")
 
 	local offer = rebirthOffer()
+	offer.keptBobas[1].bobaId = "midnight_galaxy"
+	offer.keptBobas[1].mutation = "Diamond"
+	offer.keptBobas[1].level = bobaLevels.MaxLevel
+	offer.keptBobas[1].income = 987654
+	offer.keptBobas[2].bobaId = "matcha_cream_boba"
 	local function update(cash: number, carrying: boolean?)
 		hud.update(normalizeSnapshot({ cash = cash, carrying = carrying, rebirthPreview = offer }))
 	end
 	update(5000)
-	visibleText(content, "Current: Rebirth 0 · 1x income")
-	visibleText(content, "Rebirth 1 unlocks 2.75x income")
-	local speeds = visibleText(content, "Speed Lv 12, 15")
-	local shoeUnlock = visibleText(content, "Comet Kicks")
-	local resets = visibleText(content, "Resets\nCash\nPending cash\nSpeed level (back to 1)\nAll other Bobas")
-	visibleText(content, "Bobas kept (level and XP)")
-	visibleText(content, "You keep: shoes, gear, trap charges, Index, seats and coin walls.")
-	visibleText(content, "Need $4.9K more")
-	local progress = query(content, "Name", "Progress")
+	visibleText(left, if w > h and h == 375 then "Rebirth 0 · 1x income" else "Current: Rebirth 0 · 1x income")
+	visibleText(right, "Rebirth 1 unlocks 2.75x income")
+	local speeds = visibleText(right, "Speed Lv 12, 15")
+	local shoeUnlock = visibleText(right, "Shoes: Comet Kicks")
+	local resets = visibleText(
+		right,
+		if w > h and h == 375
+			then "Resets: Cash · Pending cash\nSpeed level (back to 1)\nAll other Bobas"
+			else "Resets\nCash\nPending cash\nSpeed level (back to 1)\nAll other Bobas"
+	)
+	visibleText(left, "Bobas kept (level and XP)")
+	visibleText(
+		right,
+		if w > h and h == 375
+			then "You keep: shoes, gear, Index\nTrap charges, seats, coin walls"
+			else "You keep: shoes, gear, trap charges, Index, seats and coin walls."
+	)
+	visibleText(left, "Need $4.9K more")
+	local progress = query(left, "Name", "Progress")
 	local fill = query(progress, "Name", "Fill")
-	visibleText(progress, "$5K / $9.9K")
+	visibleText(progress, "Cost: $5K / $9.9K")
 	assert(math.abs(fill.Size.X.Scale - 5000 / 9876) < 1e-6, "cash progress must use preview cost")
 	assert(cta.Visible and not cta.Interactable, "cash shortfall must disable rebirth")
+	checkLayout(true)
 	cta.Activated:Fire()
 	update(9876, true)
-	visibleText(content, "Place or drop the Boba first.")
+	visibleText(left, "Place or drop the Boba first.")
 	assert(not cta.Interactable, "carrying must disable rebirth")
+	checkLayout(true)
 	cta.Activated:Fire()
 	assert(requests.rebirths == 0, "blocked Rebirth action must not request")
 	update(9877)
 	assert(cta.Interactable and fill.Size.X.Scale == 1, "affordable Rebirth must enable and clamp progress")
+	checkLayout(true)
 	cta.Activated:Fire()
 	assert(requests.rebirths == 1, "Rebirth must request once per click")
 
-	local bounds = rect(body, rect(root, rect(modals, area)))
-	checkModalGeometry(body, bounds, touch, isPhone(area))
-	local viewport = rect(content, bounds)
-	local canvas = table.clone(viewport)
-	canvas.x += 4
-	canvas.y += 4
-	canvas.width -= 8 + content.ScrollBarThickness
-	canvas.height = content.CanvasSize.Y.Offset
-	local rows = {}
-	local cards = {}
-	for _, child in content:GetChildren() do
-		if not child:IsA("GuiObject") or not child.Visible then
-			continue
-		end
-		local row = rect(child, canvas)
-		assert(contains(canvas, row), "Rebirth row must fit scrolling canvas")
-		table.insert(rows, row)
-		if child:IsA("TextLabel") or child:IsA("TextButton") then
-			checkIndexTextFit(child, row)
-		end
-		if child.Name == "KeptBoba" then
-			table.insert(cards, child)
-			for _, label in child:GetChildren() do
-				if label:IsA("TextLabel") then
-					local labelBounds = rect(label, row)
-					assert(contains(row, labelBounds), "kept Boba text must fit its card")
-					checkIndexTextFit(label, labelBounds)
-				end
-			end
-		end
-	end
-	table.sort(rows, function(a, b)
-		return a.y < b.y
-	end)
-	for index = 2, #rows do
-		assert(rows[index - 1].y + rows[index - 1].height < rows[index].y, "Rebirth rows must not overlap")
-	end
-	local buttonBounds = rect(cta, canvas)
-	assert(buttonBounds.width >= 44 and buttonBounds.height >= 44, "Rebirth button must be touch sized")
-	local maxScroll = math.max(0, canvas.height + 8 - viewport.height)
-	assert(
-		buttonBounds.y + buttonBounds.height - maxScroll <= viewport.y + viewport.height,
-		"Rebirth button must be reachable by scrolling"
-	)
+	update(5000, true)
+	visibleText(left, "Need $4.9K more\nPlace or drop the Boba first.")
+	assert(not cta.Interactable, "both blockers must disable rebirth")
 	assert(#cards == 3, "must show three kept Boba cards")
-	for _, card in cards do
-		visibleText(card, catalog.getBoba("classic_milk_tea").name)
-		visibleText(card, "Gold · Lv 4 · $123/s")
+	for index, card in cards do
+		assert(card.Visible, "all three kept Boba cards must be visible")
+		visibleText(card, catalog.getBoba(offer.keptBobas[index].bobaId).name)
+		visibleText(
+			card,
+			if index == 1
+				then string.format("Diamond · Lv %d · $987.7K/s", offer.keptBobas[1].level)
+				else "Gold · Lv 4 · $123/s"
+		)
+	end
+	checkLayout(true)
+
+	if w == 375 and h == 667 then
+		content.CanvasPosition = roblox.Vector2.new(0, 24)
+		local hudLayer = query(gui, "Name", "HUD")
+		for _, size in { { 812, 375 }, { 375, 667 } } do
+			w, h = size[1], size[2]
+			area = screenAreas(w, h)
+			services.UserInputService.TouchEnabled = area.touch
+			hudLayer.AbsoluteSize = roblox.Vector2.new(area.width, area.height)
+			hudLayer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
+			syncModalGeometry(gui, area)
+			assert(root.Visible, "rotation must keep Rebirth open")
+			checkLayout(true)
+		end
 	end
 
 	offer.keptBobas = { rebirthBoba(12) }
@@ -6191,21 +6294,24 @@ local function checkRebirthUI(clientSources: Sources, width: number?, height: nu
 	assert(cards[1].Visible and not cards[2].Visible and not cards[3].Visible, "must reuse one kept Boba card")
 	assert(cta.Interactable and fill.Size.X.Scale == 1, "zero cost must fill progress")
 	assert(not speeds.Visible and not shoeUnlock.Visible, "multiplier-only offer must hide item unlocks")
-	visibleText(content, "Rebirth 1 unlocks 2.75x income")
+	checkLayout(true)
+	visibleText(right, "Rebirth 1 unlocks 2.75x income")
 	offer.keptBobas = {}
 	update(0)
-	visibleText(content, "Bobas kept: none")
+	visibleText(left, "Bobas kept: none")
+	checkLayout(true)
 	offer.cost = nil
 	offer.nextTier = nil
 	local maxTier = #catalog.RebirthTiers - 1
 	hud.update(normalizeSnapshot({ rebirthLevel = maxTier, rebirthPreview = offer }))
 	visibleText(
-		content,
+		left,
 		string.format("Current: Rebirth %d · %gx income", maxTier, catalog.getRebirthTier(maxTier).cashMultiplier)
 	)
-	visibleText(content, "You reached max Rebirth!")
+	visibleText(left, "You reached max Rebirth!")
 	assert(not resets.Visible, "max tier must hide the resets warning")
 	assert(not cta.Visible and not cta.Interactable and not progress.Visible, "max tier must hide the offer")
+	checkLayout(false)
 end
 
 local function checkRebirthLocks(clientSources: Sources)
@@ -7443,11 +7549,31 @@ reject(
 reject("RebirthModal.luau", "if snapshot.cash < cost then", "if false then", "missing Need $4.9K more", checkRebirthUI)
 reject(
 	"RebirthModal.luau",
-	"content.CanvasSize = UDim2.fromOffset(0, y)",
+	"content.CanvasSize = UDim2.fromOffset(0, canvasHeight)",
 	"content.CanvasSize = UDim2.fromOffset(0, 0)",
 	"Rebirth row must fit scrolling canvas",
 	checkRebirthUI
 )
+reject(
+	"RebirthModal.luau",
+	"content.CanvasSize = UDim2.fromOffset(0, canvasHeight)",
+	"content.CanvasSize = UDim2.fromOffset(0, canvasHeight + 100)",
+	"Rebirth landscape must not need scrolling",
+	function(changed)
+		checkRebirthUI(changed, 812, 375)
+	end
+)
+reject(
+	"RebirthModal.luau",
+	"card.details.Position = if compact then",
+	"card.details.Position = if false then",
+	"Rebirth row must fit scrolling canvas and its container",
+	function(changed)
+		checkRebirthUI(changed, 667, 375)
+	end
+)
+reject("RebirthModal.luau", '"Cost: " .. ', '"" .. ', "missing Cost: $5K / $9.9K", checkRebirthUI)
+reject("RebirthModal.luau", '"Shoes: " .. ', '"" .. ', "missing Shoes: Comet Kicks", checkRebirthUI)
 reject("RebirthModal.luau", 'cash = "Cash"', 'cash = "cash"', "missing Resets", checkRebirthUI)
 reject(
 	"ShopModal.luau",
