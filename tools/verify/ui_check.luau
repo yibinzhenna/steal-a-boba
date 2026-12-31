@@ -11,6 +11,7 @@ local files = {
 	"init.client.luau",
 	"UITheme.luau",
 	"HUDController.luau",
+	"WelcomeBackPopup.luau",
 	"BoothPrompts.luau",
 	"RebirthModal.luau",
 	"IndexModal.luau",
@@ -1391,7 +1392,13 @@ local function startHUD(
 				}
 			end,
 		},
-		UserInputService = { InputBegan = signal(), TouchEnabled = touch },
+		UserInputService = {
+			InputBegan = signal(),
+			TouchEnabled = touch,
+			GetPropertyChangedSignal = function()
+				return signal()
+			end,
+		},
 		GuiService = {
 			GetGuiInset = function()
 				return roblox.Vector2.new(core.x, core.y),
@@ -4772,6 +4779,290 @@ local function checkPressSquish(clientSources: Sources)
 	end
 end
 
+local function bindWelcomeGeometry(gui: any, area: any, device: any, screen: any)
+	local playerGui = gui.Parent
+	local controls = query(playerGui, "Name", "HeistControls")
+	local urgency = query(playerGui, "Name", "HeistUrgency")
+	local areas = { [gui] = area, [controls] = device, [urgency] = screen }
+	local function bounds(node: any): any
+		return areas[node] or rect(node, bounds(node.Parent))
+	end
+	for container in areas do
+		for _, node in container:GetDescendants() do
+			if node:IsA("GuiObject") and node.Name ~= "WelcomeBackPopup" then
+				node.AbsoluteSize = nil
+				setmetatable(node, {
+					__index = function(_, key)
+						if key == "AbsoluteSize" or key == "AbsolutePosition" then
+							local box = bounds(node)
+							return if key == "AbsoluteSize"
+								then roblox.Vector2.new(box.width, box.height)
+								else roblox.Vector2.new(box.x, box.y)
+						end
+						return nil
+					end,
+				})
+			end
+		end
+	end
+	return bounds
+end
+
+local function checkWelcomeNormalization(clientSources: Sources)
+	local normalizeSnapshot = loadNormalizer(clientSources["init.client.luau"])
+	assert(normalizeSnapshot({}).offlineEarnings == nil, "missing offline earnings must stay absent")
+	for _, secondsAway in { 0, 45.75, 28800 } do
+		local offline =
+			normalizeSnapshot({ offlineEarnings = { secondsAway = secondsAway, amount = 12345.5 } }).offlineEarnings
+		assert(
+			offline and offline.secondsAway == secondsAway and offline.amount == 12345.5,
+			"preserve exact offline earnings"
+		)
+	end
+	for _, invalid in
+		{
+			true,
+			"offline",
+			4,
+			{},
+			{ secondsAway = 1 },
+			{ amount = 1 },
+			{ secondsAway = "1", amount = 1 },
+			{ secondsAway = 1, amount = "1" },
+			{ secondsAway = 1, amount = 0 },
+			{ secondsAway = 1, amount = -1 },
+			{ secondsAway = -1, amount = 1 },
+			{ secondsAway = 28801, amount = 1 },
+			{ secondsAway = 0 / 0, amount = 1 },
+			{ secondsAway = 1, amount = 0 / 0 },
+			{ secondsAway = math.huge, amount = 1 },
+			{ secondsAway = 1, amount = math.huge },
+			{ secondsAway = -math.huge, amount = 1 },
+			{ secondsAway = 1, amount = -math.huge },
+		}
+	do
+		assert(
+			normalizeSnapshot({ offlineEarnings = invalid }).offlineEarnings == nil,
+			"invalid offline earnings must be dropped"
+		)
+	end
+end
+
+local function checkWelcomePopup(
+	clientSources: Sources,
+	width: number,
+	height: number,
+	inset: number,
+	seconds: number,
+	away: string
+)
+	local hud, gui, services, newInstance, environment, _, _, modules = startHUD(clientSources, width, height, inset)
+	local area, device, touch = screenAreas(width, height, inset)
+	local screen = { x = 0, y = 0, width = width, height = height }
+	local playerGui = gui.Parent
+	local player = newInstance("Player")
+	player.WaitForChild = function()
+		return playerGui
+	end
+	services.Players = { LocalPlayer = player }
+	services.RunService.BindToRenderStep = function() end
+	services.RunService.UnbindFromRenderStep = function() end
+	services.ReplicatedStorage.Shared.Remotes = "Remotes"
+	modules.Remotes = {
+		getRemote = function()
+			error("welcome popup must never request a remote")
+		end,
+	}
+	local urgencyModule = luau.load(clientSources["HeistUrgency.luau"], { environment = environment })()
+	local urgency = urgencyModule.start(hud.setChaseClearance)
+	local heist = query(playerGui, "Name", "HeistUrgency")
+	heist.AbsoluteSize = roblox.Vector2.new(width, height)
+	local controls = query(playerGui, "Name", "HeistControls")
+	controls.AbsoluteSize = roblox.Vector2.new(device.width, device.height)
+	controls:GetPropertyChangedSignal("AbsoluteSize"):Fire()
+	local drop = query(controls, "Name", "DropBoba")
+	local bounds = bindWelcomeGeometry(gui, area, device, screen)
+	local guiChildren = #gui:GetChildren()
+	local popup = luau.load(clientSources["WelcomeBackPopup.luau"], { environment = environment })().start(playerGui)
+	local panel = query(gui, "Name", "WelcomeBackPopup")
+	assert(panel.Active == true, "welcome panel must sink input")
+	assert(
+		panel.Parent == gui and #gui:GetChildren() == guiChildren + 1,
+		"welcome panel must be the only new HUD layer"
+	)
+	local layer = query(gui, "Name", "HUD")
+	local tutorial = query(layer, "Name", "TutorialBanner")
+	local stats = query(query(layer, "Name", "Footer"), "Name", "Stats")
+	local speed = query(stats, "Name", "SpeedRow")
+	local modals = query(gui, "Name", "Modals")
+	local menu = query(gui, "Name", "MenuArea")
+	local messages = query(gui, "Name", "Messages")
+	local collect = query(panel, "Text", "Collect!")
+	local time = query(panel, "Name", "TimeAway")
+	local earnings = query(panel, "Name", "Earnings")
+	local header = query(panel, "Name", "Header")
+	local heading = query(header, "Text", "WELCOME BACK!")
+	local function checkValues()
+		assert(time.Text == "You were away " .. away, "welcome time must format elapsed seconds")
+		assert(earnings.Text == "Your Bobas earned $12.3K", "welcome amount must use Theme.money")
+	end
+	local function checkFit()
+		assert(panel.Visible and contains(area, bounds(panel)), "welcome popup must fit the safe area")
+		assert(tutorial.Visible and separate(bounds(panel), bounds(tutorial)), "welcome popup must clear the tutorial")
+		for _, neighbor in { menu, stats, speed, drop } do
+			assert(
+				not neighbor.Visible or separate(bounds(panel), bounds(neighbor)),
+				"welcome popup overlaps " .. neighbor.Name
+			)
+		end
+		for _, message in messages:GetChildren() do
+			assert(
+				not message.Visible or separate(bounds(panel), bounds(message)),
+				"welcome popup overlaps " .. message.Name
+			)
+		end
+		if touch then
+			checkNativeZones(bounds(panel), device, "welcome popup")
+		end
+		checkTouchTarget(bounds(collect))
+		for _, label in { heading, time, earnings, collect } do
+			checkReadable(label)
+			local box = bounds(label)
+			local limit = query(label, "ClassName", "UITextSizeConstraint")
+			assert(
+				contains(bounds(panel), box) and box.height >= limit.MinTextSize * 1.1,
+				"welcome text must fit vertically"
+			)
+			assert(#label.Text * limit.MinTextSize * 0.57 <= box.width, "welcome text must fit horizontally")
+		end
+	end
+
+	hud.update(empty)
+	popup.update(empty)
+	assert(not panel.Visible, "missing offline earnings must not show a popup")
+	local modal = namedInstance(newInstance, modals, "Frame", "LateModal")
+	local visible = modal:GetPropertyChangedSignal("Visible")
+	modals.ChildAdded:Fire(modal)
+	local initial = normalize({ offlineEarnings = { secondsAway = seconds, amount = 12345 } })
+	local changed = normalize({ offlineEarnings = { secondsAway = 5, amount = 1 } })
+	popup.update(initial)
+	popup.update(initial)
+	popup.update(changed)
+	popup.update(empty)
+	assert(not panel.Visible, "welcome popup must queue behind an open modal")
+	modal.Visible = false
+	visible:Fire()
+	checkValues()
+	checkFit()
+	local initialPanel = bounds(panel)
+	if width >= 800 and height >= 528 then
+		assert(
+			initialPanel.width >= 440
+				and initialPanel.width <= 480
+				and initialPanel.height >= 230
+				and initialPanel.height <= 260,
+			"welcome desktop must use the large panel"
+		)
+		assert(bounds(header).height >= 52 and bounds(collect).height >= 52, "welcome desktop must use large controls")
+
+		local edgeGap = area.x + area.width - initialPanel.x - initialPanel.width
+		assert(edgeGap >= 14, "welcome desktop must leave breathing room at the right edge")
+	elseif width == 375 then
+		-- The tutorial and stats bound the full-width lane on the reference portrait phone.
+		local portraitSpace = bounds(stats).y - bounds(tutorial).y - bounds(tutorial).height - 10
+		assert(
+			initialPanel.width >= 336
+				and initialPanel.width <= 345
+				and initialPanel.height >= math.min(190, portraitSpace) - 1,
+			"welcome portrait must use the available space for a wide stacked panel"
+		)
+		assert(
+			bounds(collect).width >= initialPanel.width - 32,
+			"welcome portrait must use a full-width Collect button"
+		)
+	end
+	popup.update(empty)
+	popup.update(initial)
+	popup.update(changed)
+	assert(panel.Visible, "later snapshots must keep the welcome popup visible")
+	checkValues()
+
+	modal.Visible = true
+	visible:Fire()
+	assert(not panel.Visible, "welcome popup must yield to a newly opened modal")
+	popup.update(changed)
+	modal.Parent = nil
+	modals.ChildRemoved:Fire(modal)
+	assert(visible:count() == 0 and panel.Visible, "removing a modal must restore the welcome popup")
+	checkValues()
+
+	hud.showToast("Welcome!")
+	query(messages, "Name", "Toast"):GetPropertyChangedSignal("Visible"):Fire()
+	if panel.Visible then
+		checkFit()
+	end
+	services.advance(3.1)
+	query(messages, "Name", "Toast"):GetPropertyChangedSignal("Visible"):Fire()
+	checkFit()
+	hud.update(normalize({ isRushHour = true }))
+	local rush = query(messages, "Name", "RushHourBanner")
+	assert(rush.Visible, "test must exercise the Rush announcement")
+	rush:GetPropertyChangedSignal("Visible"):Fire()
+	if panel.Visible then
+		checkFit()
+	end
+	services.advance(10)
+	assert(not rush.Visible, "test must let the Rush announcement expire")
+	rush:GetPropertyChangedSignal("Visible"):Fire()
+	checkFit()
+
+	-- Carrying in the safe zone keeps the tutorial and Drop visible together.
+	services.inSafeZone = true
+	local carrying = normalize({ carrying = true })
+	hud.update(carrying)
+	urgency.update(carrying)
+	drop:GetPropertyChangedSignal("Visible"):Fire()
+	assert(
+		drop.Visible and tutorial.Text == "Place on an empty pedestal in YOUR CAFE!",
+		"test must exercise Drop and the carry tutorial"
+	)
+	checkFit()
+
+	local previous = panel.Position
+	area.height += 160
+	device.height += 160
+	layer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
+	assert(panel.Visible and panel.Position ~= previous, "welcome popup must reflow on resize")
+	area.height -= 160
+	device.height -= 160
+	layer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
+	tutorial:GetPropertyChangedSignal("AbsolutePosition"):Fire()
+	checkFit()
+
+	local buttons = 0
+	for _, child in panel:GetDescendants() do
+		if child:IsA("TextButton") then
+			buttons += 1
+		end
+	end
+	assert(buttons == 1, "Collect must be the only close control")
+	collect.Activated:Fire()
+	assert(not panel.Visible, "Collect must close the welcome popup")
+	popup.update(initial)
+	popup.update(changed)
+	assert(not panel.Visible, "welcome popup must only show once per session")
+	popup.destroy()
+	assert(
+		panel.Parent == nil
+			and collect.Activated:count() == 0
+			and modals.ChildAdded:count() == 0
+			and tutorial:GetPropertyChangedSignal("AbsolutePosition"):count() == 0,
+		"welcome popup must disconnect on destroy"
+	)
+	urgency.destroy()
+	hud.destroy()
+end
+
 local function checkRemoteBinding(clientSources: Sources)
 	local hud, gui, hudServices, newInstance, environment, _, _, modules = startHUD(clientSources, 375, 667)
 	local playerGui = gui.Parent
@@ -4862,6 +5153,8 @@ local function checkRemoteBinding(clientSources: Sources)
 	local function openModal()
 		return true
 	end
+	local welcomeModule = luau.load(clientSources["WelcomeBackPopup.luau"], { environment = environment })()
+	local lastHudSnapshot: any
 	local source = clientSources["init.client.luau"]
 	local bindingStart = assert(string.find(source, "local events:", 1, true))
 	local wiring = luau.load(string.sub(source, bindingStart), {
@@ -4878,6 +5171,21 @@ local function checkRemoteBinding(clientSources: Sources)
 			SoundController = luau.load(clientSources["SoundController.luau"], { environment = environment })(),
 			WeatherController = luau.load(clientSources["WeatherController.luau"], { environment = environment })(),
 			CoinWallController = luau.load(clientSources["CoinWallController.luau"], { environment = environment })(),
+			WelcomeBackPopup = {
+				start = function(target)
+					local popup = welcomeModule.start(target)
+					return {
+						update = function(snapshot)
+							assert(
+								snapshot == lastHudSnapshot,
+								"StateSync must update the HUD before forwarding welcome earnings"
+							)
+							popup.update(snapshot)
+						end,
+						destroy = popup.destroy,
+					}
+				end,
+			},
 			HUDController = {
 				start = function(deps)
 					initialShake = deps.initialShakeEnabled
@@ -4906,6 +5214,7 @@ local function checkRemoteBinding(clientSources: Sources)
 						update = function(snapshot)
 							stateUpdates += 1
 							lastCash = snapshot.cash
+							lastHudSnapshot = snapshot
 							hud.update(snapshot)
 						end,
 						showToast = function(message)
@@ -4970,6 +5279,10 @@ local function checkRemoteBinding(clientSources: Sources)
 	wiring()
 	assert(workspace.ChildAdded:count() == 2, "client must start coin walls even without UnlockZone or a runway")
 	gui = query(playerGui, "Name", "BobaHUD")
+	local core, device = screenAreas(375, 667)
+	bindWelcomeGeometry(gui, core, device, { x = 0, y = 0, width = 375, height = 667 })
+	local welcome = query(gui, "Name", "WelcomeBackPopup")
+	local welcomeTutorial = query(query(gui, "Name", "HUD"), "Name", "TutorialBanner")
 	local toastLabel = query(query(gui, "Name", "Messages"), "Name", "Toast")
 	local rush = query(query(gui, "Name", "Messages"), "Name", "RushHourBanner")
 	local settingsRoot = query(query(gui, "Name", "Modals"), "Name", "SettingsModal")
@@ -5069,6 +5382,8 @@ local function checkRemoteBinding(clientSources: Sources)
 	replicated.ChildAdded:Fire(folder)
 	stateSync.OnClientEvent:Fire({
 		cash = 123,
+		tutorialDone = true,
+		offlineEarnings = { secondsAway = 0, amount = 12345 },
 		isRushHour = true,
 		activeEvent = "SnowDay",
 		settings = { cameraShake = false, gearVisible = false },
@@ -5081,6 +5396,20 @@ local function checkRemoteBinding(clientSources: Sources)
 	assert(workspace:FindFirstChild("ClientWeather"), "joining mid-event must apply weather without a banner")
 	expectSilence("first snapshot must not play cues")
 	assert(cashScale.Scale == 1, "first snapshot must not pop cash")
+	assert(
+		welcome.Visible and not welcomeTutorial.Visible,
+		"StateSync must update the HUD before showing welcome earnings"
+	)
+	assert(
+		query(welcome, "Name", "Earnings").Text == "Your Bobas earned $12.3K",
+		"StateSync must forward offline earnings"
+	)
+	query(welcome, "Text", "Collect!").Activated:Fire()
+	assert(
+		not welcome.Visible and upgradeCalls == 1 and lastCash == 123,
+		"Collect must close without a request or cash change"
+	)
+	takeCue("Click")
 	assert(
 		shake.Text == "Camera Shake: OFF"
 			and gear.Text == "Show Gear: OFF"
@@ -5532,6 +5861,10 @@ local function checkRemoteBinding(clientSources: Sources)
 	fireEffect("Stormy", nil)
 	local beforeTeardown = toasts
 	clientScript.Destroying:Fire()
+	assert(
+		welcomeTutorial:GetPropertyChangedSignal("AbsolutePosition"):count() == 0,
+		"script teardown must destroy welcome popup"
+	)
 	assert(workspace.ChildAdded:count() == 0, "script teardown must destroy coin walls")
 	assert(
 		not workspace:FindFirstChild("ClientWeather") and #lighting:GetChildren() == 0,
@@ -6838,6 +7171,116 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+checkWelcomeNormalization(sources)
+for _, view in
+	{
+		{ 1280, 720, 45.9, "45s" },
+		{ 667, 375, 900, "15m" },
+		{ 375, 667, 8100, "2h 15m" },
+		{ 812, 375, 28800, "8h" },
+		{ 800, 600, 3600, "1h" },
+		{ 800, 528, 0, "0s" },
+	}
+do
+	for _, inset in { 36, 58 } do
+		checkWelcomePopup(sources, view[1], view[2], inset, view[3], view[4])
+	end
+end
+
+local function checkPhoneWelcome(clientSources: Sources)
+	checkWelcomePopup(clientSources, 375, 667, 58, 8100, "2h 15m")
+end
+
+reject(
+	"init.client.luau",
+	"secondsAway > 28800",
+	"secondsAway > 28801",
+	"invalid offline earnings must be dropped",
+	checkWelcomeNormalization
+)
+reject(
+	"init.client.luau",
+	"welcomeBack.update(snapshot)",
+	"",
+	"StateSync must update the HUD before showing welcome earnings",
+	checkRemoteBinding
+)
+for _, mutation in
+	{
+		{ "if received or not offline then", "if not offline then", "welcome time must format elapsed seconds" },
+		{ "math.floor(secondsAway)", "0", "welcome time must format elapsed seconds" },
+		{ "Theme.money(offline.amount)", "tostring(offline.amount)", "welcome amount must use Theme.money" },
+		{ "dismissed = true", "dismissed = false", "Collect must close the welcome popup" },
+		{ "dismissed = true", "dismissed = true\n\t\t\tremote:FireServer()", "has an unsupported request receiver" },
+		{ "modal.Parent == modals and modal.Visible", "false", "welcome popup must queue behind an open modal" },
+		{
+			":Connect(layout)\n\t\tend\n\tend\n\tfor _, child",
+			":Connect(function() end)\n\t\tend\n\tend\n\tfor _, child",
+			"welcome popup must fit the safe area",
+		},
+		{
+			"math.floor((top + limit - height) / 2)",
+			"tutorial.AbsolutePosition.Y - origin.Y",
+			"welcome popup must clear the tutorial",
+		},
+		{
+			"UDim2.fromOffset(if compact then 96 else textWidth, variant.button)",
+			"UDim2.fromOffset(if compact then 96 else textWidth, 40)",
+			"touch target must be at least 44px",
+		},
+		{ "textWidth, timeHeight", "textWidth, 10", "welcome text must fit vertically" },
+		{ "panel.Active = true", "panel.Active = false", "welcome panel must sink input" },
+		{
+			"if portrait then 344 else 360",
+			"if portrait then 332 else 360",
+			"welcome portrait must use the available space",
+		},
+		{
+			'watch(hud, { "AbsolutePosition", "AbsoluteSize" })',
+			'watch(hud, { "AbsolutePosition" })',
+			"welcome popup must reflow on resize",
+		},
+	}
+do
+	reject("WelcomeBackPopup.luau", mutation[1], mutation[2], mutation[3], checkPhoneWelcome)
+end
+
+reject(
+	"WelcomeBackPopup.luau",
+	"height = if portrait then 204 else 236",
+	"height = if portrait then 204 else 224",
+	"welcome desktop must use the large panel",
+	function(changed)
+		checkWelcomePopup(changed, 800, 600, 36, 3600, "1h")
+	end
+)
+reject(
+	"WelcomeBackPopup.luau",
+	"(menuRight + rightmost) / 2",
+	"rightmost",
+	"welcome desktop must leave breathing room",
+	function(changed)
+		checkWelcomePopup(changed, 800, 600, 36, 3600, "1h")
+	end
+)
+
+reject(
+	"WelcomeBackPopup.luau",
+	"math.floor((top + limit - height) / 2)",
+	"size.Y - height - GAP",
+	"welcome popup overlaps the native",
+	checkPhoneWelcome
+)
+reject(
+	"WelcomeBackPopup.luau",
+	"math.floor((top + limit - height) / 2)",
+	"if drop.Visible then drop.AbsolutePosition.Y - origin.Y else math.floor((top + limit - height) / 2)",
+	"welcome popup overlaps DropBoba",
+	function(changed)
+		checkWelcomePopup(changed, 667, 375, 58, 900, "15m")
+	end
+)
 
 for _, regression in
 	{
@@ -8424,7 +8867,7 @@ reject(
 
 print(
 	string.format(
-		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375 800x600 and 800x528, inventory, booth, arrow, urgency, coin wall and remote behavior, and %d negative cases",
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375 800x600 and 800x528, welcome-back, inventory, booth, arrow, urgency, coin wall and remote behavior, and %d negative cases",
 		#files,
 		rejected
 	)
