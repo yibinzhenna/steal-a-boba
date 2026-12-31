@@ -39,6 +39,8 @@ export type PlayerState = PlayerProgress & {
 	nextBobaUid: number,
 }
 export type Snapshot = PlayerProgress & {
+	completedIndexSets: { string },
+	indexIncomeBonus: number,
 	nextSlotCost: number?,
 	carrying: CarryingSnapshot?,
 	pedestals: { BobaSnapshot & { slot: number } },
@@ -178,35 +180,60 @@ function PlayerStateService.getState(player: Player): PlayerState?
 	return states[player]
 end
 
-local function getBobaIncome(state: PlayerState, boba: OwnedBoba): number
+local function isBobaDiscovered(state: PlayerState, bobaId: string): boolean
+	for _, mutation in catalog.Mutations do
+		if state.discovered[bobaId .. ":" .. mutation.id] == true then
+			return true
+		end
+	end
+	return false
+end
+
+local function getIndexSets(state: PlayerState): ({ string }, number)
+	local completed: { string } = {}
+	for _, zone in catalog.Zones do
+		local bobas = catalog.getBobasByZone(zone.id)
+		if #bobas == 2 and isBobaDiscovered(state, bobas[1].id) and isBobaDiscovered(state, bobas[2].id) then
+			table.insert(completed, zone.id)
+		end
+	end
+	return completed, math.min(#completed, 5) / 10
+end
+
+local function getBobaIncome(state: PlayerState, boba: OwnedBoba, indexBonus: number): number
 	return catalog.computeIncome(
 		boba.bobaId,
 		boba.mutation,
 		state.rebirthLevel,
 		boba.effect,
-		BobaLevels.incomeMultiplier(BobaLevels.levelFromTotalXp(boba.xp))
+		BobaLevels.incomeMultiplier(BobaLevels.levelFromTotalXp(boba.xp)),
+		indexBonus
 	) or 0
 end
 
--- Stored XP stays fixed, and rebirth clears storage before changing the rate.
 function PlayerStateService.makeStoredBoba(state: PlayerState, boba: OwnedBoba): StoredBoba
+	local _, indexBonus = getIndexSets(state)
 	return {
 		uid = boba.uid,
 		bobaId = boba.bobaId,
 		mutation = boba.mutation,
 		effect = boba.effect,
 		xp = boba.xp,
-		incomePerSec = getBobaIncome(state, boba),
+		incomePerSec = getBobaIncome(state, boba, indexBonus),
 	}
 end
 
 function PlayerStateService.recalcStats(state: PlayerState)
+	local _, indexBonus = getIndexSets(state)
 	local income = 0
 	for _, pedestal in state.pedestals do
-		pedestal.incomePerSec = getBobaIncome(state, pedestal)
+		pedestal.incomePerSec = getBobaIncome(state, pedestal, indexBonus)
 		income += pedestal.incomePerSec
 	end
 	state.incomePerSec = income
+	for _, boba in state.storage do
+		boba.incomePerSec = getBobaIncome(state, boba, indexBonus)
+	end
 	local rebirth = catalog.getRebirthTier(state.rebirthLevel) or catalog.RebirthTiers[1]
 	state.rebirthMulti = rebirth.cashMultiplier
 	local speed = catalog.getSpeedLevel(state.speedLevel) or catalog.SpeedLevels[1]
@@ -263,6 +290,7 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	local rushHourRemaining, isRushHour = rushHourProvider()
 	local activeEvent, eventRemaining = eventProvider()
 	local income = state.incomePerSec * EventCatalog.getIncomeMultiplier(activeEvent)
+	local completedIndexSets, indexIncomeBonus = getIndexSets(state)
 	return {
 		cash = state.cash,
 		pendingCash = state.pendingCash,
@@ -288,6 +316,8 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		storage = storage,
 		storageCap = PlayerStateService.StorageCap,
 		discovered = table.clone(state.discovered),
+		completedIndexSets = completedIndexSets,
+		indexIncomeBonus = indexIncomeBonus,
 		tutorialDone = state.tutorialDone,
 		trapCharges = state.trapCharges,
 		ownedGear = table.clone(state.ownedGear),

@@ -302,6 +302,11 @@ assert(
 		== catalog.getBoba(starterIds[1]).baseIncome * 5 * 1.2 * 1.5,
 	"Level multiplier must stack with mutation, effect and rebirth"
 )
+assert(
+	catalog.computeIncome(starterIds[1], "Gold", 1, "Stormy", levels.incomeMultiplier(6), 0.5)
+		== catalog.getBoba(starterIds[1]).baseIncome * 5 * 1.2 * 1.5 * 1.5,
+	"Index bonus belongs in the additive bonus group after rebirth"
+)
 
 local effects = catalog.Effects
 local expectedEffects = {
