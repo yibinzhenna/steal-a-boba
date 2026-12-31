@@ -2427,7 +2427,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	local tierTwo = catalog.getRebirthTier(2)
 	assert(not cta.Interactable, "Rebirth tier 2 must require more cash than tier 1")
 	query(query(content, "Name", "Tier"), "Text", "Tier 2")
-	query(query(content, "Name", "Progress"), "Text", "$5K / $15K")
+	query(query(content, "Name", "Progress"), "Text", "$75K / $1.2M")
 	hud.update(normalize({ rebirthLevel = 1, cash = tierTwo.requiredCash }))
 	assert(cta.Interactable, "Rebirth tier 2 must enable at its cash requirement")
 

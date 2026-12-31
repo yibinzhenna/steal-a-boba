@@ -1236,6 +1236,7 @@ state.baseId = nil
 reject(Base.canDeposit(state, boundary - 1, boundary, 3), "deposit with no base")
 state.baseId = "Base_1"
 
+state.carrying = nil
 reject(Base.rebirthState(state), "rebirth without required cash")
 state.cash = catalog.getRebirthTier(1).requiredCash
 state.pendingCash = 16
@@ -1248,9 +1249,10 @@ expect(
 		and state.pendingCash == 0
 		and state.rebirthLevel == 1
 		and state.rebirthMulti == 1.5
-		and state.speedLevel == 2,
-	"Rebirth resets cash and pending cash, retains speed, and grants a permanent multiplier"
+		and state.speedLevel == 1,
+	"Rebirth resets cash, pending cash and speed, and grants a permanent multiplier"
 )
+state.carrying = sample
 local slot = Base.canDeposit(state, boundary, boundary, 20)
 expect(slot == 1, "Deposit accepted at the range limit on the safe side")
 Base.depositState(state, slot)
@@ -1283,12 +1285,12 @@ Base.accrueIncome(state, 1)
 reject(Base.collectState(state, 30.1, 30), "cash collection cooldown")
 expect(Base.collectState(state, 30.25, 30), "cash collection after cooldown")
 
-state.cash = catalog.getSpeedLevel(3).cost - 1
+state.cash = catalog.getSpeedLevel(2).cost - 1
 reject(Base.upgradeState(state), "speed upgrade with insufficient cash")
 state.cash += 1
-expect(Base.upgradeState(state) and state.cash == 0 and state.speedLevel == 3, "Upgrade spends server cash")
+expect(Base.upgradeState(state) and state.cash == 0 and state.speedLevel == 2, "Upgrade spends server cash")
 do
-	local carrySpeed = catalog.getSpeedLevel(3).walkSpeed * 0.79
+	local carrySpeed = catalog.getSpeedLevel(2).walkSpeed * 0.79
 	expect(state.walkSpeed == carrySpeed, "A Common Gold carry slows upgraded speed")
 	state.carrying = table.clone(sample)
 	for _, effect in catalog.Effects do
@@ -1299,14 +1301,14 @@ do
 end
 state.carrying = nil
 State.recalcStats(state)
-expect(state.walkSpeed == catalog.getSpeedLevel(3).walkSpeed, "Releasing the cup restores upgraded speed")
+expect(state.walkSpeed == catalog.getSpeedLevel(2).walkSpeed, "Releasing the cup restores upgraded speed")
 state.speedLevel = #catalog.SpeedLevels
 reject(Base.upgradeState(state), "max speed level")
 state.cash = catalog.getRebirthTier(2).requiredCash
 expect(Base.rebirthState(state), "Rebirth succeeds with occupied pedestals")
 expect(
-	#state.pedestals == 0 and state.incomePerSec == 0 and state.rebirthMulti == 2,
-	"Rebirth clears income and pedestals"
+	#state.pedestals == 3 and state.incomePerSec == 3 * boba.baseIncome * 1.5 * 2 and state.rebirthMulti == 2,
+	"Rebirth keeps three pedestals and applies the new income multiplier"
 )
 state.rebirthLevel = #catalog.RebirthTiers - 1
 reject(Base.rebirthState(state), "max rebirth tier")
@@ -2060,7 +2062,7 @@ reject(
 expect(countdownLabel.Text == "03:54", "Replacement sign under Map.Runway updates during the normal phase")
 live.cash = catalog.getRebirthTier(1).requiredCash
 Base.rebirth(player)
-expect(#placedBobas:GetChildren() == 0 and live.rebirthMulti == 1.5, "Rebirth removes actual placed visuals")
+expect(#placedBobas:GetChildren() == 1 and live.rebirthMulti == 1.5, "Rebirth restores the kept cup visual")
 checkSnapshotIncome(updates[player], 1, "Rebirth")
 
 local countdown, inRush = Runway.rushHourAt(239.2)
@@ -2095,6 +2097,7 @@ expect(countdownLabel.Text == "04:00", "Countdown label returns to the normal ph
 
 do
 	live.unlockedSlots = catalog.MaxSlots
+	table.clear(live.pedestals)
 	Base.restorePedestals(player)
 	local customers = make("Folder", "Customers", assets)
 	local second = make("Model", "Customer_2", customers)
@@ -2292,21 +2295,25 @@ do
 	expect(pendingSign.Enabled, "Pending cash becomes visible again after another tick")
 	live.cash = catalog.getRebirthTier(2).requiredCash
 	Base.rebirth(player)
-	reject(
-		#placedBobas:GetChildren() > 0
-			or firstCustomer.Parent
-			or firstCup.Parent
-			or thirdCup.Parent
-			or #updates[player].pedestals > 0,
-		"rebirth leaves no placed visuals"
+	expect(
+		#placedBobas:GetChildren() == 3
+			and not firstCustomer.Parent
+			and not firstCup.Parent
+			and not thirdCup.Parent
+			and #updates[player].pedestals == 3,
+		"Rebirth clears old customers and respawns the kept cups"
 	)
 	reject(pendingSign.Enabled, "rebirth hides the pending cash sign")
 	checkSnapshotIncome(updates[player], 2, "Rebirth after customer deposits")
-	checkPlacePrompts(bases.Base_1, catalog.MaxSlots)
+	for slot = 1, catalog.MaxSlots do
+		local anchor = anchorAt(slot)
+		local host = anchor:FindFirstChild("PromptPoint") or anchor
+		expect(host.PlacePrompt.Enabled == (slot > 3), "Rebirth refreshes PlacePrompt " .. slot)
+	end
 
 	first.Parent = customers
-	depositSample(1, 1, false)
-	expect(#placedBobas:GetChildren() == 2, "A customer and its cup are present before leaving")
+	depositSample(1, 4, false)
+	expect(#placedBobas:GetChildren() == 5, "A new customer and cup join the three kept cups before leaving")
 	checkCustomerParts(assert(placedBobas:FindFirstChild("Customer_1")))
 	customers:Destroy()
 	second:Destroy()
@@ -4240,13 +4247,13 @@ function persistence.verify()
 				"Bad currency and level values use defaults"
 			)
 		end
-		for _, bad in { 1.5, 16 } do
-			local profile = persistence.module.sanitize({ speedLevel = bad, rebirthLevel = bad })
-			expect(
-				profile.speedLevel == 1 and profile.rebirthLevel == 0,
-				"Invalid speed and rebirth levels use defaults"
-			)
-		end
+		local fractional = persistence.module.sanitize({ speedLevel = 1.5, rebirthLevel = 1.5 })
+		expect(fractional.speedLevel == 1 and fractional.rebirthLevel == 0, "Fractional levels use defaults")
+		local aboveMax = persistence.module.sanitize({ speedLevel = 16, rebirthLevel = 16 })
+		expect(
+			aboveMax.speedLevel == 1 and aboveMax.rebirthLevel == #catalog.RebirthTiers - 1,
+			"Clamp high rebirth saves"
+		)
 		reject(next(persistence.module.migrate(nil)), "nil migrate returns an empty record")
 		reject(next(persistence.module.migrate(42)), "non-table migrate returns an empty record")
 		expect(
@@ -5759,6 +5766,14 @@ function persistence.verifyGear()
 		carriedByVictim.unlockedZone = 1
 	end
 	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
+	state.cash = 60000
+	request(buy, { gearId = "GalaxyKicks" })
+	expect(
+		state.cash == 60000
+			and not state.ownedGear.GalaxyKicks
+			and toasts[shopper] == "Reach Rebirth 1 to unlock Galaxy Kicks!",
+		"Galaxy Kicks require Rebirth 1 even with enough cash"
+	)
 	state.cash = 1499
 	request(buy, { gearId = "Sneakers" })
 	reject(state.ownedGear.Sneakers or state.cash ~= 1499, "Cannot buy shoes without enough cash")
@@ -5914,16 +5929,21 @@ function persistence.verifyGear()
 	expect(
 		state.cash == 0
 			and state.rebirthLevel == 1
-			and state.speedLevel == 2
+			and state.speedLevel == 1
 			and state.ownedGear.Sneakers
 			and state.equippedShoe == "Sneakers",
-		"Rebirth preserves owned and equipped shoes and speed level"
+		"Rebirth resets speed and preserves owned and equipped shoes"
 	)
-	checkSpeed(leveledSpeed * 1.1, "Rebirth applies the equipped shoe speed")
+	local starterSpeed = catalog.SpeedLevels[1].walkSpeed
+	checkSpeed(starterSpeed * 1.1, "Rebirth applies the equipped shoe multiplier to starter speed")
 	request(equip, {})
 	reject(state.equippedShoe or updates[shopper].equippedShoe, "Empty equip payload unequips shoes")
 	reject(character:FindFirstChild("WornShoes"), "Unequip removes both shoes")
-	checkSpeed(leveledSpeed, "Unequip restores speed-level movement")
+	checkSpeed(starterSpeed, "Unequip restores starter speed")
+	movePlayer(shopper, Vector3.new(0, 2, boundary - 3))
+	state.cash = 60000
+	request(buy, { gearId = "GalaxyKicks" })
+	expect(state.cash == 0 and updates[shopper].ownedGear.GalaxyKicks, "Rebirth 1 unlocks the Galaxy Kicks purchase")
 
 	local rig = activeBaristas[zoneId]
 	local home = runwayMap[zoneId].PatrolWaypoints.WP_1.Position
@@ -6240,18 +6260,27 @@ function persistence.verifyGear()
 	state.unlockedZone = 1
 	for _, shoe in
 		{
-			{ id = "CometKicks", price = 120000, multiplier = 1.55 },
-			{ id = "BobaBlitz", price = 500000, multiplier = 1.7 },
+			{ id = "CometKicks", tier = 2, price = 120000, multiplier = 1.55 },
+			{ id = "BobaBlitz", tier = 3, price = 500000, multiplier = 1.7 },
 		}
 	do
+		state.cash = shoe.price
+		request(buy, { gearId = shoe.id })
+		expect(state.cash == shoe.price and not state.ownedGear[shoe.id], shoe.id .. " is locked before its tier")
+		state.cash = catalog.getRebirthTier(shoe.tier).requiredCash
+		remotes.Rebirth.OnServerEvent:Fire(shopper)
+		expect(state.rebirthLevel == shoe.tier, shoe.id .. " unlocks at its required tier")
 		state.cash = shoe.price
 		request(buy, { gearId = shoe.id })
 		expect(state.cash == 0 and state.ownedGear[shoe.id], shoe.id .. " can be purchased for its catalog price")
 		request(equip, { gearId = shoe.id })
 		expect(updates[shopper].equippedShoe == shoe.id, shoe.id .. " can be equipped")
 		persistence.checkWornShoes(character, shoes[shoe.id])
-		checkSpeed(leveledSpeed * shoe.multiplier, shoe.id .. " applies its multiplier")
+		checkSpeed(starterSpeed * shoe.multiplier, shoe.id .. " applies its multiplier")
 	end
+	state.cash = catalog.getRebirthTier(4).requiredCash
+	remotes.Rebirth.OnServerEvent:Fire(shopper)
+	expect(state.rebirthLevel == 4, "Rebirth 4 unlocks the last speed level")
 	state.speedLevel, state.cash = 14, 300000
 	tick(0.2)
 	remotes.UpgradeSpeed.OnServerEvent:Fire(shopper)
@@ -8725,14 +8754,13 @@ function persistence.verifyBobaStorage()
 	nextUid = state.nextBobaUid
 	fire(guest, "Rebirth")
 	expect(
-		updates[guest].indexIncomeBonus == 0.3 and state.incomePerSec == 0,
-		"Rebirth keeps sets and clears active income"
+		updates[guest].indexIncomeBonus == 0.3 and state.incomePerSec > 0,
+		"Rebirth keeps sets and earns income from retained Bobas"
 	)
 	expect(
-		#state.storage == 0 and #state.pedestals == 0 and state.pendingCash == 0 and state.nextBobaUid == nextUid,
-		"Rebirth clears both inventories and keeps the uid counter"
+		#state.storage == 0 and #state.pedestals == 3 and state.pendingCash == 0 and state.nextBobaUid == nextUid,
+		"Rebirth keeps three Bobas on pedestals, clears storage and keeps the uid counter"
 	)
-	refuse("EquipBest", {}, "You have no Bobas to equip.")
 	startCarry(id)
 	persistence.elapseReturnTime(guest)
 	movePlayer(guest, home)
@@ -9174,6 +9202,576 @@ end
 
 persistence.verifySeatMigration()
 persistence.verifySeatPurchases()
+
+function persistence.verifyRebirth()
+	local tierOneCost = catalog.getRebirthTier(1).requiredCash
+	local tierTwoCost = catalog.getRebirthTier(2).requiredCash
+	local function candidate(uid: number, xp: number, slot: number?): any
+		return { uid = uid, xp = xp, slot = slot, bobaId = "classic_milk_tea", mutation = "Galaxy", effect = "Frosty" }
+	end
+	local existingVisuals = placedBobas:GetChildren()
+	local function getCafeVisuals(): { any }
+		local visuals = {}
+		for _, model in placedBobas:GetChildren() do
+			if not table.find(existingVisuals, model) then
+				table.insert(visuals, model)
+			end
+		end
+		return visuals
+	end
+	local guest = makePlayer(645)
+	local profile = {
+		version = 1,
+		cash = tierOneCost - 1,
+		pendingCash = 17,
+		rebirthLevel = 0,
+		speedLevel = 12,
+		unlockedZone = 4,
+		unlockedSlots = 7,
+		tutorialDone = true,
+		trapCharges = 1,
+		ownedGear = { GalaxyKicks = true, BobaBlitz = true },
+		equippedShoe = "BobaBlitz",
+		settings = { cameraShake = false, gearVisible = false },
+		discovered = { ["classic_milk_tea:Galaxy"] = true, ["honey_pearl_tea:Normal"] = true },
+		nextBobaUid = 71,
+		pedestals = {
+			{ uid = 20, xp = 29, slot = 5, bobaId = "matcha_cream_boba", mutation = "Normal" },
+			candidate(50, 308, 6),
+			candidate(40, 308, 7),
+		},
+		storage = {
+			candidate(70, 309),
+			candidate(30, 308),
+			candidate(60, 309),
+			{ uid = 10, xp = 500, bobaId = "honey_pearl_tea", mutation = "Normal" },
+		},
+	}
+	persistence.store.records.player_645 = profile
+	playerService.PlayerAdded:Fire(guest)
+	local state = State.getState(guest)
+	local base = bases[state.baseId]
+	local sign = base.CollectZone.PendingCashSign
+	local savedOffset = persistence.coinWallElapsed
+	local function fire(name: string, ...: any)
+		persistence.coinWallElapsed = (persistence.coinWallElapsed or 0) + 0.16
+		remotes[name].OnServerEvent:Fire(guest, ...)
+	end
+	local function checkSpeed(speed: number, label: string)
+		expect(state.walkSpeed == speed and math.abs(guest.Character.Humanoid.WalkSpeed - speed) < 0.001, label)
+	end
+	expect(
+		state.rebirthLevel == 0
+			and state.speedLevel == 12
+			and state.equippedShoe == "BobaBlitz"
+			and state.ownedGear.GalaxyKicks
+			and state.ownedGear.BobaBlitz
+			and sign.Enabled,
+		"Legacy Speed Lv 12 and both owned shoes load at Rebirth 0"
+	)
+	checkSpeed(33 * 1.7, "The legacy equipped shoe multiplies the saved Speed Lv 12")
+	fire("EquipGear", {})
+	expect(state.equippedShoe == nil, "A saved gated shoe can be unequipped")
+	checkSpeed(33, "Unequipping preserves grandfathered speed")
+	fire("EquipGear", { gearId = "GalaxyKicks" })
+	checkSpeed(33 * 1.42, "Saved Galaxy Kicks can be equipped at Rebirth 0")
+	fire("EquipGear", { gearId = "BobaBlitz" })
+	checkSpeed(33 * 1.7, "Saved Boba Blitz can be re-equipped at Rebirth 0")
+
+	local preview = updates[guest].rebirthPreview
+	local nextTier = preview.nextTier
+	expect(
+		preview.cost == tierOneCost
+			and nextTier.tier == 1
+			and nextTier.cashMultiplier == 1.5
+			and table.concat(nextTier.unlockedSpeedLevels, ",") == "9,10"
+			and table.concat(nextTier.unlockedShoes, ",") == "GalaxyKicks"
+			and table.concat(preview.resets, ",") == "cash,pendingCash,speedLevel,otherBobas",
+		"Rebirth preview gives the price, multiplier, unlocks and resets"
+	)
+	local uids, xp = { 60, 70, 50 }, { 309, 309, 308 }
+	local baseIncome = 5 * 6 * persistence.levels.incomeMultiplier(5)
+	local currentIncome = baseIncome * 1.1
+	expect(#preview.keptBobas == 3, "Preview keeps exactly three eligible Bobas")
+	for slot, uid in uids do
+		local boba = preview.keptBobas[slot]
+		expect(
+			boba.uid == uid
+				and boba.bobaId == "classic_milk_tea"
+				and boba.mutation == "Galaxy"
+				and boba.effect == "Frosty"
+				and boba.level == 5
+				and boba.income == currentIncome,
+			"Preview ranks leveled income, XP, pedestal position and uid at rank " .. slot
+		)
+	end
+
+	local function capture(value: any): () -> boolean
+		local fields = table.clone(value)
+		local childChecks: { () -> boolean } = {}
+		for _, field in fields do
+			if type(field) == "table" then
+				table.insert(childChecks, capture(field))
+			end
+		end
+		return function()
+			for key, field in fields do
+				if value[key] ~= field then
+					return false
+				end
+			end
+			for key in value do
+				if fields[key] == nil then
+					return false
+				end
+			end
+			for _, unchanged in childChecks do
+				if not unchanged() then
+					return false
+				end
+			end
+			return true
+		end
+	end
+	local function refuseRebirth(message: string)
+		local unchanged, snapshot = capture(state), updates[guest]
+		fire("Rebirth")
+		expect(unchanged() and updates[guest] == snapshot and toasts[guest] == message, message)
+	end
+	refuseRebirth("You need " .. tierOneCost .. " cash to rebirth.")
+	state.cash = tierOneCost
+	state.carrying = table.clone(sample)
+	State.recalcStats(state)
+	refuseRebirth("Drop or place the Boba you're carrying before rebirthing!")
+	state.carrying = nil
+
+	local oldPedestals, oldStorage = state.pedestals, state.storage
+	local oldVisuals = getCafeVisuals()
+	expect(#oldVisuals == 3, "The legacy cafe loads all three placed Boba models")
+	local preserved = {}
+	for _, field in
+		{
+			"ownedGear",
+			"equippedShoe",
+			"trapCharges",
+			"discovered",
+			"unlockedSlots",
+			"unlockedZone",
+			"nextBobaUid",
+			"tutorialDone",
+			"settings",
+			"baseId",
+		}
+	do
+		preserved[field] = state[field]
+	end
+	local preservedValues = capture(preserved)
+	fire("Rebirth")
+	expect(
+		state.cash == 0
+			and state.pendingCash == 0
+			and state.speedLevel == 1
+			and state.rebirthLevel == 1
+			and state.rebirthMulti == 1.5
+			and not sign.Enabled,
+		"Rebirth resets balances and speed, advances the tier, and clears the pending sign"
+	)
+	expect(
+		#state.pedestals == 3
+			and state.pedestals ~= oldPedestals
+			and #state.storage == 0
+			and state.storage ~= oldStorage,
+		"Rebirth replaces both inventories with the kept pedestals and empty storage"
+	)
+	for field, value in preserved do
+		expect(state[field] == value, "Rebirth preserves " .. field)
+	end
+	expect(
+		preservedValues() and updates[guest].indexIncomeBonus == 0.1,
+		"Rebirth leaves preserved values and Index bonus intact"
+	)
+	local newIncome = baseIncome * 1.5 * 1.1
+	for slot, uid in uids do
+		local boba = state.pedestals[slot]
+		local snapshot = updates[guest]
+		expect(
+			boba.uid == uid
+				and boba.slot == slot
+				and boba.xp == xp[slot]
+				and boba.incomePerSec == newIncome
+				and boba.bobaId == preview.keptBobas[slot].bobaId
+				and boba.mutation == preview.keptBobas[slot].mutation
+				and boba.effect == preview.keptBobas[slot].effect
+				and snapshot.pedestals[slot].level == 5
+				and snapshot.rebirthPreview.keptBobas[slot].income == newIncome,
+			"Rebirth places the previewed Boba with its exact identity and new income on slot " .. slot
+		)
+	end
+	checkSpeed(16 * 1.7, "The retained shoe multiplier applies immediately to base speed")
+	expect(state.incomePerSec == 3 * newIncome, "The server immediately sums income from the kept Bobas")
+	checkSnapshotIncome(updates[guest], 1, "Rebirth sync")
+	local rebuiltSlots = {}
+	for _, model in oldVisuals do
+		reject(model.Parent, "Rebirth clears the old placed cup model")
+	end
+	local rebuiltVisuals = getCafeVisuals()
+	expect(#rebuiltVisuals == 3, "The reborn cafe has three Boba models")
+	for _, model in rebuiltVisuals do
+		rebuiltSlots[model:GetAttribute("PedestalSlot")] = model.Name
+	end
+	for slot = 1, catalog.MaxSlots do
+		local anchor = base.Pedestals["Pedestal_" .. slot].SlotAnchor
+		local host = anchor:FindFirstChild("PromptPoint") or anchor
+		expect(
+			rebuiltSlots[slot] == (if slot <= 3 then "classic_milk_tea" else nil)
+				and host.PlacePrompt.Enabled == (slot > 3 and slot <= 7)
+				and (slot <= 4 or host.UnlockPrompt.Enabled == (slot == 8)),
+			"Rebirth restores the visual and seat prompts for slot " .. slot
+		)
+	end
+	local unchanged, snapshot = capture(state), updates[guest]
+	remotes.Rebirth.OnServerEvent:Fire(guest)
+	expect(unchanged() and updates[guest] == snapshot, "An immediate repeat remote leaves the reborn state intact")
+	refuseRebirth("You need " .. tierTwoCost .. " cash to rebirth.")
+
+	state.cash = 1000000
+	for level = 2, 10 do
+		fire("UpgradeSpeed")
+		expect(state.speedLevel == level, "Rebirth 1 can reach Speed Lv " .. level)
+	end
+	local balance = state.cash
+	fire("UpgradeSpeed")
+	expect(
+		state.speedLevel == 10 and state.cash == balance and toasts[guest] == "Reach Rebirth 2 to unlock Speed Lv 11!",
+		"After the reset, Speed Lv 11 requires Rebirth 2"
+	)
+	local starter = State.createState()
+	starter.speedLevel = 8
+	local upgraded, message = Base.upgradeState(starter)
+	expect(
+		not upgraded and starter.speedLevel == 8 and message == "Reach Rebirth 1 to unlock Speed Lv 9!",
+		"T0 speed gate precedes cash check"
+	)
+
+	state.rebirthLevel = #catalog.RebirthTiers - 1
+	State.recalcStats(state)
+	local maxPreview = State.getSnapshot(guest).rebirthPreview
+	expect(
+		maxPreview.cost == nil and maxPreview.nextTier == nil and #maxPreview.keptBobas == 3,
+		"Max-tier preview keeps the list and omits the next tier"
+	)
+	refuseRebirth("You have reached the highest rebirth tier.")
+	playerService.PlayerRemoving:Fire(guest)
+	table.remove(players, assert(table.find(players, guest)))
+	persistence.coinWallElapsed = savedOffset
+end
+
+persistence.verifyRebirth()
+
+do
+	-- Deterministic solo pacing on the uniform runway from difficulty-queue.md (place v21/v22).
+	type Cup = { baseIncome: number, xp: number }
+	type Cafe = {
+		cash: number,
+		speedLevel: number,
+		shoeMultiplier: number,
+		seats: number,
+		unlockedZone: number,
+		cups: { Cup },
+	}
+	type ZoneRun = {
+		baseIncome: number,
+		holdSeconds: number,
+		returnSecondsPerStud: number,
+		padZ: number,
+		runwayDistance: number,
+	}
+
+	local levels = persistence.levels
+	local shoes = env.require(engine.ReplicatedStorage.Shared.GearCatalog).getShoes()
+	local zoneLength, nestX, padOffset, wallInset = 176, 32, 12.96, 10
+	-- Approximate the fixture's 46 studs of plaza depth and a 38-stud lateral approach.
+	local plazaDistance, turnaroundSeconds = 60, 3
+	local zoneRuns: { ZoneRun } = {}
+	-- RunwayService's normal spawn weights. Average income and return time
+	-- separately so slow carries contribute their full share of travel time.
+	local mutationWeights = { Normal = 88, Gold = 8, Diamond = 3, Rainbow = 0.9, Galaxy = 0.1 }
+	for _, zone in catalog.Zones do
+		local padZ = (zone.index - 0.5) * zoneLength - padOffset
+		-- Average the two near-pad diagonals from (0, 0). Alternating nest sides mirror the X distances.
+		local innerDistance = math.sqrt(padZ ^ 2 + (nestX - padOffset) ^ 2)
+		local outerDistance = math.sqrt(padZ ^ 2 + (nestX + padOffset) ^ 2)
+		local run = {
+			baseIncome = 0,
+			holdSeconds = 0,
+			returnSecondsPerStud = 0,
+			padZ = padZ,
+			runwayDistance = (innerDistance + outerDistance) / 2,
+		}
+		local totalWeight = 0
+		for _, boba in catalog.getBobasByZone(zone.id) do
+			local pickWeight = if boba.rarity == "Common" then 80 else 20
+			for _, mutation in catalog.Mutations do
+				local weight = pickWeight * assert(mutationWeights[mutation.id], "Missing pacing mutation weight")
+				totalWeight += weight
+				run.baseIncome += weight * boba.baseIncome * mutation.incomeMultiplier
+				run.holdSeconds += weight * catalog.getGrabHoldTime(boba.rarity)
+				run.returnSecondsPerStud += weight / catalog.getCarryMultiplier(boba.id, mutation.id)
+			end
+		end
+		assert(totalWeight > 0, "No cups to simulate in " .. zone.id)
+		run.baseIncome /= totalWeight
+		run.holdSeconds /= totalWeight
+		run.returnSecondsPerStud /= totalWeight
+		zoneRuns[zone.index] = run
+	end
+
+	local function cupIncome(cup: Cup): number
+		return cup.baseIncome * levels.incomeMultiplier(levels.levelFromTotalXp(cup.xp))
+	end
+
+	local function cafeIncome(cafe: Cafe, rebirthMultiplier: number): number
+		local income = 0
+		for _, cup in cafe.cups do
+			income += cupIncome(cup)
+		end
+		-- Assume both cups are discovered as soon as a zone is unlocked.
+		return income * rebirthMultiplier * (1 + math.min(cafe.unlockedZone, 5) / 10)
+	end
+
+	local function accrue(cafe: Cafe, rebirthMultiplier: number, seconds: number): number
+		local earned = 0
+		while seconds > 0 do
+			local step = math.min(seconds, 1)
+			earned += cafeIncome(cafe, rebirthMultiplier) * step
+			for _, cup in cafe.cups do
+				cup.xp = math.min(cup.xp + step * levels.XpPerSecond, levels.MaxTotalXp)
+			end
+			seconds -= step
+		end
+		return earned
+	end
+
+	local function walkSpeed(cafe: Cafe): number
+		return catalog.SpeedLevels[cafe.speedLevel].walkSpeed * cafe.shoeMultiplier
+	end
+
+	local function highestRecommendedZone(speed: number, unlockedZone: number): number
+		for index = unlockedZone, 1, -1 do
+			if speed >= catalog.Zones[index].recommendedSpeed then
+				return index
+			end
+		end
+		error("Speed is below the starter zone recommendation")
+	end
+
+	local function checkChase(zoneIndex: number, speed: number)
+		local zone, run = catalog.Zones[zoneIndex], zoneRuns[zoneIndex]
+		-- Compare the guard's travel after the 0.4 s wake delay with the carrier's
+		-- travel from the grab to Z 0 along the same path. Ignore special attacks.
+		local returnSeconds = run.runwayDistance * run.returnSecondsPerStud / speed
+		local chaseDistance = zone.chaseSpeed * math.max(0, returnSeconds - 0.4)
+		assert(chaseDistance < run.runwayDistance, "Typical return outrun by " .. zone.name .. " at speed " .. speed)
+	end
+
+	local function bestShoeMultiplier(tier: number): number
+		local best = 1
+		for _, shoe in shoes do
+			if shoe.requiredRebirth <= tier then
+				best = math.max(best, shoe.speedMultiplier)
+			end
+		end
+		return best
+	end
+
+	local function tierSpeedCap(tier: number): number
+		local bestWalkSpeed = catalog.SpeedLevels[1].walkSpeed
+		for _, speed in catalog.SpeedLevels do
+			if speed.requiredRebirth > tier then
+				break
+			end
+			bestWalkSpeed = speed.walkSpeed
+		end
+		return bestWalkSpeed * bestShoeMultiplier(tier)
+	end
+
+	local function spendCash(cafe: Cafe, tier: number, rebirthMultiplier: number, targetCash: number)
+		-- Buy the cheapest useful upgrade at the cafe, taking the best
+		-- affordable shoe as the shoe option. Save once rebirth is about a
+		-- minute away at the current income. Speed wins ties, then shoe, seat, wall.
+		while targetCash - cafe.cash > cafeIncome(cafe, rebirthMultiplier) * 60 do
+			local speed = catalog.SpeedLevels[cafe.speedLevel + 1]
+			local speedCost = if speed and speed.requiredRebirth <= tier then speed.cost else math.huge
+			local shoeCost, shoeMultiplier = math.huge, cafe.shoeMultiplier
+			for _, shoe in shoes do
+				if
+					shoe.requiredRebirth <= tier
+					and shoe.price <= cafe.cash
+					and shoe.speedMultiplier > shoeMultiplier
+				then
+					shoeCost, shoeMultiplier = shoe.price, shoe.speedMultiplier
+				end
+			end
+			local seatCost = if #cafe.cups == cafe.seats then catalog.SlotUnlockCosts[cafe.seats + 1] else nil
+			local zone = catalog.Zones[cafe.unlockedZone + 1]
+			local wallCost = if zone and walkSpeed(cafe) >= zone.recommendedSpeed then zone.unlockCost else math.huge
+			local cost = math.min(speedCost, shoeCost, seatCost or math.huge, wallCost)
+			if cost > cafe.cash then
+				break
+			end
+			cafe.cash -= cost
+			if cost == speedCost then
+				cafe.speedLevel += 1
+			elseif cost == shoeCost then
+				cafe.shoeMultiplier = shoeMultiplier
+			elseif cost == seatCost then
+				cafe.seats += 1
+			else
+				-- Budget the wall on departure and buy it on the way into the zone.
+				cafe.unlockedZone += 1
+			end
+		end
+	end
+
+	local function deposit(cafe: Cafe, baseIncome: number)
+		local cup = { baseIncome = baseIncome, xp = 0 }
+		if #cafe.cups < cafe.seats then
+			table.insert(cafe.cups, cup)
+			return
+		end
+		local lowestSlot, lowestIncome = 1, math.huge
+		for slot, placed in cafe.cups do
+			local income = cupIncome(placed)
+			if income < lowestIncome then
+				lowestSlot, lowestIncome = slot, income
+			end
+		end
+		if cupIncome(cup) > lowestIncome then
+			cafe.cups[lowestSlot] = cup
+		end
+	end
+
+	local cafe: Cafe =
+		{ cash = 0, speedLevel = 1, shoeMultiplier = 1, seats = catalog.StartingSlots, unlockedZone = 1, cups = {} }
+	local previousMinutes, previousSafeZone = 0, 0
+	local starterGoal = catalog.SpeedLevels[8]
+	assert(
+		starterGoal.requiredRebirth == 0
+			and starterGoal.walkSpeed * bestShoeMultiplier(0) >= catalog.Zones[3].recommendedSpeed,
+		"Tier 0 must reach zone 3's recommended speed with Speed Lv 8 and ungated shoes"
+	)
+	for zoneIndex = 1, 3 do
+		checkChase(zoneIndex, catalog.Zones[zoneIndex].recommendedSpeed)
+	end
+	print("Rebirth pacing (first-minute income is the kept cups' average $/s)")
+	print("Place v21/v22 runway from Z 0 to 880, five 176-stud zones. Average of both near-pad routes from X 0.")
+	print("Nests at X ±32. Near pads at X ±19.04 or ±44.96, Z 75.04/251.04/427.04/603.04/779.04.")
+	print("Plaza walk is 60 studs each way at unencumbered speed (46 Z, ~38 X). Return on the runway at carry speed.")
+	print("The chase starts after a 0.4 s wake delay and ends at Z 0. Deposit and turnaround take 3 s.")
+	print("Buy walls at Z 186/362/538/714 on the outbound leg. The purchase adds no detour or delay.")
+	print("Solo, clear weather, weighted cups and mutations, no effects or special attacks.")
+	print("Both cups count toward the index at zone unlock. Placed cups gain 1 XP/s. Rebirth keeps three cups with XP.")
+	print("Tier | Next | Minutes | Max speed | Safe zone at cap | Zone run | Before $/s | First minute $/s | Kept")
+	for index, tier in catalog.RebirthTiers do
+		local speedCap = tierSpeedCap(tier.tier)
+		local safeZone = highestRecommendedZone(speedCap, #catalog.Zones)
+		checkChase(safeZone, speedCap)
+		assert(safeZone >= previousSafeZone, "Max safe zone regressed at rebirth " .. tier.tier)
+		previousSafeZone = safeZone
+		local nextTier = catalog.RebirthTiers[index + 1]
+		if not nextTier then
+			print(
+				string.format(
+					"%4d |    - |       - | %9.2f | %16d |        - |          - |                - |    -",
+					tier.tier,
+					speedCap,
+					safeZone
+				)
+			)
+			break
+		end
+
+		local elapsed, highestRun = 0, 0
+		while cafe.cash < nextTier.requiredCash do
+			assert(elapsed < 60 * 60, "Rebirth pacing exceeded one hour at tier " .. tier.tier)
+			local zoneAtDeparture = cafe.unlockedZone
+			spendCash(cafe, tier.tier, tier.cashMultiplier, nextTier.requiredCash)
+			local plannedZone = cafe.unlockedZone
+			local speed = walkSpeed(cafe)
+			local zoneIndex = highestRecommendedZone(speed, plannedZone)
+			local run = zoneRuns[zoneIndex]
+			checkChase(zoneIndex, speed)
+			local outboundSeconds = (plazaDistance + run.runwayDistance) / speed
+			local returnSeconds = (plazaDistance + run.runwayDistance * run.returnSecondsPerStud) / speed
+			local tripSeconds = outboundSeconds + run.holdSeconds + returnSeconds
+			-- The wall cost was reserved by the spending policy. Apply each unlock and its
+			-- index bonus when the straight outbound route crosses the wall's leading edge.
+			cafe.unlockedZone = zoneAtDeparture
+			local earnings, walkedSeconds = 0, 0
+			for wallZone = zoneAtDeparture + 1, plannedZone do
+				local wallZ = (wallZone - 1) * zoneLength + wallInset
+				local wallSeconds = (plazaDistance + run.runwayDistance * wallZ / run.padZ) / speed
+				earnings += accrue(cafe, tier.cashMultiplier, wallSeconds - walkedSeconds)
+				cafe.unlockedZone = wallZone
+				walkedSeconds = wallSeconds
+			end
+			earnings += accrue(cafe, tier.cashMultiplier, tripSeconds - walkedSeconds)
+			deposit(cafe, run.baseIncome)
+			-- Collect after each return. Keeping the fractional pending remainder
+			-- in this balance gives the same affordability for whole-dollar prices.
+			cafe.cash += earnings + accrue(cafe, tier.cashMultiplier, turnaroundSeconds)
+			elapsed += tripSeconds + turnaroundSeconds
+			highestRun = math.max(highestRun, zoneIndex)
+		end
+
+		local before = cafeIncome(cafe, tier.cashMultiplier)
+		table.sort(cafe.cups, function(a, b)
+			local aIncome, bIncome = cupIncome(a), cupIncome(b)
+			return if aIncome == bIncome then a.xp > b.xp else aIncome > bIncome
+		end)
+		while #cafe.cups > State.RebirthKeepCount do
+			table.remove(cafe.cups)
+		end
+		cafe.cash, cafe.speedLevel = 0, 1
+		-- Measure the kept cups in isolation without advancing the real sim.
+		local firstMinute = table.clone(cafe)
+		firstMinute.cups = {}
+		for _, cup in cafe.cups do
+			table.insert(firstMinute.cups, table.clone(cup))
+		end
+		local after = accrue(firstMinute, nextTier.cashMultiplier, 60) / 60
+		local minutes = elapsed / 60
+		print(
+			string.format(
+				"%4d | %4d | %7.2f | %9.2f | %16d | %8d | %10.2f | %16.2f | %4d",
+				tier.tier,
+				nextTier.tier,
+				minutes,
+				speedCap,
+				safeZone,
+				highestRun,
+				before,
+				after,
+				#cafe.cups
+			)
+		)
+		if tier.tier == 0 then
+			assert(safeZone >= 3 and highestRun >= 3, "Tier 0 must unlock and run zone 3 before rebirth")
+		end
+		if tier.tier <= 2 then
+			assert(minutes >= 5 and minutes <= 15, "Early rebirth should take 5–15 minutes at tier " .. tier.tier)
+		end
+		if previousMinutes > 0 then
+			local ratio = minutes / previousMinutes
+			assert(ratio >= 0.8 and ratio <= 2.5, "Rebirth pacing jump at tier " .. tier.tier .. ": " .. ratio)
+		end
+		assert(
+			#cafe.cups == 3 and before > 0 and after > 0 and after >= before * 0.4,
+			"Rebirth lost too much income at tier " .. tier.tier
+		)
+		previousMinutes = minutes
+	end
+end
 
 function persistence.verifyThrowRules()
 	local Throw = loadService("BaristaThrow")

@@ -165,10 +165,12 @@ local function validateCatalog(catalog: any)
 
 	local costs = { 0, 400, 900, 1800, 3500, 6000, 9000, 13000, 18000, 24000, 32000, 45000, 70000, 150000, 300000 }
 	local speeds = { 16, 18, 20, 23, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36 }
+	local requiredTiers = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4 }
 	assert(#catalog.SpeedLevels == #costs, "Expected 15 speed levels")
 	local lastCost, lastSpeed = -1, 0
 	for index, speed in catalog.SpeedLevels do
 		assert(speed.level == index, "Wrong speed level order")
+		assert(speed.requiredRebirth == requiredTiers[index], "Wrong speed rebirth gate at level " .. index)
 		assert(speed.cost > lastCost and speed.cost < math.huge, "Speed costs must increase")
 		assert(speed.walkSpeed > lastSpeed and speed.walkSpeed < math.huge, "Walk speed must increase")
 		assert(
@@ -178,17 +180,19 @@ local function validateCatalog(catalog: any)
 		lastCost, lastSpeed = speed.cost, speed.walkSpeed
 	end
 
-	assert(#catalog.RebirthTiers >= 2, "Missing rebirth upgrades")
+	local multipliers = { 1, 1.5, 2, 3, 4.5, 6.5, 9.5, 14 }
+	assert(#catalog.RebirthTiers == #multipliers, "Expected eight rebirth tiers")
+	assert(catalog.RebirthTiers[1].requiredCash == 0, "Starter rebirth tier must be free")
 	local lastRequirement, lastMultiplier = -1, 0
 	for index, rebirth in catalog.RebirthTiers do
-		local requirement = rebirth.requiredCash or rebirth.requiredSpeed
+		local requirement = rebirth.requiredCash
 		assert(rebirth.tier == index - 1, "Wrong rebirth tier order")
 		assert(requirement > lastRequirement and requirement < math.huge, "Rebirth requirements must increase")
 		assert(
 			rebirth.cashMultiplier > lastMultiplier and rebirth.cashMultiplier < math.huge,
 			"Rebirth multipliers must increase"
 		)
-		assert(index ~= 1 or rebirth.cashMultiplier == 1, "Starting rebirth multiplier must be 1")
+		assert(rebirth.cashMultiplier == multipliers[index], "Wrong rebirth multiplier")
 		lastRequirement, lastMultiplier = requirement, rebirth.cashMultiplier
 	end
 end
@@ -199,6 +203,13 @@ local function validateHelpers(catalog: any)
 	end
 	for _, speed in catalog.SpeedLevels do
 		assert(catalog.getSpeedLevel(speed.level) == speed, "Broken speed lookup")
+	end
+	local speedUnlocks = { "9,10", "11,12", "13,14", "15" }
+	for tier = -1, #catalog.RebirthTiers do
+		assert(
+			table.concat(catalog.getUnlockedSpeedLevels(tier), ",") == (speedUnlocks[tier] or ""),
+			"Wrong speed unlocks"
+		)
 	end
 	for _, boba in catalog.Bobas do
 		assert(catalog.getBoba(boba.id) == boba, "Broken boba lookup")
@@ -379,12 +390,12 @@ assert(lowIncomeCatalog.getSellPrice(lowIncomeBoba.id, "Normal") == 10, "Sell pr
 local gear = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 assert(table.isfrozen(gear) and table.isfrozen(gear.Gear) and table.isfrozen(gear.getShoes()), "Freeze gear data")
 local expectedShoes = {
-	{ id = "Sneakers", name = "Sneakers", price = 1500, multiplier = 1.1 },
-	{ id = "RunningShoes", name = "Running Shoes", price = 15000, multiplier = 1.2 },
-	{ id = "RocketBoots", name = "Rocket Boots", price = 30000, multiplier = 1.3 },
-	{ id = "GalaxyKicks", name = "Galaxy Kicks", price = 60000, multiplier = 1.42 },
-	{ id = "CometKicks", name = "Comet Kicks", price = 120000, multiplier = 1.55 },
-	{ id = "BobaBlitz", name = "Boba Blitz", price = 500000, multiplier = 1.7 },
+	{ id = "Sneakers", name = "Sneakers", price = 1500, multiplier = 1.1, requiredRebirth = 0 },
+	{ id = "RunningShoes", name = "Running Shoes", price = 15000, multiplier = 1.2, requiredRebirth = 0 },
+	{ id = "RocketBoots", name = "Rocket Boots", price = 30000, multiplier = 1.3, requiredRebirth = 0 },
+	{ id = "GalaxyKicks", name = "Galaxy Kicks", price = 60000, multiplier = 1.42, requiredRebirth = 1 },
+	{ id = "CometKicks", name = "Comet Kicks", price = 120000, multiplier = 1.55, requiredRebirth = 2 },
+	{ id = "BobaBlitz", name = "Boba Blitz", price = 500000, multiplier = 1.7, requiredRebirth = 3 },
 }
 local shoes = gear.getShoes()
 assert(#shoes == #expectedShoes, "Expected six shoes")
@@ -393,9 +404,14 @@ for index, expected in expectedShoes do
 	local shoe = shoes[index]
 	assert(shoe.id == expected.id and shoe.name == expected.name and shoe == gear.getGear(expected.id), expected.id)
 	assert(shoe.kind == "speed" and shoe.price == expected.price and shoe.ownedByDefault == false, shoe.id)
+	assert(shoe.requiredRebirth == expected.requiredRebirth, "Wrong shoe rebirth gate for " .. shoe.id)
 	assert(table.isfrozen(shoe) and gear.getSpeedMultiplier(shoe.id) == expected.multiplier, shoe.id)
 	assert(shoe.price > lastShoePrice and shoe.speedMultiplier > lastShoeMultiplier, "Shoe upgrades must increase")
 	lastShoePrice, lastShoeMultiplier = shoe.price, shoe.speedMultiplier
+end
+local shoeUnlocks = { "GalaxyKicks", "CometKicks", "BobaBlitz" }
+for tier = -1, #catalog.RebirthTiers do
+	assert(table.concat(gear.getUnlockedShoes(tier), ",") == (shoeUnlocks[tier] or ""), "Wrong shoe unlocks")
 end
 local topSpeed = catalog.SpeedLevels[#catalog.SpeedLevels].walkSpeed * lastShoeMultiplier
 assert(math.abs(topSpeed - 61.2) < 0.001, "Expected a top uncarried speed of 61.2")

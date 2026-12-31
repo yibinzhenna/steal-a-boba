@@ -257,6 +257,9 @@ function BaseService.upgradeState(state: PlayerState): (boolean, string)
 	if not level then
 		return false, "Your speed is already maxed out."
 	end
+	if state.rebirthLevel < level.requiredRebirth then
+		return false, "Reach Rebirth " .. level.requiredRebirth .. " to unlock Speed Lv " .. level.level .. "!"
+	end
 	if state.cash < level.cost then
 		return false, "You need " .. level.cost .. " cash to upgrade speed."
 	end
@@ -271,13 +274,22 @@ function BaseService.rebirthState(state: PlayerState): (boolean, string)
 	if not tier then
 		return false, "You have reached the highest rebirth tier."
 	end
+	if state.carrying ~= nil then
+		return false, "Drop or place the Boba you're carrying before rebirthing!"
+	end
 	if state.cash < tier.requiredCash then
 		return false, "You need " .. tier.requiredCash .. " cash to rebirth."
 	end
+	local keptPedestals: { Pedestal } = {}
+	for slot, boba in playerState.getRebirthKeptBobas(state) do
+		keptPedestals[slot] = playerState.makePedestal(boba, slot)
+	end
+
 	state.cash = 0
 	state.pendingCash = 0
-	table.clear(state.pedestals)
-	table.clear(state.storage)
+	state.speedLevel = 1
+	state.pedestals = keptPedestals
+	state.storage = {}
 	state.rebirthLevel = tier.tier
 	playerState.recalcStats(state)
 	return true, "Rebirth complete! Your income multiplier is " .. tier.cashMultiplier .. "x."
@@ -1046,13 +1058,8 @@ function BaseService.rebirth(player: Player)
 	end
 	local reborn, message = BaseService.rebirthState(state)
 	if reborn then
+		BaseService.restorePedestals(player)
 		playerState.applyWalkSpeed(player)
-		clearPlaced(player)
-		local base = getOwnedBase(player, state.baseId)
-		if base then
-			refreshPlacePrompts(base, state)
-			updatePendingCashSign(base, state.pendingCash)
-		end
 		playerState.syncPlayer(player)
 	end
 	playerState.sendToast(player, message, if reborn then "success" else "warning")

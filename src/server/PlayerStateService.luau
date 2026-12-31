@@ -12,6 +12,26 @@ export type StoredBoba = OwnedBoba & { incomePerSec: number }
 export type Pedestal = StoredBoba & { slot: number }
 type BobaSnapshot = StoredBoba & { level: number, xpToNext: number, sellPrice: number }
 export type OfflineEarnings = { secondsAway: number, amount: number }
+export type RebirthKeptBoba = {
+	uid: number,
+	bobaId: string,
+	mutation: string,
+	effect: string?,
+	level: number,
+	income: number,
+}
+export type RebirthNextTier = {
+	tier: number,
+	cashMultiplier: number,
+	unlockedSpeedLevels: { number },
+	unlockedShoes: { string },
+}
+export type RebirthPreview = {
+	keptBobas: { RebirthKeptBoba },
+	cost: number?,
+	nextTier: RebirthNextTier?,
+	resets: { string },
+}
 
 type PlayerProgress = {
 	cash: number,
@@ -41,6 +61,7 @@ export type PlayerState = PlayerProgress & {
 }
 export type Snapshot = PlayerProgress & {
 	offlineEarnings: OfflineEarnings?,
+	rebirthPreview: RebirthPreview,
 	completedIndexSets: { string },
 	indexIncomeBonus: number,
 	nextSlotCost: number?,
@@ -77,6 +98,7 @@ end
 local PlayerStateService = {
 	StorageCap = 30,
 	MaxBobaUid = 2 ^ 53 - 1,
+	RebirthKeepCount = 3,
 }
 
 function PlayerStateService.getBobaUid(value: unknown): number?
@@ -237,16 +259,56 @@ function PlayerStateService.getPedestalIncome(
 	return income
 end
 
-function PlayerStateService.makeStoredBoba(state: PlayerState, boba: OwnedBoba): StoredBoba
-	local _, indexBonus = getIndexSets(state.discovered)
+local function copyStoredBoba(boba: OwnedBoba, income: number): StoredBoba
 	return {
 		uid = boba.uid,
 		bobaId = boba.bobaId,
 		mutation = boba.mutation,
 		effect = boba.effect,
 		xp = boba.xp,
-		incomePerSec = getBobaIncome(state.rebirthLevel, boba, indexBonus),
+		incomePerSec = income,
 	}
+end
+
+function PlayerStateService.makeStoredBoba(state: PlayerState, boba: OwnedBoba): StoredBoba
+	local _, indexBonus = getIndexSets(state.discovered)
+	return copyStoredBoba(boba, getBobaIncome(state.rebirthLevel, boba, indexBonus))
+end
+
+function PlayerStateService.getRebirthKeptBobas(state: PlayerState): { StoredBoba }
+	local _, indexBonus = getIndexSets(state.discovered)
+	local ranked: { { boba: StoredBoba, income: number, slot: number } } = {}
+	for _, pedestal in state.pedestals do
+		table.insert(ranked, {
+			boba = pedestal,
+			income = getBobaIncome(state.rebirthLevel, pedestal, indexBonus),
+			slot = pedestal.slot,
+		})
+	end
+	for _, boba in state.storage do
+		table.insert(ranked, {
+			boba = boba,
+			income = getBobaIncome(state.rebirthLevel, boba, indexBonus),
+			-- Storage sorts after every pedestal on an income and XP tie.
+			slot = math.huge,
+		})
+	end
+	table.sort(ranked, function(a, b)
+		if a.income ~= b.income then
+			return a.income > b.income
+		elseif a.boba.xp ~= b.boba.xp then
+			return a.boba.xp > b.boba.xp
+		elseif a.slot ~= b.slot then
+			return a.slot < b.slot
+		end
+		return a.boba.uid < b.boba.uid
+	end)
+	local kept: { StoredBoba } = {}
+	for index = 1, math.min(#ranked, PlayerStateService.RebirthKeepCount) do
+		local entry = ranked[index]
+		kept[index] = copyStoredBoba(entry.boba, entry.income)
+	end
+	return kept
 end
 
 function PlayerStateService.recalcStats(state: PlayerState)
@@ -297,6 +359,37 @@ local function getBobaSnapshot(boba: StoredBoba): BobaSnapshot
 	}
 end
 
+local function getRebirthPreview(state: PlayerState): RebirthPreview
+	local keptBobas: { RebirthKeptBoba } = {}
+	for index, boba in PlayerStateService.getRebirthKeptBobas(state) do
+		local level = BobaLevels.progress(boba.xp)
+		keptBobas[index] = {
+			uid = boba.uid,
+			bobaId = boba.bobaId,
+			mutation = boba.mutation,
+			effect = boba.effect,
+			level = level,
+			income = boba.incomePerSec,
+		}
+	end
+	local nextRebirth = catalog.getRebirthTier(state.rebirthLevel + 1)
+	local nextTier: RebirthNextTier?
+	if nextRebirth then
+		nextTier = {
+			tier = nextRebirth.tier,
+			cashMultiplier = nextRebirth.cashMultiplier,
+			unlockedSpeedLevels = catalog.getUnlockedSpeedLevels(nextRebirth.tier),
+			unlockedShoes = GearCatalog.getUnlockedShoes(nextRebirth.tier),
+		}
+	end
+	return {
+		keptBobas = keptBobas,
+		cost = if nextRebirth then nextRebirth.requiredCash else nil,
+		nextTier = nextTier,
+		resets = { "cash", "pendingCash", "speedLevel", "otherBobas" },
+	}
+end
+
 function PlayerStateService.getSnapshot(player: Player): Snapshot?
 	local state = states[player]
 	if not state then
@@ -327,6 +420,7 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		walkSpeed = state.walkSpeed * EventCatalog.getWalkSpeedMultiplier(activeEvent),
 		rebirthLevel = state.rebirthLevel,
 		rebirthMulti = state.rebirthMulti,
+		rebirthPreview = getRebirthPreview(state),
 		unlockedZone = state.unlockedZone,
 		unlockedSlots = state.unlockedSlots,
 		nextSlotCost = catalog.getSlotUnlockCost(state.unlockedSlots + 1),
