@@ -3,6 +3,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local BobaLevels = require(ReplicatedStorage.Shared.BobaLevels)
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
+local CafeCatalog = require(ReplicatedStorage.Shared.CafeCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 
 local PlayerStates = require(script.Parent.PlayerStateService)
@@ -21,6 +22,9 @@ export type SaveData = {
 	rebirthLevel: number,
 	unlockedZone: number,
 	unlockedSlots: number,
+	secondFloor: boolean,
+	ownedDecorations: { [string]: boolean },
+	displayedDecorations: { string },
 	pedestals: { SavedPedestal },
 	storage: { SavedBoba },
 	nextBobaUid: number,
@@ -177,7 +181,7 @@ function DataService.sanitize(raw: unknown): SaveData
 	local occupied: { [number]: boolean } = {}
 	for _, value in asTable(record.pedestals) do
 		local entry = asTable(value)
-		local slot = integerInRange(entry.slot, 1, Catalog.MaxSlots)
+		local slot = integerInRange(entry.slot, 1, CafeCatalog.MaxSlots)
 		if not slot or occupied[slot] then
 			continue
 		end
@@ -270,8 +274,39 @@ function DataService.sanitize(raw: unknown): SaveData
 		end
 	end
 	local lastPedestal = pedestals[#pedestals]
-	if lastPedestal then
+	-- Preserve valid upper-floor Bobas in their seats even if an older save lacks the flag.
+	local secondFloor = record.secondFloor == true or (lastPedestal ~= nil and lastPedestal.slot > Catalog.MaxSlots)
+	if secondFloor then
+		unlockedSlots = Catalog.MaxSlots
+	elseif lastPedestal then
 		unlockedSlots = math.max(unlockedSlots, lastPedestal.slot)
+	end
+	local ownedDecorations: { [string]: boolean } = {}
+	local savedOwned = asTable(record.ownedDecorations)
+	for _, decoration in CafeCatalog.Decorations do
+		if savedOwned[decoration.id] == true then
+			ownedDecorations[decoration.id] = true
+		end
+	end
+	local displayedDecorations: { string } = {}
+	local savedDisplayed = asTable(record.displayedDecorations)
+	local displayIndices: { number } = {}
+	for key in savedDisplayed do
+		local index = integerInRange(key, 1, PlayerStates.MaxBobaUid)
+		if index then
+			table.insert(displayIndices, index)
+		end
+	end
+	table.sort(displayIndices)
+	local displayLimit = CafeCatalog.getDisplayLimit(secondFloor)
+	for _, index in displayIndices do
+		local id = savedDisplayed[index]
+		if type(id) == "string" and ownedDecorations[id] and not table.find(displayedDecorations, id) then
+			table.insert(displayedDecorations, id)
+			if #displayedDecorations == displayLimit then
+				break
+			end
+		end
 	end
 	local settings = asTable(record.settings)
 	local cameraShake, gearVisible = settings.cameraShake, settings.gearVisible
@@ -286,6 +321,9 @@ function DataService.sanitize(raw: unknown): SaveData
 		rebirthLevel = rebirthLevel,
 		unlockedZone = unlockedZone,
 		unlockedSlots = unlockedSlots,
+		secondFloor = secondFloor,
+		ownedDecorations = ownedDecorations,
+		displayedDecorations = displayedDecorations,
 		pedestals = pedestals,
 		storage = storage,
 		nextBobaUid = nextBobaUid,
@@ -319,6 +357,9 @@ local function applyProfile(state: PlayerState, profile: SaveData)
 	state.rebirthLevel = profile.rebirthLevel
 	state.unlockedZone = profile.unlockedZone
 	state.unlockedSlots = profile.unlockedSlots
+	state.secondFloor = profile.secondFloor
+	state.ownedDecorations = table.clone(profile.ownedDecorations)
+	state.displayedDecorations = table.clone(profile.displayedDecorations)
 	state.tutorialDone = profile.tutorialDone
 	state.discovered = table.clone(profile.discovered)
 	state.trapCharges = profile.trapCharges
@@ -642,7 +683,12 @@ function DataService.new(dependencies: Dependencies?)
 				if lastSeen and now > lastSeen then
 					local secondsAway = math.min(now - lastSeen, OFFLINE_CAP_SECONDS)
 					local saved = DataService.sanitize(record)
-					local income = PlayerStates.getPedestalIncome(saved.pedestals, saved.rebirthLevel, saved.discovered)
+					local income = PlayerStates.getPedestalIncome(
+						saved.pedestals,
+						saved.rebirthLevel,
+						saved.discovered,
+						saved.displayedDecorations
+					)
 					local amount = math.floor(income * OFFLINE_RATE * secondsAway)
 					if amount > 0 then
 						earnings = { secondsAway = secondsAway, amount = amount }

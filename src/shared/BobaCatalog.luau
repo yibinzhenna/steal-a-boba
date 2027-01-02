@@ -342,13 +342,18 @@ local function getUnlockedSpeedLevels(tier: number): { number }
 	return unlocked
 end
 
+local function capDecorationBonus(bonus: number): number
+	return math.clamp(bonus, 0, 0.5)
+end
+
 local function computeIncome(
 	bobaId: string,
 	mutationId: string,
 	rebirthTier: number,
 	effectId: string?,
 	levelMultiplier: number?,
-	indexBonus: number?
+	indexBonus: number?,
+	decorationBonus: number?
 ): number?
 	local boba = getBoba(bobaId)
 	local mutation = getMutation(mutationId)
@@ -358,7 +363,7 @@ local function computeIncome(
 			* combinedMultiplier(mutation, effectId)
 			* (levelMultiplier or 1)
 			* rebirth.cashMultiplier
-			* (1 + (indexBonus or 0)) -- Decoration bonus is currently zero.
+			* (1 + (indexBonus or 0) + capDecorationBonus(decorationBonus or 0))
 	end
 	return nil
 end
@@ -393,4 +398,5 @@ return table.freeze({
 	getRebirthTier = getRebirthTier,
 	getUnlockedSpeedLevels = getUnlockedSpeedLevels,
 	computeIncome = computeIncome,
+	capDecorationBonus = capDecorationBonus,
 })

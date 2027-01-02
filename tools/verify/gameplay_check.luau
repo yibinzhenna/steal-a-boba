@@ -60,6 +60,7 @@ local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), {
 })()
 
 local persistence: any = { weatherRandom = { value = 0.99, calls = 0 } }
+persistence.cafeCatalog = luau.load(fs.readFile("src/shared/CafeCatalog.luau"))()
 persistence.eventCatalog = luau.load(fs.readFile("src/shared/EventCatalog.luau"), {
 	environment = { Color3 = roblox.Color3 },
 })()
@@ -243,7 +244,7 @@ local engine: { [string]: any } = {
 }
 persistence.levels = luau.load(fs.readFile("src/shared/BobaLevels.luau"))()
 local env = {
-	script = { Parent = { PlayerStateService = "PlayerStateService" } },
+	script = { Parent = { PlayerStateService = "PlayerStateService", CafeVisuals = "CafeVisuals" } },
 	require = (function()
 		local gear = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 		return function(module: any): any
@@ -251,6 +252,10 @@ local env = {
 				return gear
 			elseif module == "PlayerStateService" then
 				return persistence.stateModule
+			elseif module == "CafeVisuals" then
+				return persistence.cafeVisuals
+			elseif module.Name == "CafeCatalog" then
+				return persistence.cafeCatalog
 			elseif module.Name == "BobaLevels" then
 				return persistence.levels
 			elseif module.Name == "EventCatalog" then
@@ -333,6 +338,9 @@ end
 
 local function make(class: string, name: string, parent: any?): any
 	local instance = roblox.Instance.new(class)
+	if instance:IsA("Model") then
+		instance.WorldPivot = roblox.CFrame.identity
+	end
 	instance.Name = name
 	instance.Parent = parent
 	return instance
@@ -366,6 +374,9 @@ engine.ReplicatedStorage = make("Folder", "ReplicatedStorage")
 make("ModuleScript", "GearCatalog", make("Folder", "Shared", engine.ReplicatedStorage))
 make("ModuleScript", "EventCatalog", engine.ReplicatedStorage.Shared)
 make("ModuleScript", "BobaLevels", engine.ReplicatedStorage.Shared)
+make("ModuleScript", "CafeCatalog", engine.ReplicatedStorage.Shared)
+make("ModuleScript", "BobaCatalog", engine.ReplicatedStorage.Shared)
+persistence.cafeVisuals = loadService("CafeVisuals")
 persistence.Events = loadService("EventService")
 do
 	local coinWallEnv: any = table.clone(env)
@@ -423,6 +434,7 @@ line:SetAttribute("SafeZoneZ", boundary)
 local bases = make("Folder", "Bases", map)
 for index = 1, 6 do
 	local base = make("Model", "Base_" .. index, bases)
+	base.WorldPivot = CFrame.new(index * 26, 0, -42)
 	part("SpawnPoint", base, index * 26, 0, -40)
 	part("CollectZone", base, index * 26, 0, -36)
 	local pedestals = make("Folder", "Pedestals", base)
@@ -4278,7 +4290,7 @@ function persistence.verify()
 				{ slot = 2, bobaId = "classic_milk_tea", mutation = "Gold" },
 				{ slot = 2, bobaId = "taro_pearl", mutation = "Normal" },
 				{ slot = 0, bobaId = "taro_pearl", mutation = "Normal" },
-				{ slot = 11, bobaId = "taro_pearl", mutation = "Normal" },
+				{ slot = 21, bobaId = "taro_pearl", mutation = "Normal" },
 				{ slot = 2.5, bobaId = "taro_pearl", mutation = "Normal" },
 				{ slot = nan, bobaId = "taro_pearl", mutation = "Normal" },
 				{ slot = "3", bobaId = "taro_pearl", mutation = "Normal" },
@@ -8542,14 +8554,15 @@ function persistence.verifyBobaStorage()
 		end
 	end
 	for _, name in { "EquipBoba", "SwapBoba" } do
-		for _, slotIndex in { 0, 11, 1.25, 0 / 0, math.huge, "8", false, {} } do
-			refuse(name, { uid = 11, slotIndex = slotIndex }, "Choose a pedestal from 1 to 10.")
+		for _, slotIndex in { 0, 21, 1.25, 0 / 0, math.huge, "8", false, {} } do
+			refuse(name, { uid = 11, slotIndex = slotIndex }, "Choose a pedestal from 1 to 20.")
 		end
+		refuse(name, { uid = 11, slotIndex = 11 }, "That seat is locked.")
 	end
 	refuse("StoreBoba", {}, "Grab a Boba to store first.")
 	refuse("EquipBest", { uid = 11 }, "That request didn't work. Try again!")
 	refuse("EquipBoba", { uid = 11, slotIndex = 8 }, "That pedestal is occupied.")
-	refuse("SwapBoba", { uid = 11 }, "Choose a pedestal from 1 to 10.")
+	refuse("SwapBoba", { uid = 11 }, "Choose a pedestal from 1 to 20.")
 	refuse("SwapBoba", { uid = 11, slotIndex = 1 }, "That pedestal is empty.")
 	local function prompt(slot: number): any
 		return base.Pedestals["Pedestal_" .. slot].SlotAnchor:FindFirstChild("PlacePrompt", true)
@@ -9467,6 +9480,469 @@ function persistence.verifyRebirth()
 end
 
 persistence.verifyRebirth()
+
+function persistence.verifyCafeUpgrades()
+	local cafe = persistence.cafeCatalog
+	local decorations = cafe.Decorations
+	local firstId = decorations[1].id
+	local savedOffset = persistence.coinWallElapsed
+	local function fire(who: any, name: string, ...: any)
+		persistence.coinWallElapsed = (persistence.coinWallElapsed or 0) + 0.16
+		remotes[name].OnServerEvent:Fire(who, ...)
+	end
+	local function leave(who: any)
+		playerService.PlayerRemoving:Fire(who)
+		table.remove(players, assert(table.find(players, who)))
+	end
+	local function entry(bobaId: string?, slot: number?): any
+		return { bobaId = bobaId or "classic_milk_tea", mutation = "Normal", slot = slot, xp = 0 }
+	end
+	local data = persistence.module
+	local old = data.sanitize({ cash = 29, unlockedSlots = 7, pedestals = { entry(nil, 7) } })
+	expect(
+		not old.secondFloor
+			and not next(old.ownedDecorations)
+			and #old.displayedDecorations == 0
+			and old.cash == 29
+			and old.unlockedSlots == 7
+			and old.pedestals[1].slot == 7,
+		"Old saves keep their cafe and default all upgrade fields"
+	)
+	local owned, ordered = {}, {}
+	local upgradeBudget = cafe.SecondFloorCost + catalog.SlotUnlockCosts[10]
+	for _, decoration in decorations do
+		owned[decoration.id] = true
+		table.insert(ordered, decoration.id)
+		upgradeBudget += decoration.price
+	end
+	local grandfathered = data.sanitize({
+		secondFloor = false,
+		unlockedSlots = 4,
+		ownedDecorations = owned,
+		displayedDecorations = ordered,
+		pedestals = { entry(nil, 20), entry(nil, 21) },
+	})
+	expect(
+		grandfathered.secondFloor
+			and grandfathered.unlockedSlots == 10
+			and #grandfathered.pedestals == 1
+			and grandfathered.pedestals[1].slot == 20
+			and #grandfathered.displayedDecorations == 8,
+		"A valid upper seat grandfathers the floor and its placed Boba"
+	)
+	owned[decorations[8].id] = "true"
+	owned.unknown = true
+	local dirtyDisplay = {
+		[1] = "unknown",
+		[2] = decorations[8].id,
+		[3] = firstId,
+		[4] = firstId,
+		[6] = decorations[2].id,
+		[7] = decorations[3].id,
+		[8] = decorations[4].id,
+		[9] = decorations[5].id,
+		other = decorations[6].id,
+	}
+	local cleaned = data.sanitize({ secondFloor = 1, ownedDecorations = owned, displayedDecorations = dirtyDisplay })
+	expect(
+		not cleaned.secondFloor
+			and not cleaned.ownedDecorations.unknown
+			and not cleaned.ownedDecorations[decorations[8].id]
+			and table.concat(cleaned.displayedDecorations, ",") == table.concat(ordered, ",", 1, 4),
+		"Sanitization accepts only true ownership and truncates unique owned displays in saved slot order"
+	)
+
+	local guest = makePlayer(646)
+	persistence.store.records.player_646 = { unlockedSlots = 9, cash = upgradeBudget + 1_000_000 }
+	local loading = true
+	persistence.store.beforeUpdate = function()
+		persistence.store.beforeUpdate = nil
+		while loading do
+			coroutine.yield()
+		end
+	end
+	playerService.PlayerAdded:Fire(guest)
+	local state = State.getState(guest)
+	local baseId = state.baseId
+	local base = bases[baseId]
+	fire(guest, "BuySecondFloor", {})
+	fire(guest, "BuyDecoration", { decorationId = firstId })
+	expect(state.cash == 0 and not state.secondFloor and not next(state.ownedDecorations), "Cafe remotes wait for load")
+	loading = false
+	tick(0)
+	local function refuse(who: any, name: string, ...: any)
+		local before = updates[who]
+		local progress = State.getState(who)
+		local cash = progress.cash
+		fire(who, name, ...)
+		expect(
+			progress.cash == cash and updates[who] == before,
+			name .. " rejects the request without changing cash or syncing"
+		)
+	end
+	refuse(guest, "BuySecondFloor", {})
+	expect(
+		not state.secondFloor and updates[guest].maxSlot == 10 and updates[guest].decorationSlots == 4,
+		"Nine seats gate floor purchases"
+	)
+	fire(guest, "UnlockSlot", { slotIndex = 10 })
+	expect(state.unlockedSlots == 10, "UnlockSlot still buys the last ground seat")
+	local cash = state.cash
+	state.cash = 0
+	refuse(guest, "BuySecondFloor", {})
+	refuse(guest, "BuyDecoration", { decorationId = firstId })
+	state.cash = cash
+
+	local peer = makePlayer(647)
+	local peerState = State.addPlayer(peer)
+	peerState.cash = cash
+	peerState.unlockedSlots = 10
+	peerState.ownedDecorations[firstId] = true
+	for _, id in { "", baseId } do
+		peerState.baseId = if id ~= "" then id else nil
+		refuse(peer, "BuySecondFloor", {})
+		refuse(peer, "BuyDecoration", { decorationId = decorations[2].id })
+		refuse(peer, "SetDecorationDisplayed", { decorationId = firstId, displayed = true })
+	end
+	peerState.baseId = nil
+
+	for _, name in { "BuySecondFloor", "BuyDecoration", "SetDecorationDisplayed" } do
+		refuse(guest, name)
+		refuse(guest, name, true)
+		refuse(guest, name, {}, nil)
+		refuse(guest, name, { decorationId = firstId, displayed = true, baseId = baseId })
+	end
+	refuse(guest, "BuyDecoration", { decorationId = false })
+	refuse(guest, "BuyDecoration", { decorationId = "unknown" })
+	refuse(guest, "SetDecorationDisplayed", { decorationId = "unknown", displayed = true })
+	refuse(guest, "SetDecorationDisplayed", { decorationId = firstId, displayed = 1 })
+	refuse(guest, "SetDecorationDisplayed", { decorationId = firstId, displayed = true })
+	movePlayer(guest, Vector3.new(0, 3, boundary + 5))
+	refuse(guest, "BuySecondFloor", {})
+	refuse(guest, "BuyDecoration", { decorationId = firstId })
+	movePlayer(guest, base.CollectZone.Position)
+
+	for index, decoration in decorations do
+		local balance = state.cash
+		fire(guest, "BuyDecoration", { decorationId = decoration.id })
+		expect(
+			state.cash == balance - decoration.price
+				and updates[guest].ownedDecorations[decoration.id]
+				and #state.displayedDecorations == 0
+				and updates[guest].decorationBonus == 0,
+			"Decoration " .. index .. " is purchased without displaying it"
+		)
+		refuse(guest, "BuyDecoration", { decorationId = decoration.id })
+	end
+	for index = 1, 4 do
+		fire(guest, "SetDecorationDisplayed", { decorationId = ordered[index], displayed = true })
+	end
+	refuse(guest, "SetDecorationDisplayed", { decorationId = firstId, displayed = true })
+	refuse(guest, "SetDecorationDisplayed", { decorationId = ordered[5], displayed = true })
+	expect(
+		#state.displayedDecorations == 4
+			and #base.DisplayedDecorations:GetChildren() == 4
+			and base.DisplayedDecorations["Tea Plant"].DecorationLabel.TextLabel.Text == "Tea Plant",
+		"Four displays are allowed downstairs and missing assets get labeled placeholders"
+	)
+	fire(guest, "SetDecorationDisplayed", { decorationId = firstId, displayed = false })
+	expect(
+		#state.displayedDecorations == 3 and state.ownedDecorations[firstId],
+		"Taking down a decoration preserves ownership"
+	)
+	fire(guest, "SetDecorationDisplayed", { decorationId = firstId, displayed = true })
+	local displayOrder = table.clone(state.displayedDecorations)
+
+	for _ = 1, 11 do
+		table.insert(state.storage, State.makeStoredBoba(state, persistence.pedestal(state, entry())))
+	end
+	fire(guest, "EquipBest", {})
+	expect(#state.pedestals == 10 and #state.storage == 1, "Equip Best stops at ten without the floor")
+	local storageUid = state.storage[1].uid
+	local hidden = State.makePedestal(persistence.pedestal(state, entry()), 20)
+	table.insert(state.pedestals, hidden)
+	Base.restorePedestals(guest)
+	expect(
+		not base:FindFirstChild("SecondFloor") and not base.Pedestals:FindFirstChild("Pedestal_20"),
+		"Restore does not expose upper pedestals without ownership"
+	)
+	for _, visual in placedBobas:GetChildren() do
+		reject(visual:GetAttribute("PedestalSlot") == 20, "Restore skips the locked upper Boba")
+	end
+	refuse(guest, "EquipBoba", { uid = storageUid, slotIndex = 11 })
+	refuse(guest, "SwapBoba", { uid = storageUid, slotIndex = 20 })
+	refuse(guest, "StoreBoba", { uid = hidden.uid })
+	refuse(guest, "SellBoba", { mode = "slot", slotIndex = 20 })
+	refuse(guest, "ShakeBobas", { slotIndices = { 1, 2, 20 } })
+	table.remove(state.pedestals)
+	state.carrying = { bobaId = "classic_milk_tea", mutation = "Normal", pickupId = "upstairs" }
+	refuse(guest, "DepositBoba", 21)
+	expect(toasts[guest] == "Choose a pedestal from 1 to 20.", "Deposit reports the complete slot range")
+	refuse(guest, "DepositBoba", 11)
+	refuse(guest, "DepositBoba")
+	expect(state.carrying and #state.pedestals == 10, "Deposit preserves the carry when all usable seats are filled")
+
+	cash = state.cash
+	fire(guest, "BuySecondFloor", {})
+	local floor, snapshot = base.SecondFloor, updates[guest]
+	expect(
+		state.cash == cash - cafe.SecondFloorCost
+			and snapshot.secondFloor
+			and snapshot.unlockedSlots == 10
+			and snapshot.maxSlot == 20
+			and snapshot.secondFloorCost == cafe.SecondFloorCost
+			and snapshot.decorationSlots == 8,
+		"Floor purchase charges once and grants all ten upper seats in StateSync"
+	)
+	refuse(guest, "BuySecondFloor", {})
+	expect(base.SecondFloor == floor, "A repeated purchase keeps the same floor")
+	local deck = floor.FallbackDeck
+	for slot = 11, 20 do
+		local seat = base.Pedestals["Pedestal_" .. slot]
+		local offset = deck.CFrame:PointToObjectSpace(seat.CFrame.Position)
+		expect(
+			seat.Anchored
+				and seat.SlotAnchor.PlacePrompt.Enabled
+				and seat.CFrame.Y - seat.Size.Y / 2 == deck.CFrame.Y + deck.Size.Y / 2,
+			"Fallback seat " .. slot .. " rests on the deck with a working prompt"
+		)
+		expect(
+			math.abs(offset.X) + seat.Size.X / 2 <= deck.Size.X / 2
+				and math.abs(offset.Z) + seat.Size.Z / 2 <= deck.Size.Z / 2,
+			"The deck covers the full footprint of seat " .. slot
+		)
+	end
+	local groundY = base.CollectZone.CFrame.Y - base.CollectZone.Size.Y / 2
+	local ladder = floor.Ladder
+	expect(deck.Anchored and deck.CanCollide, "Fallback has a solid deck")
+	expect(
+		ladder:IsA("TrussPart")
+			and ladder.Anchored
+			and ladder.CFrame.Y - ladder.Size.Y / 2 == groundY
+			and ladder.CFrame.Y + ladder.Size.Y / 2 >= deck.CFrame.Y + deck.Size.Y / 2,
+		"The ladder reaches the deck from ground level"
+	)
+	local posts, landingRails = 0, 0
+	for _, part in floor:GetChildren() do
+		expect(part.Anchored, "Fallback floor parts are anchored")
+		if part.Name == "Post" then
+			posts += 1
+			expect(part.CFrame.Y - part.Size.Y / 2 == groundY, "Corner posts reach the ground")
+		elseif part.Name == "LandingRail" then
+			landingRails += 1
+			local offset = deck.CFrame:PointToObjectSpace(part.CFrame.Position)
+			expect(
+				math.abs(offset.X) - part.Size.X / 2 > ladder.Size.X / 2,
+				"Landing rails leave the ladder opening clear"
+			)
+		end
+	end
+	expect(posts == 4 and landingRails == 4, "Fallback includes corner supports and split landing rails")
+	local anchor = base.Pedestals.Pedestal_20.SlotAnchor
+	peerState.carrying = table.clone(state.carrying)
+	peerState.baseId = baseId
+	movePlayer(peer, anchor.CFrame.Position)
+	anchor.PlacePrompt.Triggered:Fire(peer)
+	expect(
+		peerState.carrying and anchor.PlacePrompt.Enabled,
+		"An upper prompt rejects visitors even with a spoofed base id"
+	)
+	peerState.baseId = nil
+	leave(peer)
+
+	fire(guest, "DepositBoba", 11)
+	expect(
+		not state.carrying and state.pedestals[#state.pedestals].slot == 11,
+		"DepositBoba places on an owned upper seat"
+	)
+	fire(guest, "EquipBoba", { uid = storageUid, slotIndex = 20 })
+	expect(#state.storage == 0 and not anchor.PlacePrompt.Enabled, "EquipBoba uses slot 20")
+	local swap = State.makeStoredBoba(state, persistence.pedestal(state, entry()))
+	table.insert(state.storage, swap)
+	fire(guest, "SwapBoba", { uid = swap.uid, slotIndex = 20 })
+	expect(
+		state.pedestals[#state.pedestals].uid == swap.uid and state.storage[1].uid == storageUid,
+		"Swap uses slot 20"
+	)
+	fire(guest, "StoreBoba", { uid = swap.uid })
+	expect(#state.storage == 2 and anchor.PlacePrompt.Enabled, "Store frees the upper seat")
+	state.carrying = { bobaId = "classic_milk_tea", mutation = "Normal", pickupId = "prompt_upstairs" }
+	movePlayer(guest, anchor.CFrame.Position)
+	anchor.PlacePrompt.Triggered:Fire(guest)
+	expect(not state.carrying and not anchor.PlacePrompt.Enabled, "Fallback upper prompt places a Boba")
+	fire(guest, "SellBoba", { mode = "slot", slotIndex = 20 })
+	expect(anchor.PlacePrompt.Enabled, "Selling from slot 20 frees its prompt")
+	fire(guest, "EquipBest", {})
+	expect(
+		#state.pedestals == 13 and #state.storage == 0 and state.pedestals[13].slot == 13,
+		"Equip Best fills upper seats"
+	)
+	Base.setShakeRng(function()
+		return 0
+	end)
+	fire(guest, "ShakeBobas", { slotIndices = { 11, 12, 13 } })
+	Base.setShakeRng(nil)
+	expect(
+		#state.pedestals == 11 and state.pedestals[11].slot == 11 and state.pedestals[11].mutation == "Gold",
+		"Shaker uses owned upper seats"
+	)
+
+	for index = 5, 8 do
+		fire(guest, "SetDecorationDisplayed", { decorationId = ordered[index], displayed = true })
+		table.insert(displayOrder, ordered[index])
+	end
+	refuse(guest, "SetDecorationDisplayed", { decorationId = ordered[8], displayed = true })
+	expect(
+		#state.displayedDecorations == 8
+			and #base.DisplayedDecorations:GetChildren() == 8
+			and updates[guest].decorationBonus == 0.5,
+		"Eight owned displays reach the decoration cap and duplicate requests do not add a ninth"
+	)
+	for _, boba in catalog.Bobas do
+		state.discovered[boba.id .. ":Normal"] = true
+	end
+	local stored = State.makeStoredBoba(state, persistence.pedestal(state, entry()))
+	table.insert(state.storage, stored)
+	Base.restorePedestals(guest)
+	snapshot = State.getSnapshot(guest)
+	local total = 0
+	for _, pedestal in state.pedestals do
+		local rate = catalog.computeIncome(pedestal.bobaId, pedestal.mutation, 0) * 2
+		expect(pedestal.incomePerSec == rate, "Pedestal income includes decorations and Index")
+		total += rate
+	end
+	expect(
+		snapshot.incomePerSec == total * persistence.eventCatalog.getIncomeMultiplier(snapshot.activeEvent)
+			and snapshot.indexIncomeBonus == 0.5
+			and snapshot.storage[1].incomePerSec == 10
+			and snapshot.rebirthPreview.keptBobas[1].income == 15,
+		"StateSync and the rebirth preview include both capped boosts"
+	)
+	expect(
+		not base.Pedestals.Pedestal_11.SlotAnchor.PlacePrompt.Enabled,
+		"Restore displays the Boba upstairs and disables its prompt"
+	)
+	leave(guest)
+	local saved = persistence.store.records.player_646
+	expect(
+		saved.secondFloor
+			and saved.unlockedSlots == 10
+			and saved.ownedDecorations[firstId]
+			and table.concat(saved.displayedDecorations, ",") == table.concat(displayOrder, ",")
+			and saved.pedestals[11].slot == 11,
+		"Leave serializes floor, seats, ownership, display order and upper pedestal Bobas"
+	)
+	expect(
+		not floor.Parent
+			and not base:FindFirstChild("DisplayedDecorations")
+			and not base.Pedestals:FindFirstChild("Pedestal_20"),
+		"Release removes the upgrades"
+	)
+
+	local newcomer = makePlayer(648)
+	playerService.PlayerAdded:Fire(newcomer)
+	expect(
+		updates[newcomer].baseId == baseId
+			and not updates[newcomer].secondFloor
+			and not base:FindFirstChild("SecondFloor"),
+		"A fresh owner of the same cafe sees no floor"
+	)
+	leave(newcomer)
+
+	saved.lastSeen = clock - 20
+	local reload = makePlayer(646)
+	playerService.PlayerAdded:Fire(reload)
+	state = State.getState(reload)
+	snapshot = updates[reload]
+	expect(
+		snapshot.secondFloor
+			and snapshot.ownedDecorations[firstId]
+			and table.concat(snapshot.displayedDecorations, ",") == table.concat(displayOrder, ",")
+			and base:FindFirstChild("SecondFloor")
+			and snapshot.pedestals[11].slot == 11
+			and snapshot.offlineEarnings.amount == math.floor(total * 0.25 * 20),
+		"Rejoin restores upgrades and upper Bobas, and offline earnings include saved displays"
+	)
+	local kept = snapshot.rebirthPreview.keptBobas
+	fire(reload, "Rebirth")
+	snapshot = updates[reload]
+	expect(
+		snapshot.rebirthLevel == 1
+			and snapshot.secondFloor
+			and snapshot.unlockedSlots == 10
+			and snapshot.ownedDecorations[firstId]
+			and table.concat(snapshot.displayedDecorations, ",") == table.concat(displayOrder, ",")
+			and #snapshot.pedestals == 3
+			and #snapshot.storage == 0
+			and #base.DisplayedDecorations:GetChildren() == 8,
+		"Rebirth keeps the floor, seats and decorations and refreshes their visuals"
+	)
+	for slot, boba in snapshot.pedestals do
+		expect(
+			boba.slot == slot and boba.uid == kept[slot].uid,
+			"Rebirth keeps the ranked Boba on ground seat " .. slot
+		)
+	end
+	expect(base.Pedestals.Pedestal_11.SlotAnchor.PlacePrompt.Enabled, "Rebirth frees the upper seats")
+	State.freezePlayer(reload)
+	refuse(reload, "BuySecondFloor", {})
+	refuse(reload, "BuyDecoration", { decorationId = firstId })
+	refuse(reload, "SetDecorationDisplayed", { decorationId = firstId, displayed = false })
+	leave(reload)
+	persistence.coinWallElapsed = savedOffset
+end
+
+persistence.verifyCafeUpgrades()
+
+do
+	local art = make("Folder", "Cafe", assets)
+	local template = make("Model", "SecondFloor", art)
+	part("Deck", template, 0, 12, 0).Size = Vector3.new(22, 1, 16)
+	local base = make("Model", "ArtCafe")
+	base.WorldPivot = CFrame.new(80, 2, -40) * CFrame.Angles(0, math.pi / 2, 0)
+	local pedestals = make("Folder", "Pedestals", base)
+	local authored = make("Model", "Pedestal_11", pedestals)
+	local anchor = part("SlotAnchor", authored, 76, 16, -37)
+	local decorSlots = make("Folder", "DecorSlots", base)
+	local decorAnchor = part("Slot_1", decorSlots, 82, 3, -45)
+	local decorAssets = make("Folder", "Decorations", assets)
+	local tea = make("Model", "tea_plant", decorAssets)
+	part("Pot", tea, 0, 1, 0).Anchored = false
+
+	local visuals = persistence.cafeVisuals
+	local cafe = visuals.new(base, nil, nil)
+	expect(authored.Parent == nil, "Authored upper pedestals are hidden while unowned")
+	local seats = visuals.showSecondFloor(cafe)
+	expect(
+		base.SecondFloor ~= template
+			and cframesMatch(base.SecondFloor:GetPivot(), base:GetPivot())
+			and authored.Parent == pedestals
+			and seats[11].anchor == anchor
+			and seats[12].pedestal.CFrame.Y - 0.5 == base.SecondFloor.Deck.CFrame.Y + 0.5,
+		"Studio floor follows the base pivot and supports both authored and fallback upper seats"
+	)
+	visuals.refreshDecorations(cafe, { "tea_plant" })
+	local mounted = base.DisplayedDecorations.tea_plant
+	expect(
+		mounted ~= tea
+			and mounted.Pot.Anchored
+			and not mounted.Pot.CanCollide
+			and cframesMatch(mounted:GetPivot(), decorAnchor.CFrame * CFrame.new(0, decorAnchor.Size.Y / 2, 0)),
+		"Studio decorations use the display anchors"
+	)
+	visuals.refreshDecorations(cafe, nil)
+	visuals.hideSecondFloor(cafe)
+	expect(
+		authored.Parent == nil and not base:FindFirstChild("SecondFloor") and not mounted.Parent,
+		"Art is hidden on release"
+	)
+	expect(visuals.showSecondFloor(cafe)[11].anchor == anchor, "The same authored pedestal can be assigned again")
+	visuals.hideSecondFloor(cafe)
+	authored:Destroy()
+	art:Destroy()
+	decorAssets:Destroy()
+	base:Destroy()
+end
 
 do
 	-- Deterministic solo pacing on the uniform runway from difficulty-queue.md (place v21/v22).

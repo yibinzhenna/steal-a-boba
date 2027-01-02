@@ -2,6 +2,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local BobaLevels = require(ReplicatedStorage.Shared.BobaLevels)
+local CafeCatalog = require(ReplicatedStorage.Shared.CafeCatalog)
 local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local GearCatalog = require(ReplicatedStorage.Shared.GearCatalog)
 
@@ -43,6 +44,9 @@ type PlayerProgress = {
 	rebirthMulti: number,
 	unlockedZone: number,
 	unlockedSlots: number,
+	secondFloor: boolean,
+	ownedDecorations: { [string]: boolean },
+	displayedDecorations: { string },
 	baseId: string?,
 	-- Each discovery is keyed by bobaId .. ":" .. mutation.
 	discovered: { [string]: boolean },
@@ -65,6 +69,10 @@ export type Snapshot = PlayerProgress & {
 	completedIndexSets: { string },
 	indexIncomeBonus: number,
 	nextSlotCost: number?,
+	secondFloorCost: number,
+	maxSlot: number,
+	decorationSlots: number,
+	decorationBonus: number,
 	carrying: CarryingSnapshot?,
 	pedestals: { BobaSnapshot & { slot: number } },
 	storage: { BobaSnapshot },
@@ -152,6 +160,9 @@ function PlayerStateService.createState(): PlayerState
 		rebirthMulti = rebirth.cashMultiplier,
 		unlockedZone = 1,
 		unlockedSlots = catalog.StartingSlots,
+		secondFloor = false,
+		ownedDecorations = {},
+		displayedDecorations = {},
 		carrying = nil,
 		baseId = nil,
 		pedestals = {},
@@ -235,26 +246,29 @@ local function getIndexSets(discovered: { [string]: boolean }): ({ string }, num
 	return completed, math.min(#completed, 5) / 10
 end
 
-local function getBobaIncome(rebirthLevel: number, boba: OwnedBoba, indexBonus: number): number
+local function getBobaIncome(rebirthLevel: number, boba: OwnedBoba, indexBonus: number, decorationBonus: number): number
 	return catalog.computeIncome(
 		boba.bobaId,
 		boba.mutation,
 		rebirthLevel,
 		boba.effect,
 		BobaLevels.incomeMultiplier(BobaLevels.levelFromTotalXp(boba.xp)),
-		indexBonus
+		indexBonus,
+		decorationBonus
 	) or 0
 end
 
 function PlayerStateService.getPedestalIncome(
 	pedestals: { OwnedBoba & { slot: number } },
 	rebirthLevel: number,
-	discovered: { [string]: boolean }
+	discovered: { [string]: boolean },
+	displayedDecorations: { string }?
 ): number
 	local _, indexBonus = getIndexSets(discovered)
+	local decorationBonus = if displayedDecorations then CafeCatalog.sumDisplayedBonuses(displayedDecorations) else 0
 	local income = 0
 	for _, pedestal in pedestals do
-		income += getBobaIncome(rebirthLevel, pedestal, indexBonus)
+		income += getBobaIncome(rebirthLevel, pedestal, indexBonus, decorationBonus)
 	end
 	return income
 end
@@ -272,23 +286,25 @@ end
 
 function PlayerStateService.makeStoredBoba(state: PlayerState, boba: OwnedBoba): StoredBoba
 	local _, indexBonus = getIndexSets(state.discovered)
-	return copyStoredBoba(boba, getBobaIncome(state.rebirthLevel, boba, indexBonus))
+	local decorationBonus = CafeCatalog.sumDisplayedBonuses(state.displayedDecorations)
+	return copyStoredBoba(boba, getBobaIncome(state.rebirthLevel, boba, indexBonus, decorationBonus))
 end
 
 function PlayerStateService.getRebirthKeptBobas(state: PlayerState): { StoredBoba }
 	local _, indexBonus = getIndexSets(state.discovered)
+	local decorationBonus = CafeCatalog.sumDisplayedBonuses(state.displayedDecorations)
 	local ranked: { { boba: StoredBoba, income: number, slot: number } } = {}
 	for _, pedestal in state.pedestals do
 		table.insert(ranked, {
 			boba = pedestal,
-			income = getBobaIncome(state.rebirthLevel, pedestal, indexBonus),
+			income = getBobaIncome(state.rebirthLevel, pedestal, indexBonus, decorationBonus),
 			slot = pedestal.slot,
 		})
 	end
 	for _, boba in state.storage do
 		table.insert(ranked, {
 			boba = boba,
-			income = getBobaIncome(state.rebirthLevel, boba, indexBonus),
+			income = getBobaIncome(state.rebirthLevel, boba, indexBonus, decorationBonus),
 			-- Storage sorts after every pedestal on an income and XP tie.
 			slot = math.huge,
 		})
@@ -313,14 +329,15 @@ end
 
 function PlayerStateService.recalcStats(state: PlayerState)
 	local _, indexBonus = getIndexSets(state.discovered)
+	local decorationBonus = CafeCatalog.sumDisplayedBonuses(state.displayedDecorations)
 	local income = 0
 	for _, pedestal in state.pedestals do
-		pedestal.incomePerSec = getBobaIncome(state.rebirthLevel, pedestal, indexBonus)
+		pedestal.incomePerSec = getBobaIncome(state.rebirthLevel, pedestal, indexBonus, decorationBonus)
 		income += pedestal.incomePerSec
 	end
 	state.incomePerSec = income
 	for _, boba in state.storage do
-		boba.incomePerSec = getBobaIncome(state.rebirthLevel, boba, indexBonus)
+		boba.incomePerSec = getBobaIncome(state.rebirthLevel, boba, indexBonus, decorationBonus)
 	end
 	local rebirth = catalog.getRebirthTier(state.rebirthLevel) or catalog.RebirthTiers[1]
 	state.rebirthMulti = rebirth.cashMultiplier
@@ -424,6 +441,13 @@ function PlayerStateService.getSnapshot(player: Player): Snapshot?
 		unlockedZone = state.unlockedZone,
 		unlockedSlots = state.unlockedSlots,
 		nextSlotCost = catalog.getSlotUnlockCost(state.unlockedSlots + 1),
+		secondFloor = state.secondFloor,
+		secondFloorCost = CafeCatalog.SecondFloorCost,
+		maxSlot = if state.secondFloor then CafeCatalog.MaxSlots else catalog.MaxSlots,
+		ownedDecorations = table.clone(state.ownedDecorations),
+		displayedDecorations = table.clone(state.displayedDecorations),
+		decorationSlots = CafeCatalog.getDisplayLimit(state.secondFloor),
+		decorationBonus = catalog.capDecorationBonus(CafeCatalog.sumDisplayedBonuses(state.displayedDecorations)),
 		carrying = if carrying
 			then {
 				bobaId = carrying.bobaId,
