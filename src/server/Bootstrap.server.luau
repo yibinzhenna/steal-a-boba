@@ -6,6 +6,7 @@ local Workspace = game:GetService("Workspace")
 local CafeCatalog = require(ReplicatedStorage.Shared.CafeCatalog)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local AssetFallback = require(script.Parent.AssetFallback)
+local CodeCatalog = require(script.Parent.CodeCatalog)
 
 local function ensureFolder(parent: Instance, name: string): Folder?
 	local existing = parent:FindFirstChild(name)
@@ -133,6 +134,7 @@ local function removePlayer(player: Player)
 	if not state then
 		return
 	end
+	PlayerState.freezePlayer(player)
 	data.onPlayerRemoving(player)
 	local playerConnections = connections[player]
 	if playerConnections then
@@ -156,19 +158,20 @@ for _, player in Players:GetPlayers() do
 	addPlayer(player)
 end
 
-local function allowRequest(player: Player, name: string): boolean
-	if not PlayerState.isReady(player) then
-		return false
-	end
+local function takeRequest(player: Player, name: string, interval: number): boolean
 	local now = os.clock()
 	local times = requests[player] or {}
 	requests[player] = times
 	local last = times[name]
-	if last and now - last < 0.15 then
+	if last and now - last < interval then
 		return false
 	end
 	times[name] = now
 	return true
+end
+
+local function allowRequest(player: Player, name: string): boolean
+	return PlayerState.isReady(player) and takeRequest(player, name, 0.15)
 end
 
 local function connectAction(name: string, action: (Player) -> ())
@@ -231,9 +234,59 @@ connectTableAction("BuySecondFloor", Base.buySecondFloor)
 connectTableAction("BuyDecoration", Base.buyDecoration)
 connectTableAction("SetDecorationDisplayed", Base.setDecorationDisplayed)
 connectTableAction("EquipGear", Gear.equipGear)
+local redeemRemote = getRemote("RedeemCode")
+local function redeemCode(player: Player, ...: unknown): (string?, string, number?)
+	if not takeRequest(player, "RedeemCode", 1) then
+		return "rate_limited", "Wait a second before trying another code."
+	end
+	local state = PlayerState.getState(player)
+	if not state or not PlayerState.isReady(player) then
+		return "not_ready", "Your profile isn't ready. Please try again."
+	end
+
+	local payload = ...
+	if select("#", ...) ~= 1 or typeof(payload) ~= "table" then
+		return "invalid_payload", "Enter one code to redeem."
+	end
+	local fields = payload :: { [string]: unknown }
+	for key in fields do
+		if key ~= "code" then
+			return "invalid_payload", "Enter one code to redeem."
+		end
+	end
+	local rawCode = fields.code
+	if type(rawCode) ~= "string" or #rawCode > 32 then
+		return "invalid_code", "That code is missing or too long."
+	end
+	local code = string.lower((string.gsub(rawCode, "^%s*(.-)%s*$", "%1")))
+	if code == "" then
+		return "invalid_code", "Enter a code to redeem."
+	end
+	local reward = CodeCatalog[code]
+	if not reward then
+		return "unknown_code", "That code wasn't found."
+	end
+	if state.redeemedCodes[code] then
+		return "already_redeemed", "You've already redeemed that code."
+	end
+
+	state.redeemedCodes[code] = true
+	state.cash += reward
+	PlayerState.syncPlayer(player)
+	return nil, "Code redeemed! You got $" .. reward .. ".", reward
+end
+
+redeemRemote.OnServerEvent:Connect(function(player: Player, ...: unknown)
+	local reason, message, reward = redeemCode(player, ...)
+	redeemRemote:FireClient(player, { ok = reason == nil, reason = reason, message = message, reward = reward })
+	if reason ~= "rate_limited" then
+		PlayerState.sendToast(player, message, if reason then "warning" else "success")
+	end
+end)
+
 connectTableAction("UpdateSetting", function(player, payload)
 	local key, value = payload.key, payload.value
-	if (key ~= "gearVisible" and key ~= "cameraShake") or type(value) ~= "boolean" then
+	if (key ~= "gearVisible" and key ~= "cameraShake" and key ~= "soundEnabled") or type(value) ~= "boolean" then
 		return
 	end
 	for field in payload do
@@ -244,7 +297,9 @@ connectTableAction("UpdateSetting", function(player, payload)
 	local state = PlayerState.getState(player)
 	if state then
 		state.settings[key] = value
-		ShoeVisuals.refresh(player)
+		if key ~= "soundEnabled" then
+			ShoeVisuals.refresh(player)
+		end
 		PlayerState.syncPlayer(player)
 	end
 end)
