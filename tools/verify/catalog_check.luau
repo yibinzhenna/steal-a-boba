@@ -528,7 +528,7 @@ local endgamePacing = string.format("Endgame costs %d cash and takes %.2f minute
 assert(endgameMinutes > 6, endgamePacing)
 print(endgamePacing)
 
-assert(gear.TrapChargeCap == 3 and gear.StartingTrapCharges == 2, "Trap charge cap and starting balance")
+assert(gear.TrapChargeCap == 1 and gear.StartingTrapCharges == 0, "Trap charge cap and starting balance")
 local trapChargePrices = { 250, 1000, 2500, 5000, 10000 }
 assert(#gear.TrapChargePrices == #catalog.Zones, "One trap charge price per zone")
 for zone, price in trapChargePrices do
@@ -540,19 +540,14 @@ assert(
 	trap.id == "TapiocaTrap"
 		and trap.kind == "hit"
 		and trap.price == 0
-		and trap.trapSeconds == 2
+		and trap.trapStunSeconds == 0.3
 		and trap.trapCooldownSeconds == 20
 		and trap.trapArmSeconds == 0.75
-		and trap.trapSpeedMultiplier == 0.3,
+		and trap.trapLifetimeSeconds == 20
+		and trap.trapRadius == 5
+		and trap.trapWarningIntervalSeconds == 2,
 	"Tapioca Trap"
 )
-assert(
-	table.isfrozen(trap.trapSecondsByZone) and #trap.trapSecondsByZone == #catalog.Zones,
-	"Frozen trap zone durations"
-)
-for index, seconds in { 2, 1.8, 1.6, 1.4, 1.2 } do
-	assert(trap.trapSecondsByZone[index] == seconds, "Trap duration for zone " .. index)
-end
 assert(
 	bat.ownedByDefault and trap.ownedByDefault and table.isfrozen(bat) and table.isfrozen(trap),
 	"Freeze starter gear"

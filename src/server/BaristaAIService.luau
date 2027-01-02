@@ -9,10 +9,7 @@ local BaristaThrow = require(script.Parent.BaristaThrow)
 local bat = GearCatalog.getGear("BobaStrawBat")
 local trap = GearCatalog.getGear("TapiocaTrap")
 local STUN_SECONDS = assert(bat and bat.kind == "hit" and bat.stunSeconds, "Missing bat stun duration")
-local TRAP_SECONDS = assert(trap and trap.kind == "hit" and trap.trapSeconds, "Missing trap duration")
-local TRAP_SECONDS_BY_ZONE =
-	assert(trap and trap.kind == "hit" and trap.trapSecondsByZone, "Missing zone trap durations")
-local TRAP_SPEED_MULTIPLIER = assert(trap and trap.kind == "hit" and trap.trapSpeedMultiplier, "Missing trap speed")
+local TRAP_STUN_SECONDS = assert(trap and trap.kind == "hit" and trap.trapStunSeconds, "Missing trap stun duration")
 
 type Catalog = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog))
 type CatalogZone = typeof(require(game.ReplicatedStorage.Shared.BobaCatalog).Zones[1])
@@ -57,7 +54,6 @@ type Barista = {
 	-- Keep the deadlines after expiry to track hits until the Bobarista sleeps.
 	stunnedUntil: number?,
 	trappedUntil: number?,
-	trapSeconds: number,
 	state: BaristaState,
 	homePosition: Vector3,
 	homeCFrame: CFrame,
@@ -376,12 +372,11 @@ local function animateStride(barista: Barista, delta: number, now: number, resti
 end
 
 local function movementSpeed(barista: Barista): number
-	if barista.dash and barista.dash.phase then
+	if barista.trapActive or (barista.dash and barista.dash.phase) then
 		return 0
 	end
 	if barista.state == "chasing" then
-		local speed = barista.chaseSpeed
-		return if barista.trapActive then speed * TRAP_SPEED_MULTIPLIER else speed
+		return barista.chaseSpeed
 	end
 	return barista.chaseSpeed / CHASE_TO_RETURN_SPEED_RATIO
 end
@@ -435,21 +430,28 @@ local function updateEffects(barista: Barista, now: number, stateChanged: boolea
 	local stunnedUntil, trappedUntil = barista.stunnedUntil, barista.trappedUntil
 	local stunned = stunnedUntil ~= nil and now < stunnedUntil
 	local trapped = trappedUntil ~= nil and now < trappedUntil
-	local wasStunned = barista.stunActive
-	if not stateChanged and stunned == wasStunned and trapped == barista.trapActive then
+	if not stateChanged and stunned == barista.stunActive and trapped == barista.trapActive then
 		return
 	end
+	local wasFrozen = barista.stunActive or barista.trapActive
+	local frozen = stunned or trapped
+	local trapStarted = trapped and not barista.trapActive
 	barista.stunActive = stunned
 	barista.trapActive = trapped
-	if (stunned or trapped) and barista.dash and barista.dash.phase then
+	if frozen and barista.dash and barista.dash.phase then
 		BaristaDash.cancel(barista.dash)
 		syncDash(barista, now)
+	elseif trapStarted and barista.humanoid then
+		barista.humanoid:MoveTo(barista.model:GetPivot().Position)
 	end
-	if (stunned or trapped) and barista.throw then
+	if trapStarted then
+		barista.dashResumeFallback = nil
+	end
+	if frozen and barista.throw then
 		BaristaThrow.cancel(barista.throw, now)
 	end
 
-	if stunned and not wasStunned then
+	if frozen and not wasFrozen then
 		local root = barista.root
 		if root and not root.Anchored then
 			root.Anchored = true
@@ -458,7 +460,7 @@ local function updateEffects(barista: Barista, now: number, stateChanged: boolea
 			barista.frozenRoot = root
 		end
 		animateStride(barista, 0, now, true)
-	elseif wasStunned and not stunned then
+	elseif wasFrozen and not frozen then
 		local root = barista.frozenRoot
 		barista.frozenRoot = nil
 		if root then
@@ -622,7 +624,6 @@ local function spawnBarista(
 		root = if rigged and root and root:IsA("BasePart") then root else nil,
 		stunActive = false,
 		trapActive = false,
-		trapSeconds = TRAP_SECONDS_BY_ZONE[entry.index] or TRAP_SECONDS,
 		state = "sleeping",
 		homePosition = homePosition,
 		homeCFrame = homeCFrame,
@@ -661,8 +662,7 @@ local function tryBonk(
 	runway: Runway
 ): boolean
 	if
-		barista.trapActive
-		or not BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt)
+		not BaristaAIService.canContactBonk(distance, now, barista.lastBonkAt)
 		or not runway.dropCarriedBoba(target.player, "barista", CFrame.new(target.position), BONK_COOLDOWN)
 	then
 		return false
@@ -838,7 +838,7 @@ function BaristaAIService.init(
 			and barista.trappedUntil == nil
 			and consumeTrapAt(position, now)
 		then
-			barista.trappedUntil = now + barista.trapSeconds
+			barista.trappedUntil = now + TRAP_STUN_SECONDS
 		end
 	end
 
@@ -865,7 +865,7 @@ function BaristaAIService.init(
 					end
 					updateEffects(barista, now)
 					advanceThrow(barista, now, safeZoneZ)
-					if not barista.stunActive then
+					if not barista.stunActive and not barista.trapActive then
 						if barista.dash and barista.dash.phase then
 							advanceDash(barista, now, delta, dashBounds, safeZoneZ, runway)
 						elseif dashing or barista.dashResumeFallback then
@@ -925,7 +925,7 @@ function BaristaAIService.init(
 			barista.zone.position = barista.model:GetPivot().Position
 			checkTrap(barista, barista.zone.position, now)
 			updateEffects(barista, now)
-			if barista.stunActive then
+			if barista.stunActive or barista.trapActive then
 				local previous = barista.target
 				local current = previous and carriersByPlayer[previous.player]
 				if
@@ -940,7 +940,11 @@ function BaristaAIService.init(
 			local target, distance = BaristaAIService.decideTarget(barista.zone, carriers, safeZoneZ, barista.givenUp)
 			local wakeUntil = if barista.state == "sleeping" then now + WAKE_DELAY else barista.wakeUntil
 			-- Credit just the active portion of this AI step.
-			local chaseStart = math.max(wakeUntil or -math.huge, barista.stunnedUntil or -math.huge)
+			local chaseStart = math.max(
+				wakeUntil or -math.huge,
+				barista.stunnedUntil or -math.huge,
+				barista.trappedUntil or -math.huge
+			)
 			local credit = math.min(step, math.max(0, now - chaseStart))
 			if fogChaseSeconds and target then
 				local total = barista.fogChaseTime
@@ -995,7 +999,7 @@ function BaristaAIService.init(
 					chaseTime[target.player] = math.max(chaseTime[target.player] or 0, credit)
 					barista.wakeUntil = nil
 					advanceThrow(barista, now, safeZoneZ)
-					if dash and not barista.trapActive then
+					if dash then
 						local attacks = carrierAttacks[target.player]
 						if not attacks then
 							attacks = { slot = BaristaThrow.newAttackSlot() }
@@ -1044,7 +1048,10 @@ function BaristaAIService.init(
 				end
 			elseif horizontalOffset(barista.zone.position, barista.homePosition).Magnitude > HOME_DISTANCE then
 				setState(barista, "returning", now)
-				moveBarista(barista, barista.homePosition, movementStep, movementSpeed(barista))
+				local returnStep = if barista.trappedUntil
+					then math.min(movementStep, now - barista.trappedUntil)
+					else movementStep
+				moveBarista(barista, barista.homePosition, returnStep, movementSpeed(barista))
 			else
 				setState(barista, "sleeping", now)
 			end

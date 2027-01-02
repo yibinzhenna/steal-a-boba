@@ -2510,20 +2510,26 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		"GearShop must scroll vertically to fit its cards"
 	)
 	local ownedHitGear = { BobaStrawBat = true, TapiocaTrap = false }
-	hud.update(normalize({ cash = 500000, rebirthLevel = 3, trapCharges = 2, ownedGear = ownedHitGear }))
+	local trapCap = gearCatalog.TrapChargeCap
+	local trapStartingCharges = gearCatalog.StartingTrapCharges
+	local trapStunDescription =
+		string.format("Stuns for %gs, once per chase", gearCatalog.getGear("TapiocaTrap").trapStunSeconds)
+	hud.update(
+		normalize({ cash = 500000, rebirthLevel = 3, trapCharges = trapStartingCharges, ownedGear = ownedHitGear })
+	)
 	local batCard = query(gearContent, "Name", "BobaStrawBat")
 	local trapCard = query(gearContent, "Name", "TapiocaTrap")
 	for _, hit in
 		{
 			{ batCard, "Boba Straw Bat", "Stuns for 1s, once per chase" },
-			{ trapCard, "Tapioca Trap", "Slows for 1.2-2s, once per chase" },
+			{ trapCard, "Tapioca Trap", trapStunDescription },
 		}
 	do
 		checkReadable(query(hit[1], "Text", hit[2]))
 		checkReadable(query(hit[1], "Text", hit[3]))
 	end
 	query(batCard, "Text", "Owned")
-	local trapCount = query(trapCard, "Text", "2/3")
+	local trapCount = query(trapCard, "Text", string.format("%d/%d", trapStartingCharges, trapCap))
 	local trapButton = query(trapCard, "Text", "Buy $250")
 	checkReadable(trapCount)
 	checkReadable(trapButton)
@@ -2562,7 +2568,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	local trapButtonBounds = rect(trapButton, trapBounds)
 	checkTouchTarget(trapButtonBounds)
 	assert(contains(trapBounds, trapButtonBounds), "Trap buy button must fit its card")
-	for _, caption in { "Tapioca Trap", "2/3", "Slows for 1.2-2s, once per chase" } do
+	for _, caption in { "Tapioca Trap", string.format("%d/%d", trapStartingCharges, trapCap), trapStunDescription } do
 		local labelBounds = rect(query(trapCard, "Text", caption), trapBounds)
 		assert(
 			contains(trapBounds, labelBounds) and separate(labelBounds, trapButtonBounds) and labelBounds.width >= 120,
@@ -2629,19 +2635,26 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	)
 	clickGear(trapButton, "BuyGear", "TapiocaTrap")
 	for zone, caption in { "Buy $250", "Buy $1K", "Buy $2.5K", "Buy $5K", "Buy $10K" } do
-		hud.update(normalize({ cash = 500000, unlockedZone = zone, trapCharges = 1 }))
+		hud.update(normalize({ cash = 500000, unlockedZone = zone, trapCharges = trapStartingCharges }))
 		assert(
-			trapButton.Text == caption and trapButton.BackgroundColor3 == theme.Palette.shop and trapCount.Text == "1/3",
+			trapButton.Text == caption
+				and trapButton.BackgroundColor3 == theme.Palette.shop
+				and trapCount.Text == string.format("%d/%d", trapStartingCharges, trapCap),
 			"Trap prices follow the unlocked zone"
 		)
 	end
-	hud.update(normalize({ cash = 249, trapCharges = 0 }))
+	hud.update(normalize({ cash = 249, trapCharges = trapStartingCharges }))
 	assert(
-		trapButton.Text == "Buy $250" and trapButton.BackgroundColor3 == theme.Palette.muted and trapCount.Text == "0/3",
+		trapButton.Text == "Buy $250"
+			and trapButton.BackgroundColor3 == theme.Palette.muted
+			and trapCount.Text == string.format("%d/%d", trapStartingCharges, trapCap),
 		"Unaffordable trap charges retain their price and look dimmed"
 	)
-	hud.update(normalize({ cash = 500000, rebirthLevel = 3, trapCharges = 3 }))
-	assert(trapButton.Text == "FULL" and trapCount.Text == "3/3", "Trap card shows FULL at the cap")
+	hud.update(normalize({ cash = 500000, rebirthLevel = 3, trapCharges = trapCap }))
+	assert(
+		trapButton.Text == "FULL" and trapCount.Text == string.format("%d/%d", trapCap, trapCap),
+		"Trap card shows FULL at the cap"
+	)
 	local beforeFullClick = #requests.gear
 	trapButton.Activated:Fire()
 	assert(#requests.gear == beforeFullClick, "FULL must not request a purchase")
@@ -2659,7 +2672,10 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 	)
 	clickGear(sneakerButton, "BuyGear", sneakers)
 	query(batCard, "Text", "Locked")
-	assert(trapCount.Text == "0/3", "Trap count uses the snapshot charge balance")
+	assert(
+		trapCount.Text == string.format("%d/%d", trapStartingCharges, trapCap),
+		"Trap count uses the snapshot charge balance"
+	)
 	hud.update(normalize({ ownedGear = { [sneakers] = true } }))
 	assert(sneakerButton.Text == "Equip", "owned shoe must show Equip")
 	clickGear(sneakerButton, "EquipGear", sneakers)
