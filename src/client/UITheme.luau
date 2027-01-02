@@ -18,6 +18,21 @@ export type SettingPayload = { key: SettingKey, value: boolean }
 
 export type OfflineEarnings = { secondsAway: number, amount: number }
 
+export type RebirthKeptBoba = CarriedBoba & { uid: number, level: number, income: number }
+export type RebirthNextTier = {
+	tier: number,
+	cashMultiplier: number,
+	unlockedSpeedLevels: { number },
+	unlockedShoes: { string },
+}
+export type RebirthPreview = {
+	keptBobas: { RebirthKeptBoba },
+	cost: number?,
+	nextTier: RebirthNextTier?,
+	resets: { string },
+	unavailable: boolean,
+}
+
 export type Snapshot = {
 	offlineEarnings: OfflineEarnings?,
 	cash: number,
@@ -48,7 +63,7 @@ export type Snapshot = {
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
 	settings: Settings,
-	rebirthRequiredBobas: { string }?,
+	rebirthPreview: RebirthPreview?,
 }
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
