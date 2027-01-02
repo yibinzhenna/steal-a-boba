@@ -444,6 +444,7 @@ local function normalize(payload: unknown): Theme.Snapshot
 		settings = {
 			cameraShake = rawget(settings, "cameraShake") ~= false,
 			gearVisible = rawget(settings, "gearVisible") ~= false,
+			soundEnabled = rawget(settings, "soundEnabled") ~= false,
 		},
 		rebirthPreview = normalizeRebirthPreview(data),
 	}
@@ -534,8 +535,13 @@ local hud = HUDController.start({
 		return root ~= nil and root:IsA("BasePart") and root.Position.Z <= HeistUrgency.getSafeZoneZ()
 	end,
 	initialShakeEnabled = isShakeEnabled(),
-	isSoundEnabled = sound.isEnabled,
-	setSoundEnabled = sound.setEnabled,
+	requestRedeemCode = function(payload)
+		if events.RedeemCode then
+			events.RedeemCode:FireServer(payload)
+			return true
+		end
+		return false
+	end,
 	playEffectReveal = function()
 		sound.play("ShakeSuccess")
 	end,
@@ -667,11 +673,22 @@ local function bindRemote(remote: Instance)
 	if remote.Name == "StateSync" then
 		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)
 			local snapshot = normalize(payload)
+			sound.setEnabled(snapshot.settings.soundEnabled)
 			weather.update(snapshot.activeEvent)
 			hud.update(snapshot)
 			welcomeBack.update(snapshot)
 			arrows.update(snapshot)
 			urgency.update(snapshot)
+		end)
+	elseif remote.Name == "RedeemCode" then
+		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)
+			if type(payload) == "table" then
+				local reply = payload :: { [string]: unknown }
+				local ok, message = reply.ok, reply.message
+				if type(ok) == "boolean" and type(message) == "string" then
+					hud.showCodeResult(ok, message)
+				end
+			end
 		end)
 	elseif remote.Name == "EffectRevealed" then
 		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)

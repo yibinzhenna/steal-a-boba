@@ -81,6 +81,7 @@ local payloadRequests = {
 	BuyGear = "requestBuyGear",
 	EquipGear = "requestEquipGear",
 	UpdateSetting = "requestSetting",
+	RedeemCode = "requestRedeemCode",
 }
 for remote, callback in inventoryRequests do
 	payloadRequests[remote] = callback
@@ -193,7 +194,8 @@ local function validateRemotes(sources: Sources)
 					.. receiver
 					.. "%s+then%s+"
 					.. receiver
-					.. "%s*:%s*FireServer%s*%(%s*payload%s*%)%s*end%s+end"
+					.. "%s*:%s*FireServer%s*%(%s*payload%s*%)"
+					.. (if name == "RedeemCode" then "%s*return true%s+end%s+return false%s+end" else "%s*end%s+end")
 				local _, count = string.gsub(source, sendPath, "")
 				found += count
 				requests[name] = count
@@ -220,7 +222,7 @@ local function validateRemotes(sources: Sources)
 		assert(requests[request] == 1, "missing or duplicate request " .. request)
 	end
 	local init = sources["init.client.luau"]
-	for _, name in { "StateSync", "Toast", "EffectRevealed" } do
+	for _, name in { "StateSync", "Toast", "EffectRevealed", "RedeemCode" } do
 		assert(
 			string.find(
 				init,
@@ -281,7 +283,6 @@ local function validate(sources: Sources)
 			'bindModal("Index"',
 			'bindModal("Rebirth"',
 			'bindModal("Codes"',
-			'"Codes coming soon!"',
 			'"Cross the line and grab a Boba!"',
 			'"Place on an empty pedestal in YOUR CAFE!"',
 			'"Speed 16"',
@@ -1486,7 +1487,6 @@ local function startHUD(
 	end
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
-	local soundEnabled = true
 	local requests = { upgrades = 0, rebirths = 0, sells = {}, shakes = {}, gear = {}, inventory = {}, cafe = {} }
 	local deps: { [string]: any } = {
 		playerGui = playerGui,
@@ -1513,11 +1513,8 @@ local function startHUD(
 			table.insert(requests.shakes, payload)
 		end,
 		initialShakeEnabled = true,
-		isSoundEnabled = function()
-			return soundEnabled
-		end,
-		setSoundEnabled = function(enabled)
-			soundEnabled = enabled
+		requestRedeemCode = function()
+			return false
 		end,
 		playEffectReveal = function() end,
 		playEventStart = function()
@@ -4684,15 +4681,26 @@ local function checkCoinWalls(clientSources: Sources)
 	restarted.destroy()
 end
 
+local function soundClones(playback: any)
+	local clones = {}
+	for _, child in playback:GetChildren() do
+		if child:IsA("Sound") then
+			table.insert(clones, child)
+		end
+	end
+	return clones
+end
+
 local function checkSoundController(clientSources: Sources)
 	local hud, _, services, newInstance, environment = startHUD(clientSources, 375, 667)
 	hud.destroy()
 	local controller = luau.load(clientSources["SoundController.luau"], { environment = environment })().start()
 	local replicated = services.ReplicatedStorage
 	local playback = services.SoundService
-	assert(controller.isEnabled(), "Sound must default to enabled")
+	local group = query(playback, "Name", "GameSounds")
+	assert(group:IsA("SoundGroup") and group.Volume == 1, "Sound must default to enabled")
 	local function expectCount(count: number, reason: string)
-		assert(#playback:GetChildren() == count, reason)
+		assert(#soundClones(playback) == count, reason)
 	end
 	controller.play("Grab")
 	expectCount(0, "missing Assets must be silent")
@@ -4715,6 +4723,7 @@ local function checkSoundController(clientSources: Sources)
 		grab ~= template and grab.Playing and not template.Playing and not grab.PlayOnRemove,
 		"late Studio sounds must play from a local clone"
 	)
+	assert(grab.SoundGroup == group, "late sound clones must inherit GameSounds")
 	controller.play("Grab")
 	expectCount(1, "duplicate cue must be debounced")
 	for _, cue in { "Place", "Bonk", "Collect", "Sell", "Click", "Upgrade" } do
@@ -4736,17 +4745,23 @@ local function checkSoundController(clientSources: Sources)
 	controller.play("Upgrade")
 	local upgrade = query(playback, "Name", "Upgrade")
 	controller.setEnabled(false)
-	assert(not upgrade.Playing and upgrade.Ended:count() == 0, "muting must stop and clean up playing sounds")
+	assert(group.Volume == 0 and upgrade.Playing, "muting must only change the group volume")
 	controller.play("Grab")
-	expectCount(0, "muted playback must be silent")
+	assert(query(playback, "Name", "Grab").SoundGroup == group, "sounds created while muted must use GameSounds")
 	controller.setEnabled(true)
-	controller.play("Grab")
-	expectCount(1, "enabling sound must restore playback")
+	assert(group.Volume == 1 and upgrade.Playing, "unmuting must only restore the group volume")
 	controller.destroy()
 	controller.setEnabled(true)
 	controller.play("Place")
 	expectCount(0, "destroyed controller must stay silent and release all clones")
 	assert(next(services.timers) == nil, "sound cleanup must release fallback timers")
+	assert(group.Parent == nil, "teardown must remove the client-owned group")
+	local studioGroup = namedInstance(newInstance, playback, "SoundGroup", "GameSounds")
+	local reused = luau.load(clientSources["SoundController.luau"], { environment = environment })().start()
+	reused.play("Place")
+	assert(query(playback, "Name", "Place").SoundGroup == studioGroup, "reuse the existing GameSounds group")
+	reused.destroy()
+	assert(studioGroup.Parent == playback, "teardown must preserve the existing group")
 end
 
 local function checkPressSquish(clientSources: Sources)
@@ -5063,6 +5078,53 @@ local function checkWelcomePopup(
 	hud.destroy()
 end
 
+local function checkCodeRedemption(content: any, remote: any)
+	local input = query(content, "Name", "CodeInput")
+	local redeem = query(content, "Text", "Redeem")
+	local result = query(content, "Name", "CodeResult")
+	local sent = {}
+	remote.FireServer = function(_, ...)
+		local payload = ...
+		assert(
+			select("#", ...) == 1 and type(payload) == "table" and type(payload.code) == "string",
+			"RedeemCode must send one table with a code string"
+		)
+		for key in payload do
+			assert(key == "code", "RedeemCode must send only code")
+		end
+		table.insert(sent, payload.code)
+	end
+	local function enter(text: string)
+		input.Text = text
+		input:GetPropertyChangedSignal("Text"):Fire()
+	end
+
+	enter("  ")
+	redeem.Activated:Fire()
+	assert(#sent == 0 and redeem.Interactable, "empty code must stay local")
+	local maxCode = string.rep("a", 32)
+	enter(maxCode .. "b")
+	assert(input.Text == maxCode, "code input must cap at 32 bytes")
+	enter(string.rep("a", 31) .. "\u{e9}")
+	assert(input.Text == string.rep("a", 31), "code input must preserve UTF-8 at the byte limit")
+	enter(maxCode)
+	redeem.Activated:Fire()
+	assert(not redeem.Interactable, "Redeem must lock until the reply")
+	redeem.Activated:Fire()
+	assert(#sent == 1 and sent[1] == maxCode, "in-flight Redeem must send exactly once")
+	remote.OnClientEvent:Fire({ ok = true, message = "Code accepted by server." })
+	assert(redeem.Interactable and result.Text == "Code accepted by server.", "success must show the server reply")
+	local successColor = result.TextColor3
+	enter("  MiXeD  ")
+	redeem.Activated:Fire()
+	assert(#sent == 2 and sent[2] == "MiXeD", "Redeem must trim input and preserve case")
+	remote.OnClientEvent:Fire({ ok = false, reason = "rate_limited", message = "Try again shortly." })
+	assert(
+		redeem.Interactable and result.Text == "Try again shortly." and result.TextColor3 ~= successColor,
+		"failure must show the server reply in a distinct color and unlock Redeem"
+	)
+end
+
 local function checkRemoteBinding(clientSources: Sources)
 	local hud, gui, hudServices, newInstance, environment, _, _, modules = startHUD(clientSources, 375, 667)
 	local playerGui = gui.Parent
@@ -5076,10 +5138,12 @@ local function checkRemoteBinding(clientSources: Sources)
 			and normalizeSnapshot({ isRushHour = true }).isRushHour == true,
 		"Rush state must normalize to a boolean"
 	)
-	for _, payload in { {}, { settings = false }, { settings = { cameraShake = 0, gearVisible = "false" } } } do
+	for _, payload in
+		{ {}, { settings = false }, { settings = { cameraShake = 0, gearVisible = "false", soundEnabled = 0 } } }
+	do
 		local settings = normalizeSnapshot(payload).settings
 		assert(
-			settings.cameraShake == true and settings.gearVisible == true,
+			settings.cameraShake == true and settings.gearVisible == true and settings.soundEnabled == true,
 			"missing or invalid settings default to ON"
 		)
 	end
@@ -5094,13 +5158,14 @@ local function checkRemoteBinding(clientSources: Sources)
 		namedInstance(newInstance, sounds, "Sound", cue)
 	end
 	local playback = hudServices.SoundService
+	local group: any
 	local function takeCue(cue: string)
 		local clone = playback:FindFirstChild(cue)
-		assert(clone and clone.Playing and #playback:GetChildren() == 1, "expected only " .. cue .. " to play")
+		assert(clone and clone.Playing and #soundClones(playback) == 1, "expected only " .. cue .. " to play")
 		clone.Ended:Fire()
 	end
 	local function expectSilence(reason: string)
-		assert(#playback:GetChildren() == 0, reason)
+		assert(#soundClones(playback) == 0, reason)
 	end
 	local folder = newInstance("Folder")
 	folder.Name = "Remotes"
@@ -5110,6 +5175,13 @@ local function checkRemoteBinding(clientSources: Sources)
 	local joinToast = newInstance("RemoteEvent")
 	joinToast.Name = "Toast"
 	joinToast.Parent = folder
+	local joinRedeem = namedInstance(newInstance, folder, "RemoteEvent", "RedeemCode")
+	local connect = joinRedeem.OnClientEvent.Connect
+	joinRedeem.OnClientEvent.Connect = function(self, handler)
+		local connection = connect(self, handler)
+		handler({ ok = false, message = "Buffered code reply." })
+		return connection
+	end
 	local stateUpdates, arrowUpdates, toasts = 0, 0, 0
 	local boothStarts, boothStops = 0, 0
 	local urgencyUpdates, urgencyStops = 0, 0
@@ -5210,6 +5282,7 @@ local function checkRemoteBinding(clientSources: Sources)
 						pulseIncome = hud.pulseIncome,
 						pulseSpeed = hud.pulseSpeed,
 						showEffectReveal = hud.showEffectReveal,
+						showCodeResult = hud.showCodeResult,
 						setShakeEnabled = function(value)
 							lastHudShake = value
 							hud.setShakeEnabled(value)
@@ -5280,6 +5353,7 @@ local function checkRemoteBinding(clientSources: Sources)
 		},
 	})
 	wiring()
+	group = query(playback, "Name", "GameSounds")
 	assert(workspace.ChildAdded:count() == 2, "client must start coin walls even without UnlockZone or a runway")
 	gui = query(playerGui, "Name", "BobaHUD")
 	local core, device = screenAreas(375, 667)
@@ -5392,11 +5466,17 @@ local function checkRemoteBinding(clientSources: Sources)
 		offlineEarnings = { secondsAway = 0, amount = 12345 },
 		isRushHour = true,
 		activeEvent = "SnowDay",
-		settings = { cameraShake = false, gearVisible = false },
+		settings = { cameraShake = false, gearVisible = false, soundEnabled = false },
 	})
 	assert(
 		stateUpdates == 1 and arrowUpdates == 1 and urgencyUpdates == 1 and lastCash == 123,
 		"late folder must listen once and normalize"
+	)
+	local codesRoot = query(query(gui, "Name", "Modals"), "Name", "CodesModal")
+	local codesContent = query(query(codesRoot, "Name", "Body"), "Name", "Content")
+	assert(
+		query(codesContent, "Name", "CodeResult").Text == "Buffered code reply.",
+		"must show buffered RedeemCode reply"
 	)
 	assert(not rush.Visible, "initial true StateSync must skip the Rush banner")
 	assert(workspace:FindFirstChild("ClientWeather"), "joining mid-event must apply weather without a banner")
@@ -5423,6 +5503,7 @@ local function checkRemoteBinding(clientSources: Sources)
 			and lastUrgencyShake == false,
 		"joining StateSync must restore both settings and apply camera shake to urgency"
 	)
+	assert(soundToggle.Text == "Sound: OFF" and group.Volume == 0, "join must apply the saved Sound setting")
 
 	local newStateSync = newInstance("RemoteEvent")
 	newStateSync.Name = "StateSync"
@@ -5561,7 +5642,7 @@ local function checkRemoteBinding(clientSources: Sources)
 		"a rejected setting must resync to the latest StateSync after timeout"
 	)
 	assert(#sent == 3, "applying StateSync must not send UpdateSetting")
-	for _, clone in playback:GetChildren() do
+	for _, clone in soundClones(playback) do
 		clone.Ended:Fire()
 	end
 
@@ -5669,24 +5750,21 @@ local function checkRemoteBinding(clientSources: Sources)
 	query(menu, "Text", "Settings").Activated:Fire()
 	local click = query(playback, "Name", "Click")
 	soundToggle.Activated:Fire()
-	assert(soundToggle.Text == "Sound: OFF" and not click.Playing, "Sound OFF must stop playing clones")
-	assert(#sent == 3, "Sound toggles must not send UpdateSetting")
-	expectSilence("muting must release all playing clones")
-	hudServices.advance(0.13)
+	expectSend(4, "soundEnabled", false)
+	assert(soundToggle.Text == "Sound: OFF", "Sound must display the pending saved setting")
+	settingsSync.OnClientEvent:Fire({ settings = { soundEnabled = false } })
+	assert(group.Volume == 0 and click.Playing, "Sound OFF must mute the group without stopping clones")
+	click.Ended:Fire()
 	toast.OnClientEvent:Fire("Deposited Classic Milk Tea!")
-	query(menu, "Text", "Shop").Activated:Fire()
-	expectSilence("muted action and button cues must be silent")
-	settingsSync.OnClientEvent:Fire({ settings = { sound = true, cameraShake = false, gearVisible = false } })
-	assert(soundToggle.Text == "Sound: OFF", "StateSync must not overwrite session mute")
-	hud.openModal("Settings")
+	takeCue("Place")
+	hudServices.advance(0.25)
 	soundToggle.Activated:Fire()
-	assert(soundToggle.Text == "Sound: ON", "re-enabling Sound must update the label")
-	hudServices.advance(2.1)
-	assert(#sent == 3, "Sound toggles must not send UpdateSetting")
-	toast.OnClientEvent:Fire("Deposited Classic Milk Tea!")
-	assert(playback:FindFirstChild("Place"), "re-enabling Sound must restore action cues")
-	for _, sound in playback:GetChildren() do
-		sound.Ended:Fire()
+	expectSend(5, "soundEnabled", true)
+	settingsSync.OnClientEvent:Fire({ settings = { soundEnabled = true } })
+	assert(soundToggle.Text == "Sound: ON" and group.Volume == 1, "Sound ON must restore group volume")
+	local toggleSound = playback:FindFirstChild("Click")
+	if toggleSound then
+		toggleSound.Ended:Fire()
 	end
 
 	local reveal = query(query(gui, "Name", "Messages"), "Name", "EffectReveal")
@@ -5785,28 +5863,32 @@ local function checkRemoteBinding(clientSources: Sources)
 		revealStarted += 3.65
 	end
 	assert(not reveal.Visible, "reveal must hide after the queue drains")
-	soundToggle.Activated:Fire()
+	settingsSync.OnClientEvent:Fire({ settings = { soundEnabled = false } })
 	fireEffect("Fizzy", nil)
 	checkRevealCopy("Fizzy", "1.25x cash")
-	expectSilence("Sound OFF must mute the effect reveal cue")
+	assert(group.Volume == 0, "Sound OFF must mute the effect reveal cue")
+	takeCue("ShakeSuccess")
 	fireEffect("Stormy", nil)
 
 	hudServices.advance(8)
+	takeCue("ShakeSuccess")
 	hud.openModal("Settings")
-	settingsSync.OnClientEvent:Fire({ activeEvent = "HeatWave" })
+	settingsSync.OnClientEvent:Fire({ activeEvent = "HeatWave", settings = { soundEnabled = false } })
 	assert(not rush.Visible, "weather announcement must wait for an open modal")
 	expectSilence("waiting weather must not play a cue")
 	hudServices.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
 	assert(rush.Visible and rush.Name == "WeatherEventBanner", "closing the modal must show queued weather")
-	expectSilence("Sound OFF must mute the weather cue")
+	assert(group.Volume == 0, "Sound OFF must mute the weather cue")
+	takeCue("RushHourStart")
 	hud.openModal("Settings")
-	soundToggle.Activated:Fire()
+	settingsSync.OnClientEvent:Fire({ activeEvent = "HeatWave" })
 	hudServices.UserInputService.InputBegan:Fire({ KeyCode = roblox.Enum.KeyCode.Escape }, false)
 	local toggleClick = playback:FindFirstChild("Click")
 	if toggleClick then
 		toggleClick.Ended:Fire()
 	end
 	expectSilence("a resumed weather banner must not replay its cue")
+	hudServices.advance(0.13)
 	settingsSync.OnClientEvent:Fire({ activeEvent = "LuckyRainbow" })
 	assert(rush.Visible and rush.Name == "WeatherEventBanner", "a new weather event must show during play")
 	query(rush, "Text", "Lucky Rainbow")
@@ -5865,6 +5947,11 @@ local function checkRemoteBinding(clientSources: Sources)
 	hudServices.advance(0.11)
 	fireEffect("Fizzy", nil)
 	fireEffect("Stormy", nil)
+	assert(joinRedeem.OnClientEvent:count() == 0, "replacing the folder must disconnect RedeemCode")
+	local redeemRemote = namedInstance(newInstance, newFolder, "RemoteEvent", "RedeemCode")
+	newFolder.ChildAdded:Fire(redeemRemote)
+	assert(redeemRemote.OnClientEvent:count() == 1, "late RedeemCode must bind once")
+	checkCodeRedemption(codesContent, redeemRemote)
 	local beforeTeardown = toasts
 	clientScript.Destroying:Fire()
 	assert(
@@ -5884,6 +5971,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	)
 	toast.OnClientEvent:Fire("Welcome")
 	assert(toasts == beforeTeardown, "script teardown must disconnect remote listeners")
+	assert(redeemRemote.OnClientEvent:count() == 0, "teardown must disconnect RedeemCode")
 	assert(
 		effectRemote.OnClientEvent:count() == 0 and not reveal.Visible,
 		"teardown must disconnect the reveal and hide it"
@@ -7402,6 +7490,23 @@ local function checkModalWidths(clientSources: Sources, width: number, height: n
 		syncModalGeometry(gui, area)
 		local root = query(modals, "Name", entry[2] .. "Modal")
 		checkActiveModal(gui, area, root, entry[3], sideGrid)
+		if entry[1] == "Codes" then
+			local body = query(root, "Name", "Body")
+			local content = query(body, "Name", "Content")
+			local bounds = rect(body, rect(root, rect(modals, area)))
+			checkModalGeometry(body, bounds, width < 900, width < 550 or area.height < 480)
+			local window = rect(content, bounds)
+			local input = rect(query(content, "Name", "CodeInput"), window)
+			local button = rect(query(content, "Text", "Redeem"), window)
+			local result = rect(query(content, "Name", "CodeResult"), window)
+			assert(
+				content.ScrollingEnabled == false
+					and contains(window, result)
+					and separate(input, button)
+					and separate(button, result),
+				"Codes must fit its input, button and result without scrolling"
+			)
+		end
 		query(query(query(root, "Name", "Body"), "Name", "Header"), "Text", "X").Activated:Fire()
 		assert(menu.Visible and not root.Visible, "closing a modal must restore the menu")
 	end
@@ -8547,11 +8652,31 @@ reject(
 	"first snapshot must not pop cash",
 	checkRemoteBinding
 )
+reject("init.client.luau", 'remote.Name == "RedeemCode"', 'remote.Name == "Toast"', "missing RedeemCode listener")
+for _, regression in
+	{
+		{ "local CODE_MAX_BYTES = 32", "local CODE_MAX_BYTES = 33", "code input must cap at 32 bytes" },
+		{ 'if not code or code == "" then', "if not code then", "empty code must stay local" },
+		{ "redeem.Interactable = not waiting", "redeem.Interactable = true", "Redeem must lock until the reply" },
+		{ "{ code = code }", "{ code = code, extra = true }", "RedeemCode must send only code" },
+		{ "codesMessage.Text = message", 'codesMessage.Text = "Done"', "must show buffered RedeemCode reply" },
+		{ "if ok then palette.cash else palette.warning", "palette.cash", "failure must show the server reply" },
+	}
+do
+	reject("HUDController.luau", regression[1], regression[2], regression[3], checkRemoteBinding)
+end
 reject(
-	"HUDController.luau",
-	"deps.setSoundEnabled(not deps.isSoundEnabled())",
-	'deps.setSoundEnabled(not deps.isSoundEnabled())\n\t\tdeps.requestSetting({ key = "gearVisible", value = false })',
-	"Sound toggles must not send UpdateSetting",
+	"SoundController.luau",
+	"sound.SoundGroup = group",
+	"",
+	"late sound clones must inherit GameSounds",
+	checkSoundController
+)
+reject(
+	"init.client.luau",
+	"sound.setEnabled(snapshot.settings.soundEnabled)",
+	"",
+	"join must apply the saved Sound setting",
 	checkRemoteBinding
 )
 
@@ -9310,8 +9435,8 @@ reject(
 for _, mutation in
 	{
 		{
-			'local settingKeys: { Theme.SettingKey } = { "cameraShake", "gearVisible" }',
-			'local settingKeys: { Theme.SettingKey } = { "gearVisible", "cameraShake" }',
+			'local settingKeys: { Theme.SettingKey } = { "cameraShake", "gearVisible", "soundEnabled" }',
+			'local settingKeys: { Theme.SettingKey } = { "gearVisible", "cameraShake", "soundEnabled" }',
 			"Show Gear must be below Camera Shake",
 		},
 		{ "toggle.Size = UDim2.new(1, 0, 0, 48)", "toggle.Size = UDim2.new(1, 0, 0, 40)", "same 48px button style" },

@@ -48,7 +48,12 @@ function SoundController.cueForToast(message: string): Cue?
 end
 
 function SoundController.start()
-	local enabled = true
+	local existing = SoundService:FindFirstChild("GameSounds")
+	local group = if existing and existing:IsA("SoundGroup") then existing else Instance.new("SoundGroup")
+	local ownsGroup = group ~= existing
+	group.Name = "GameSounds"
+	group.Volume = 1
+	group.Parent = SoundService
 	local destroyed = false
 	local lastPlayed: { [Cue]: number } = {}
 	local playing: { [Sound]: () -> () } = {}
@@ -58,16 +63,11 @@ function SoundController.start()
 		if destroyed then
 			return
 		end
-		enabled = value
-		if not enabled then
-			for _, cleanup in playing do
-				cleanup()
-			end
-		end
+		group.Volume = if value then 1 else 0
 	end
 
 	local function play(cue: Cue)
-		if not enabled or count >= MAX_PLAYING then
+		if destroyed or count >= MAX_PLAYING then
 			return
 		end
 		local now = os.clock()
@@ -110,19 +110,22 @@ function SoundController.start()
 			timeout = nil
 			cleanup()
 		end)
+		sound.SoundGroup = group
 		sound.Parent = SoundService
 		sound:Play()
 	end
 
 	return {
 		play = play,
-		isEnabled = function()
-			return enabled
-		end,
 		setEnabled = setEnabled,
 		destroy = function()
-			setEnabled(false)
 			destroyed = true
+			for _, cleanup in playing do
+				cleanup()
+			end
+			if ownsGroup then
+				group:Destroy()
+			end
 		end,
 	}
 end

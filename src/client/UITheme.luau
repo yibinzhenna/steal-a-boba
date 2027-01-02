@@ -12,8 +12,8 @@ export type OwnedBoba = CarriedBoba & {
 	incomePerSec: number,
 }
 export type EquippedBoba = OwnedBoba & { slot: number }
-export type SettingKey = "cameraShake" | "gearVisible"
-export type Settings = { cameraShake: boolean, gearVisible: boolean }
+export type SettingKey = "cameraShake" | "gearVisible" | "soundEnabled"
+export type Settings = { cameraShake: boolean, gearVisible: boolean, soundEnabled: boolean }
 export type SettingPayload = { key: SettingKey, value: boolean }
 
 export type OfflineEarnings = { secondsAway: number, amount: number }
@@ -214,7 +214,7 @@ function Theme.label(parent: Instance, text: string, size: number): TextLabel
 	return label
 end
 
-function Theme.fitText(gui: TextLabel | TextButton, maxSize: number): UITextSizeConstraint
+function Theme.fitText(gui: TextLabel | TextButton | TextBox, maxSize: number): UITextSizeConstraint
 	(gui :: any).TextScaled = true
 	local limit = Instance.new("UITextSizeConstraint")
 	limit.MinTextSize = 12
