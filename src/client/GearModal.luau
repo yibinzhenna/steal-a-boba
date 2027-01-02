@@ -60,13 +60,8 @@ function GearModal.create(parent: Instance, requestBuy: (Payload) -> (), request
 		if entry and entry.kind == "hit" then
 			if entry.stunSeconds then
 				effect = string.format("Stuns for %gs, once per chase", entry.stunSeconds)
-			elseif entry.trapSecondsByZone then
-				local durations = entry.trapSecondsByZone
-				effect = string.format(
-					"Slows for %g-%gs, once per chase",
-					math.min(table.unpack(durations)),
-					math.max(table.unpack(durations))
-				)
+			elseif entry.trapStunSeconds then
+				effect = string.format("Stuns for %gs, once per chase", entry.trapStunSeconds)
 			end
 		end
 		if gear.id == TRAP_ID then

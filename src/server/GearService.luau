@@ -12,9 +12,11 @@ local TRAP_COOLDOWN =
 	assert(trapGear and trapGear.kind == "hit" and trapGear.trapCooldownSeconds, "Missing trap cooldown")
 local TRAP_ARM_SECONDS =
 	assert(trapGear and trapGear.kind == "hit" and trapGear.trapArmSeconds, "Missing trap arm time")
-local TRAP_LIFETIME = 20
-local TRAP_RADIUS = 5
-local TRAP_WARNING_INTERVAL = 2
+local TRAP_LIFETIME =
+	assert(trapGear and trapGear.kind == "hit" and trapGear.trapLifetimeSeconds, "Missing trap lifetime")
+local TRAP_RADIUS = assert(trapGear and trapGear.kind == "hit" and trapGear.trapRadius, "Missing trap radius")
+local TRAP_WARNING_INTERVAL =
+	assert(trapGear and trapGear.kind == "hit" and trapGear.trapWarningIntervalSeconds, "Missing trap warning interval")
 
 local playerState: StateService
 local map: Instance

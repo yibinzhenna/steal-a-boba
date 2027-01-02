@@ -6,11 +6,12 @@ type HitGear = {
 	price: number,
 	ownedByDefault: boolean,
 	stunSeconds: number?,
-	trapSeconds: number?,
+	trapStunSeconds: number?,
 	trapCooldownSeconds: number?,
 	trapArmSeconds: number?,
-	trapSpeedMultiplier: number?,
-	trapSecondsByZone: { number }?,
+	trapLifetimeSeconds: number?,
+	trapRadius: number?,
+	trapWarningIntervalSeconds: number?,
 }
 type Shoe = {
 	id: string,
@@ -52,11 +53,12 @@ local entries: { [string]: Gear } = {
 		kind = "hit",
 		price = 0,
 		ownedByDefault = true,
-		trapSeconds = 2,
+		trapStunSeconds = 0.3,
 		trapCooldownSeconds = 20,
 		trapArmSeconds = 0.75,
-		trapSpeedMultiplier = 0.3,
-		trapSecondsByZone = table.freeze({ 2.0, 1.8, 1.6, 1.4, 1.2 }),
+		trapLifetimeSeconds = 20,
+		trapRadius = 5,
+		trapWarningIntervalSeconds = 2,
 	},
 }
 for _, entry in entries do
@@ -97,8 +99,8 @@ end
 
 return table.freeze({
 	TrapChargePrices = trapChargePrices,
-	TrapChargeCap = 3,
-	StartingTrapCharges = 2,
+	TrapChargeCap = 1,
+	StartingTrapCharges = 0,
 	getTrapChargePrice = getTrapChargePrice,
 	Gear = table.freeze(entries),
 	getGear = getGear,
