@@ -19,6 +19,7 @@ local ShakerModal = require(script.Parent.ShakerModal)
 local ShopModal = require(script.Parent.ShopModal)
 local palette = Theme.Palette
 
+type RedeemPayload = { code: string }
 type Deps = InventoryModal.Requests & CafeModal.Requests & {
 	playerGui: PlayerGui,
 	initial: Theme.Snapshot,
@@ -30,8 +31,7 @@ type Deps = InventoryModal.Requests & CafeModal.Requests & {
 	requestShake: (ShakerModal.Payload) -> (),
 	initialShakeEnabled: boolean,
 	setShakeEnabled: (boolean) -> (),
-	isSoundEnabled: () -> boolean,
-	setSoundEnabled: (boolean) -> (),
+	requestRedeemCode: (RedeemPayload) -> boolean,
 	playEffectReveal: () -> (),
 	playEventStart: () -> (),
 	hasSettingsRemote: () -> boolean,
@@ -62,6 +62,7 @@ local SPEED_PLUS_FACE = 30
 local SPEED_PLUS_GAP = 7
 local SETTING_SEND_INTERVAL = 0.25
 local SETTING_ECHO_TIMEOUT = 2
+local CODE_MAX_BYTES = 32
 
 local function layer(parent: Instance, name: string, depth: number): Frame
 	local frame = Instance.new("Frame")
@@ -327,10 +328,56 @@ function HUDController.start(deps: Deps)
 	local inventory = InventoryModal.create(modalLayer, deps)
 	local cafe = CafeModal.create(modalLayer, deps)
 	local rebirth = RebirthModal.create(modalLayer, deps.requestRebirth)
-	local codesRoot, _, codesContent, codesClose = Theme.modal(modalLayer, "Codes", palette.codes, 340, 156)
-	local codesMessage = Theme.label(codesContent, "Codes coming soon!", 26)
-	codesMessage.Size = UDim2.new(1, 0, 0, 56)
-	Theme.fitText(codesMessage, 26)
+	local codesRoot, _, codesContent, codesClose = Theme.modal(modalLayer, "Codes", palette.codes, 340, 232)
+	codesContent.ScrollingEnabled = false
+	local codeBox = Theme.searchBox(codesContent)
+	codeBox.Name = "CodeInput"
+	codeBox.PlaceholderText = "Enter a code"
+	codeBox.Size = UDim2.new(1, 0, 0, Theme.MinTouchTarget)
+	Theme.fitText(codeBox, 22)
+
+	local redeem = Theme.button(codesContent, "Redeem", palette.index, 24)
+	redeem.Position = UDim2.fromOffset(0, Theme.MinTouchTarget + 8)
+	redeem.Size = UDim2.new(1, 0, 0, Theme.MinTouchTarget)
+	local codesMessage = Theme.label(codesContent, "", 20)
+	codesMessage.Name = "CodeResult"
+	codesMessage.Position = UDim2.fromOffset(0, 2 * (Theme.MinTouchTarget + 8))
+	codesMessage.Size = UDim2.new(1, 0, 0, 40)
+	codesMessage.TextWrapped = true
+	Theme.fitText(codesMessage, 20)
+
+	local function limitCode(text: string): string
+		if #text <= CODE_MAX_BYTES then
+			return text
+		end
+		-- The server counts bytes. Keep the prefix valid when a paste crosses the limit.
+		local nextCharacter = utf8.offset(text, 0, CODE_MAX_BYTES + 1) or CODE_MAX_BYTES + 1
+		return string.sub(text, 1, nextCharacter - 1)
+	end
+	codeBox:GetPropertyChangedSignal("Text"):Connect(function()
+		local text = limitCode(codeBox.Text)
+		if text ~= codeBox.Text then
+			codeBox.Text = text
+		end
+	end)
+	local function setRedeeming(waiting: boolean)
+		redeem.Interactable = not waiting
+		redeem.Text = if waiting then "Redeeming..." else "Redeem"
+	end
+	redeem.Activated:Connect(function()
+		if not redeem.Interactable then
+			return
+		end
+		local code = string.match(limitCode(codeBox.Text), "^%s*(.-)%s*$")
+		if not code or code == "" then
+			return
+		end
+		codesMessage.Text = ""
+		setRedeeming(true)
+		if not deps.requestRedeemCode({ code = code }) then
+			setRedeeming(false)
+		end
+	end)
 	local codes: Modal = { root = codesRoot, close = codesClose, update = function() end }
 	local settingsRoot, _, settingsContent, settingsClose =
 		Theme.modal(modalLayer, "Settings", palette.settings, 340, 250)
@@ -338,11 +385,11 @@ function HUDController.start(deps: Deps)
 	toggleRows.SortOrder = Enum.SortOrder.LayoutOrder
 	toggleRows.Padding = UDim.new(0, 8)
 	toggleRows.Parent = settingsContent
-	local settingKeys: { Theme.SettingKey } = { "cameraShake", "gearVisible" }
-	local titles = { cameraShake = "Camera Shake", gearVisible = "Show Gear" }
+	local settingKeys: { Theme.SettingKey } = { "cameraShake", "gearVisible", "soundEnabled" }
+	local titles = { cameraShake = "Camera Shake", gearVisible = "Show Gear", soundEnabled = "Sound" }
 	local toggles: { [Theme.SettingKey]: TextButton } = {}
-	local values: Theme.Settings =
-		{ cameraShake = deps.initialShakeEnabled, gearVisible = deps.initial.settings.gearVisible }
+	local values = table.clone(deps.initial.settings)
+	values.cameraShake = deps.initialShakeEnabled
 	local savedSettings: Theme.Settings? = nil
 	local pending: { [Theme.SettingKey]: PendingSetting } = {}
 	local localOverrides: { [Theme.SettingKey]: boolean } = {}
@@ -410,19 +457,6 @@ function HUDController.start(deps: Deps)
 			sendNextSetting()
 		end)
 	end
-
-	local soundToggle = Theme.button(settingsContent, "", palette.settings, 24)
-	soundToggle.Size = UDim2.new(1, 0, 0, 48)
-	soundToggle.LayoutOrder = #settingKeys + 1
-	Theme.fitText(soundToggle, 24)
-	local function displaySound()
-		soundToggle.Text = if deps.isSoundEnabled() then "Sound: ON" else "Sound: OFF"
-	end
-	displaySound()
-	soundToggle.Activated:Connect(function()
-		deps.setSoundEnabled(not deps.isSoundEnabled())
-		displaySound()
-	end)
 
 	local function syncSettings(state: Theme.Settings)
 		savedSettings = state
@@ -889,6 +923,11 @@ function HUDController.start(deps: Deps)
 			gui:Destroy()
 		end,
 		openModal = openModal,
+		showCodeResult = function(ok: boolean, message: string)
+			setRedeeming(false)
+			codesMessage.Text = message
+			codesMessage.TextColor3 = if ok then palette.cash else palette.warning
+		end,
 		setChaseClearance = function(pixels: number)
 			chaseClearance = pixels
 			if pixels > 0 and reveal.Visible then
