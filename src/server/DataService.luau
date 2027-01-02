@@ -338,7 +338,7 @@ function DataService.sanitize(raw: unknown): SaveData
 		tutorialDone = tutorialDone,
 		trapCharges = if record.trapCharges == nil
 			then GearCatalog.StartingTrapCharges
-			else integerInRange(record.trapCharges, 0, GearCatalog.TrapChargeCap) or 0,
+			else math.min(integerInRange(record.trapCharges, 0, math.huge) or 0, GearCatalog.TrapChargeCap),
 		ownedGear = ownedGear,
 		equippedShoe = equippedShoe,
 		settings = {
