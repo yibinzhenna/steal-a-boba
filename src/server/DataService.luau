@@ -33,7 +33,8 @@ export type SaveData = {
 	trapCharges: number,
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
-	settings: { cameraShake: boolean, gearVisible: boolean },
+	settings: PlayerStates.Settings,
+	redeemedCodes: { [string]: boolean },
 	lockedBy: string?,
 	lockedAt: number?,
 	lastSeen: number?,
@@ -309,7 +310,13 @@ function DataService.sanitize(raw: unknown): SaveData
 		end
 	end
 	local settings = asTable(record.settings)
-	local cameraShake, gearVisible = settings.cameraShake, settings.gearVisible
+	local cameraShake, gearVisible, soundEnabled = settings.cameraShake, settings.gearVisible, settings.soundEnabled
+	local redeemedCodes: { [string]: boolean } = {}
+	for code, redeemed in asTable(record.redeemedCodes) do
+		if type(code) == "string" and redeemed == true then
+			redeemedCodes[code] = true
+		end
+	end
 	local lockedBy, lockedAt = record.lockedBy, nonnegative(record.lockedAt)
 	local validLock = type(lockedBy) == "string" and lockedBy ~= "" and lockedAt ~= nil
 
@@ -337,7 +344,9 @@ function DataService.sanitize(raw: unknown): SaveData
 		settings = {
 			cameraShake = if type(cameraShake) == "boolean" then cameraShake else true,
 			gearVisible = if type(gearVisible) == "boolean" then gearVisible else true,
+			soundEnabled = if type(soundEnabled) == "boolean" then soundEnabled else true,
 		},
+		redeemedCodes = redeemedCodes,
 		lockedBy = if validLock then lockedBy :: string else nil,
 		lockedAt = if validLock then lockedAt else nil,
 		lastSeen = nonnegative(record.lastSeen),
@@ -366,6 +375,7 @@ local function applyProfile(state: PlayerState, profile: SaveData)
 	state.ownedGear = table.clone(profile.ownedGear)
 	state.equippedShoe = profile.equippedShoe
 	state.settings = table.clone(profile.settings)
+	state.redeemedCodes = table.clone(profile.redeemedCodes)
 	state.pedestals = {}
 	for _, entry in profile.pedestals do
 		table.insert(state.pedestals, PlayerStates.makePedestal(entry, entry.slot))

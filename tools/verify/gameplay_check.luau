@@ -9,6 +9,7 @@ local roblox = loadLunePackage("@lune/roblox")
 local services = {
 	"PlayerStateService",
 	"DataService",
+	"CodeCatalog",
 	"BaseService",
 	"CoinWallService",
 	"RunwayService",
@@ -539,6 +540,7 @@ end
 local updates: { [any]: any } = {}
 local toasts: { [any]: string } = {}
 local toastCounts: { [any]: number } = {}
+local codeResults: { [any]: any } = {}
 local effectReveals: { [any]: { any } } = {}
 roblox.implementMethod("RemoteEvent", "FireClient", function(remote: any, player: any, payload: any, ...: any)
 	if remote.Name == "StateSync" then
@@ -551,6 +553,9 @@ roblox.implementMethod("RemoteEvent", "FireClient", function(remote: any, player
 		toasts[player] = payload
 		toastCounts[player] = (toastCounts[player] or 0) + 1
 		player:SetAttribute("ToastKind", ...)
+	elseif remote.Name == "RedeemCode" then
+		assert(select("#", ...) == 0, "RedeemCode sends only its result")
+		codeResults[player] = payload
 	elseif remote.Name == "EffectRevealed" then
 		assert(select("#", ...) == 0, "EffectRevealed sends only its payload")
 		local reveals = effectReveals[player] or {}
@@ -613,6 +618,7 @@ do
 	bootstrapEnv.script = {
 		Parent = {
 			AssetFallback = { ensureAssets = function() end },
+			CodeCatalog = loadService("CodeCatalog"),
 			PlayerStateService = State,
 			DataService = {
 				new = function(deps)
@@ -5112,6 +5118,146 @@ function persistence.verify()
 	end
 
 	do
+		local guest = makePlayer(2901)
+		local key = "player_2901"
+		persistence.store.records[key] = { version = 1, settings = { cameraShake = false, gearVisible = false } }
+		local cleaned = persistence.module.sanitize({
+			redeemedCodes = { retired = true, invalid = false, other = "true", [1] = true },
+			settings = { soundEnabled = "off" },
+		})
+		local onlyCode = next(cleaned.redeemedCodes)
+		expect(
+			onlyCode == "retired" and next(cleaned.redeemedCodes, onlyCode) == nil and cleaned.settings.soundEnabled,
+			"Save sanitization keeps retired redemptions and defaults malformed Sound settings"
+		)
+
+		local redeem = remotes.RedeemCode.OnServerEvent
+		local function checkResult(reason: string?, reward: number?, ...: any)
+			local count = toastCounts[guest] or 0
+			local previous = codeResults[guest]
+			redeem:Fire(guest, ...)
+			local result = codeResults[guest]
+			expect(
+				result ~= previous
+					and result.ok == (reason == nil)
+					and result.reason == reason
+					and result.reward == reward
+					and type(result.message) == "string"
+					and #result.message > 0,
+				"RedeemCode returns the expected result"
+			)
+			if reason == "rate_limited" then
+				expect(toastCounts[guest] == count, "Throttled redemptions do not flood toasts")
+			else
+				expect(toastCounts[guest] == count + 1 and toasts[guest] == result.message, "Redemption sends a toast")
+			end
+		end
+
+		persistence.store.beforeUpdate = function()
+			persistence.store.beforeUpdate = nil
+			coroutine.yield()
+		end
+		playerService.PlayerAdded:Fire(guest)
+		local state = State.getState(guest)
+		checkResult("not_ready", nil, { code = "WELCOME" })
+		expect(state.cash == 0 and next(state.redeemedCodes) == nil, "Loading redemptions grant nothing")
+		tick(1)
+		expect(
+			State.isReady(guest)
+				and next(state.redeemedCodes) == nil
+				and state.settings.soundEnabled
+				and updates[guest].settings.soundEnabled
+				and not state.settings.cameraShake
+				and not state.settings.gearVisible,
+			"Old saves default redemption history and Sound while preserving existing settings"
+		)
+		for _, args in
+			{
+				table.pack(),
+				table.pack("WELCOME"),
+				table.pack({ code = "WELCOME", extra = true }),
+				table.pack({ code = "WELCOME" }, nil),
+			}
+		do
+			checkResult("invalid_payload", nil, table.unpack(args, 1, args.n))
+			tick(0.5)
+			checkResult("rate_limited", nil, { code = "WELCOME" })
+			tick(0.5)
+		end
+		for _, value in { false, "", " \t\n ", string.rep(" ", 26) .. "WELCOME", string.rep("é", 17) } do
+			checkResult("invalid_code", nil, { code = value })
+			tick(1)
+		end
+		checkResult("unknown_code", nil, { code = "NOTACODE" })
+		expect(state.cash == 0 and next(state.redeemedCodes) == nil, "Invalid attempts grant nothing")
+		tick(1)
+		checkResult(nil, 2400, { code = " \tWeLcOmE\r\n " })
+		expect(
+			state.cash == 2400
+				and state.redeemedCodes.welcome
+				and updates[guest].cash == 2400
+				and updates[guest].redeemedCodes == nil,
+			"Redemption grants cash and syncs the wallet while keeping code history on the server"
+		)
+		tick(1)
+		checkResult("already_redeemed", nil, { code = "WELCOME" })
+		expect(state.cash == 2400, "Duplicate redemption grants nothing")
+
+		local set = remotes.UpdateSetting.OnServerEvent
+		local beforeSetting = updates[guest]
+		set:Fire(guest, { key = "soundEnabled", value = false, extra = true })
+		expect(updates[guest] == beforeSetting, "Sound rejects extra setting fields")
+		tick(0.25)
+		set:Fire(guest, { key = "soundEnabled", value = false })
+		expect(
+			state.settings.soundEnabled == false
+				and updates[guest].settings.soundEnabled == false
+				and beforeSetting.settings.soundEnabled,
+			"Sound toggles off in a fresh settings snapshot"
+		)
+
+		playerService.PlayerRemoving:Fire(guest)
+		expect(
+			persistence.store.records[key].redeemedCodes.welcome
+				and persistence.store.records[key].settings.soundEnabled == false,
+			"Leaving saves the redemption and Sound preference"
+		)
+		-- Reuse the mock Player to also check that leave cleared its cooldown.
+		playerService.PlayerAdded:Fire(guest)
+		state = State.getState(guest)
+		checkResult("already_redeemed", nil, { code = "welcome" })
+		expect(
+			state.cash == 2400
+				and state.settings.soundEnabled == false
+				and updates[guest].settings.soundEnabled == false,
+			"Rejoining restores cash, redemption history, and Sound"
+		)
+		set:Fire(guest, { key = "soundEnabled", value = true })
+		expect(state.settings.soundEnabled and updates[guest].settings.soundEnabled, "Sound toggles back on")
+		tick(1)
+		checkResult(nil, 4500, { code = "BOBA" })
+		local other = makePlayer(2902)
+		playerService.PlayerAdded:Fire(other)
+		local guestResult = codeResults[guest]
+		redeem:Fire(other, { code = "SWEETSTART" })
+		expect(
+			codeResults[other].ok
+				and codeResults[other].reward == 6000
+				and State.getState(other).cash == 6000
+				and codeResults[guest] == guestResult,
+			"Redemption cooldowns and results are scoped to each player"
+		)
+		State.freezePlayer(guest)
+		tick(1)
+		checkResult("not_ready", nil, { code = "SWEETSTART" })
+		expect(state.cash == 6900 and state.redeemedCodes.sweetstart == nil, "Frozen profiles cannot redeem")
+		playerService.PlayerRemoving:Fire(other)
+		table.remove(players, assert(table.find(players, other)))
+		playerService.PlayerRemoving:Fire(guest)
+		table.remove(players, assert(table.find(players, guest)))
+	end
+
+	do
 		local customers = assets:FindFirstChild("Customers") or make("Folder", "Customers", assets)
 		local customer = make("Model", "AA_PersistenceCustomer", customers)
 		customer.PrimaryPart = part("CupAnchor", customer, 0, 2, 0)
@@ -9245,7 +9391,8 @@ function persistence.verifyRebirth()
 		trapCharges = 1,
 		ownedGear = { GalaxyKicks = true, BobaBlitz = true },
 		equippedShoe = "BobaBlitz",
-		settings = { cameraShake = false, gearVisible = false },
+		settings = { cameraShake = false, gearVisible = false, soundEnabled = false },
+		redeemedCodes = { welcome = true },
 		discovered = { ["classic_milk_tea:Galaxy"] = true, ["honey_pearl_tea:Normal"] = true },
 		nextBobaUid = 71,
 		pedestals = {
@@ -9373,6 +9520,7 @@ function persistence.verifyRebirth()
 			"nextBobaUid",
 			"tutorialDone",
 			"settings",
+			"redeemedCodes",
 			"baseId",
 		}
 	do

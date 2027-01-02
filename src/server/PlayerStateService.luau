@@ -33,6 +33,7 @@ export type RebirthPreview = {
 	nextTier: RebirthNextTier?,
 	resets: { string },
 }
+export type Settings = { cameraShake: boolean, gearVisible: boolean, soundEnabled: boolean }
 
 type PlayerProgress = {
 	cash: number,
@@ -54,7 +55,7 @@ type PlayerProgress = {
 	trapCharges: number,
 	ownedGear: { [string]: boolean },
 	equippedShoe: string?,
-	settings: { cameraShake: boolean, gearVisible: boolean },
+	settings: Settings,
 }
 
 export type PlayerState = PlayerProgress & {
@@ -62,6 +63,7 @@ export type PlayerState = PlayerProgress & {
 	pedestals: { Pedestal },
 	storage: { StoredBoba },
 	nextBobaUid: number,
+	redeemedCodes: { [string]: boolean },
 }
 export type Snapshot = PlayerProgress & {
 	offlineEarnings: OfflineEarnings?,
@@ -173,7 +175,8 @@ function PlayerStateService.createState(): PlayerState
 		trapCharges = GearCatalog.StartingTrapCharges,
 		ownedGear = ownedGear,
 		equippedShoe = nil,
-		settings = { cameraShake = true, gearVisible = true },
+		settings = { cameraShake = true, gearVisible = true, soundEnabled = true },
+		redeemedCodes = {},
 	}
 end
 
