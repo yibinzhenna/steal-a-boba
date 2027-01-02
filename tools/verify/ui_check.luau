@@ -190,9 +190,12 @@ local function validateRemotes(sources: Sources)
 				local receiver = "events%." .. name
 				local sendPath = "\n[ \t]*"
 					.. callback
-					.. "%s*=%s*function%s*%(%s*payload%s*%)%s*if%s+"
+					.. "%s*=%s*function%s*%(%s*payload"
+					.. (if name == "RedeemCode" then ",%s*generation" else "")
+					.. "%s*%)%s*if%s+"
 					.. receiver
 					.. "%s+then%s+"
+					.. (if name == "RedeemCode" then "table%.insert%(%s*redeemReplies,%s*generation%s*%)%s+" else "")
 					.. receiver
 					.. "%s*:%s*FireServer%s*%(%s*payload%s*%)"
 					.. (if name == "RedeemCode" then "%s*return true%s+end%s+return false%s+end" else "%s*end%s+end")
@@ -4738,13 +4741,40 @@ local function soundClones(playback: any)
 end
 
 local function checkSoundController(clientSources: Sources)
+	local source = clientSources["SoundController.luau"]
+	assert(not source:find("Heartbeat", 1, true), "sound routing must not use Heartbeat")
+	for _, loop in { "%f[%w_]while%f[^%w_]", "%f[%w_]repeat%f[^%w_]", "task%.wait%s*%(" } do
+		assert(not source:find(loop), "sound routing must not poll")
+	end
 	local hud, _, services, newInstance, environment = startHUD(clientSources, 375, 667)
 	hud.destroy()
-	local controller = luau.load(clientSources["SoundController.luau"], { environment = environment })().start()
 	local replicated = services.ReplicatedStorage
 	local playback = services.SoundService
+	local workspace = services.Workspace
+	local controllerModule = luau.load(source, { environment = environment })()
+	local grouped = newInstance("SoundGroup")
+	local addedSounds = {}
+	for _, container in { workspace, playback } do
+		local folder = namedInstance(newInstance, container, "Folder", "Studio")
+		local existing = namedInstance(newInstance, folder, "Sound", "Existing")
+		local preset = namedInstance(newInstance, folder, "Sound", "Preset")
+		preset.SoundGroup = grouped
+		table.insert(addedSounds, { container, folder, existing, preset })
+	end
+	local controller = controllerModule.start()
 	local group = query(playback, "Name", "GameSounds")
 	assert(group:IsA("SoundGroup") and group.Volume == 1, "Sound must default to enabled")
+	for _, entry in addedSounds do
+		local container, folder, existing, preset = table.unpack(entry)
+		assert(container.DescendantAdded:count() == 1, "each sound container must have one listener")
+		assert(existing.SoundGroup == group, "existing place sounds must join GameSounds")
+		assert(preset.SoundGroup == grouped, "sounds already in a group must keep that group")
+		local late = namedInstance(newInstance, folder, "Sound", "Late")
+		container.DescendantAdded:Fire(late)
+		assert(late.SoundGroup == group, "later place sounds must join GameSounds")
+		container.DescendantAdded:Fire(preset)
+		assert(preset.SoundGroup == grouped, "later grouped sounds must keep their group")
+	end
 	local function expectCount(count: number, reason: string)
 		assert(#soundClones(playback) == count, reason)
 	end
@@ -4763,6 +4793,8 @@ local function checkSoundController(clientSources: Sources)
 
 	local template = namedInstance(newInstance, sounds, "Sound", "Grab")
 	template.PlayOnRemove = true
+	replicated.DescendantAdded:Fire(template)
+	assert(template.SoundGroup == nil, "sound templates must stay outside GameSounds")
 	controller.play("Grab")
 	local grab = query(playback, "Name", "Grab")
 	assert(
@@ -4802,8 +4834,12 @@ local function checkSoundController(clientSources: Sources)
 	expectCount(0, "destroyed controller must stay silent and release all clones")
 	assert(next(services.timers) == nil, "sound cleanup must release fallback timers")
 	assert(group.Parent == nil, "teardown must remove the client-owned group")
+	assert(
+		workspace.DescendantAdded:count() == 0 and playback.DescendantAdded:count() == 0,
+		"teardown must disconnect sound routing"
+	)
 	local studioGroup = namedInstance(newInstance, playback, "SoundGroup", "GameSounds")
-	local reused = luau.load(clientSources["SoundController.luau"], { environment = environment })().start()
+	local reused = controllerModule.start()
 	reused.play("Place")
 	assert(query(playback, "Name", "Place").SoundGroup == studioGroup, "reuse the existing GameSounds group")
 	reused.destroy()
@@ -5152,7 +5188,10 @@ local function checkWelcomePopup(
 	hud.destroy()
 end
 
-local function checkCodeRedemption(content: any, remote: any)
+local function checkCodeRedemption(hud: any, root: any, remote: any)
+	local body = query(root, "Name", "Body")
+	local content = query(body, "Name", "Content")
+	local close = query(query(body, "Name", "Header"), "Text", "X")
 	local input = query(content, "Name", "CodeInput")
 	local redeem = query(content, "Text", "Redeem")
 	local result = query(content, "Name", "CodeResult")
@@ -5173,6 +5212,7 @@ local function checkCodeRedemption(content: any, remote: any)
 		input:GetPropertyChangedSignal("Text"):Fire()
 	end
 
+	assert(hud.openModal("Codes"), "Codes must open")
 	enter("  ")
 	redeem.Activated:Fire()
 	assert(#sent == 0 and redeem.Interactable, "empty code must stay local")
@@ -5197,6 +5237,46 @@ local function checkCodeRedemption(content: any, remote: any)
 		redeem.Interactable and result.Text == "Try again shortly." and result.TextColor3 ~= successColor,
 		"failure must show the server reply in a distinct color and unlock Redeem"
 	)
+	local failureColor = result.TextColor3
+	for _, case in
+		{
+			{ "non-table", false },
+			{ "missing boolean ok", { message = "Malformed." } },
+			{ "missing string message", { ok = true } },
+		}
+	do
+		redeem.Activated:Fire()
+		assert(not redeem.Interactable, "Redeem must lock before malformed reply")
+		remote.OnClientEvent:Fire(case[2])
+		assert(
+			redeem.Interactable
+				and redeem.Text == "Redeem"
+				and result.Text == "Something went wrong, try again."
+				and result.TextColor3 == failureColor,
+			"malformed reply (" .. case[1] .. ") must unlock Redeem and show the generic failure"
+		)
+	end
+
+	redeem.Activated:Fire()
+	close.Activated:Fire()
+	assert(not root.Visible and redeem.Interactable and redeem.Text == "Redeem", "closing Codes must unlock Redeem")
+	hud.openModal("Codes")
+	redeem.Activated:Fire()
+	remote.OnClientEvent:Fire({ ok = true, message = "Old result." })
+	assert(not redeem.Interactable and result.Text == "", "stale reply must leave the newer request in flight")
+	remote.OnClientEvent:Fire({ ok = true, message = "New result." })
+	assert(redeem.Interactable and result.Text == "New result.", "newer reply must unlock and show its result")
+
+	redeem.Activated:Fire()
+	hud.openModal("Settings")
+	assert(
+		not root.Visible and redeem.Interactable and redeem.Text == "Redeem",
+		"switching from Codes must unlock Redeem"
+	)
+	hud.openModal("Codes")
+	remote.OnClientEvent:Fire({ ok = false, message = "Old result." })
+	assert(redeem.Interactable and result.Text == "", "stale reply must leave a reopened Codes modal clear")
+	close.Activated:Fire()
 end
 
 local function checkRemoteBinding(clientSources: Sources)
@@ -5549,8 +5629,8 @@ local function checkRemoteBinding(clientSources: Sources)
 	local codesRoot = query(query(gui, "Name", "Modals"), "Name", "CodesModal")
 	local codesContent = query(query(codesRoot, "Name", "Body"), "Name", "Content")
 	assert(
-		query(codesContent, "Name", "CodeResult").Text == "Buffered code reply.",
-		"must show buffered RedeemCode reply"
+		query(codesContent, "Name", "CodeResult").Text == "",
+		"buffered RedeemCode reply without a request must leave Codes clear"
 	)
 	assert(not rush.Visible, "initial true StateSync must skip the Rush banner")
 	assert(workspace:FindFirstChild("ClientWeather"), "joining mid-event must apply weather without a banner")
@@ -6025,7 +6105,7 @@ local function checkRemoteBinding(clientSources: Sources)
 	local redeemRemote = namedInstance(newInstance, newFolder, "RemoteEvent", "RedeemCode")
 	newFolder.ChildAdded:Fire(redeemRemote)
 	assert(redeemRemote.OnClientEvent:count() == 1, "late RedeemCode must bind once")
-	checkCodeRedemption(codesContent, redeemRemote)
+	checkCodeRedemption(hud, codesRoot, redeemRemote)
 	local beforeTeardown = toasts
 	clientScript.Destroying:Fire()
 	assert(
@@ -8819,19 +8899,72 @@ for _, regression in
 		{ 'if not code or code == "" then', "if not code then", "empty code must stay local" },
 		{ "redeem.Interactable = not waiting", "redeem.Interactable = true", "Redeem must lock until the reply" },
 		{ "{ code = code }", "{ code = code, extra = true }", "RedeemCode must send only code" },
-		{ "codesMessage.Text = message", 'codesMessage.Text = "Done"', "must show buffered RedeemCode reply" },
+		{ "codesMessage.Text = message", 'codesMessage.Text = "Done"', "success must show the server reply" },
 		{ "if ok then palette.cash else palette.warning", "palette.cash", "failure must show the server reply" },
+		{
+			'local reply = if type(payload) == "table" then payload :: { [string]: unknown } else nil',
+			'if type(payload) ~= "table" then return end\n\t\t\tlocal reply = payload :: { [string]: unknown }',
+			"malformed reply (non-table)",
+		},
+		{
+			'if type(ok) == "boolean" and type(message) == "string" then',
+			'if type(message) == "string" then',
+			"malformed reply (missing boolean ok)",
+		},
+		{
+			'if type(ok) == "boolean" and type(message) == "string" then',
+			'if type(ok) == "boolean" then',
+			"malformed reply (missing string message)",
+		},
+		{
+			"elseif active == codes then\n\t\t\t\tsetRedeeming(nil)",
+			"",
+			"closing Codes must unlock Redeem",
+		},
+		{
+			"hideModal()\n\t\tactive = modal",
+			"if active == codes then codesRoot.Visible = false else hideModal() end\n\t\tactive = modal",
+			"switching from Codes must unlock Redeem",
+		},
+		{
+			"if generation ~= pendingCode then",
+			"if false then",
+			"stale reply must leave the newer request in flight",
+		},
 	}
 do
 	reject("HUDController.luau", regression[1], regression[2], regression[3], checkRemoteBinding)
 end
 reject(
 	"SoundController.luau",
-	"sound.SoundGroup = group",
+	"routeSound(sound)",
 	"",
 	"late sound clones must inherit GameSounds",
 	checkSoundController
 )
+for _, regression in
+	{
+		{ "routeSound(descendant)", "", "existing place sounds must join GameSounds" },
+		{
+			"DescendantAdded:Connect(routeSound)",
+			"DescendantAdded:Connect(function() end)",
+			"later place sounds must join GameSounds",
+		},
+		{
+			'instance:IsA("Sound") and not instance.SoundGroup',
+			'instance:IsA("Sound")',
+			"sounds already in a group must keep that group",
+		},
+		{ "local routing:", "while false do end\n\tlocal routing:", "sound routing must not poll" },
+		{
+			"local routing:",
+			"game:GetService('RunService').Heartbeat:Connect(function() end)\n\tlocal routing:",
+			"sound routing must not use Heartbeat",
+		},
+	}
+do
+	reject("SoundController.luau", regression[1], regression[2], regression[3], checkSoundController)
+end
 reject(
 	"init.client.luau",
 	"sound.setEnabled(snapshot.settings.soundEnabled)",

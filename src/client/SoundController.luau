@@ -2,6 +2,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
 
 export type Cue =
 	"Grab"
@@ -54,6 +55,18 @@ function SoundController.start()
 	group.Name = "GameSounds"
 	group.Volume = 1
 	group.Parent = SoundService
+	local function routeSound(instance: Instance)
+		if instance:IsA("Sound") and not instance.SoundGroup then
+			instance.SoundGroup = group
+		end
+	end
+	local routing: { RBXScriptConnection } = {}
+	for _, container in { Workspace, SoundService } do
+		table.insert(routing, container.DescendantAdded:Connect(routeSound))
+		for _, descendant in container:GetDescendants() do
+			routeSound(descendant)
+		end
+	end
 	local destroyed = false
 	local lastPlayed: { [Cue]: number } = {}
 	local playing: { [Sound]: () -> () } = {}
@@ -110,7 +123,7 @@ function SoundController.start()
 			timeout = nil
 			cleanup()
 		end)
-		sound.SoundGroup = group
+		routeSound(sound)
 		sound.Parent = SoundService
 		sound:Play()
 	end
@@ -120,6 +133,9 @@ function SoundController.start()
 		setEnabled = setEnabled,
 		destroy = function()
 			destroyed = true
+			for _, connection in routing do
+				connection:Disconnect()
+			end
 			for _, cleanup in playing do
 				cleanup()
 			end

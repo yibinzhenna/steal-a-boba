@@ -507,6 +507,8 @@ local function styleCollectSigns()
 end
 
 local events: { [string]: RemoteEvent? } = {}
+-- The server replies in request order without echoing an ID. Keep closed requests in the queue until their reply.
+local redeemReplies: { number } = {}
 local stopCollectSigns = styleCollectSigns()
 local player = Players.LocalPlayer
 local sound = SoundController.start()
@@ -535,8 +537,9 @@ local hud = HUDController.start({
 		return root ~= nil and root:IsA("BasePart") and root.Position.Z <= HeistUrgency.getSafeZoneZ()
 	end,
 	initialShakeEnabled = isShakeEnabled(),
-	requestRedeemCode = function(payload)
+	requestRedeemCode = function(payload, generation)
 		if events.RedeemCode then
+			table.insert(redeemReplies, generation)
 			events.RedeemCode:FireServer(payload)
 			return true
 		end
@@ -655,6 +658,13 @@ local function unbindRemote(name: string)
 		remoteListeners[name] = nil
 	end
 	events[name] = nil
+	if name == "RedeemCode" then
+		local generation = redeemReplies[#redeemReplies]
+		table.clear(redeemReplies)
+		if generation then
+			hud.showCodeResult(generation, nil)
+		end
+	end
 end
 
 local function bindRemote(remote: Instance)
@@ -682,12 +692,9 @@ local function bindRemote(remote: Instance)
 		end)
 	elseif remote.Name == "RedeemCode" then
 		remoteListeners[name] = remote.OnClientEvent:Connect(function(payload: unknown)
-			if type(payload) == "table" then
-				local reply = payload :: { [string]: unknown }
-				local ok, message = reply.ok, reply.message
-				if type(ok) == "boolean" and type(message) == "string" then
-					hud.showCodeResult(ok, message)
-				end
+			local generation = table.remove(redeemReplies, 1)
+			if generation then
+				hud.showCodeResult(generation, payload)
 			end
 		end)
 	elseif remote.Name == "EffectRevealed" then
@@ -807,10 +814,10 @@ script.Destroying:Connect(function()
 	stopCollectSigns()
 	setChaseClearance = nil
 	welcomeBack.destroy()
-	hud.destroy()
 	folderAdded:Disconnect()
 	folderRemoved:Disconnect()
 	unbindFolder()
+	hud.destroy()
 	arrows.destroy()
 	weather.destroy()
 	coinWalls.destroy()

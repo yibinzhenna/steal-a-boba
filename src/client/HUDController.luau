@@ -31,7 +31,7 @@ type Deps = InventoryModal.Requests & CafeModal.Requests & {
 	requestShake: (ShakerModal.Payload) -> (),
 	initialShakeEnabled: boolean,
 	setShakeEnabled: (boolean) -> (),
-	requestRedeemCode: (RedeemPayload) -> boolean,
+	requestRedeemCode: (RedeemPayload, number) -> boolean,
 	playEffectReveal: () -> (),
 	playEventStart: () -> (),
 	hasSettingsRemote: () -> boolean,
@@ -360,12 +360,16 @@ function HUDController.start(deps: Deps)
 			codeBox.Text = text
 		end
 	end)
-	local function setRedeeming(waiting: boolean)
+	local codeGeneration = 0
+	local pendingCode: number? = nil
+	local function setRedeeming(generation: number?)
+		pendingCode = generation
+		local waiting = generation ~= nil
 		redeem.Interactable = not waiting
 		redeem.Text = if waiting then "Redeeming..." else "Redeem"
 	end
 	redeem.Activated:Connect(function()
-		if not redeem.Interactable then
+		if not codesRoot.Visible or not redeem.Interactable then
 			return
 		end
 		local code = string.match(limitCode(codeBox.Text), "^%s*(.-)%s*$")
@@ -373,9 +377,10 @@ function HUDController.start(deps: Deps)
 			return
 		end
 		codesMessage.Text = ""
-		setRedeeming(true)
-		if not deps.requestRedeemCode({ code = code }) then
-			setRedeeming(false)
+		codeGeneration += 1
+		setRedeeming(codeGeneration)
+		if not deps.requestRedeemCode({ code = code }, codeGeneration) then
+			setRedeeming(nil)
 		end
 	end)
 	local codes: Modal = { root = codesRoot, close = codesClose, update = function() end }
@@ -832,6 +837,8 @@ function HUDController.start(deps: Deps)
 				shaker.clearSelection()
 			elseif active == inventory then
 				inventory.resetSell()
+			elseif active == codes then
+				setRedeeming(nil)
 			end
 			active = nil
 		end
@@ -971,10 +978,21 @@ function HUDController.start(deps: Deps)
 			gui:Destroy()
 		end,
 		openModal = openModal,
-		showCodeResult = function(ok: boolean, message: string)
-			setRedeeming(false)
-			codesMessage.Text = message
-			codesMessage.TextColor3 = if ok then palette.cash else palette.warning
+		showCodeResult = function(generation: number, payload: unknown)
+			if generation ~= pendingCode then
+				return
+			end
+			setRedeeming(nil)
+			local reply = if type(payload) == "table" then payload :: { [string]: unknown } else nil
+			local ok = if reply then reply.ok else nil
+			local message = if reply then reply.message else nil
+			if type(ok) == "boolean" and type(message) == "string" then
+				codesMessage.Text = message
+				codesMessage.TextColor3 = if ok then palette.cash else palette.warning
+			else
+				codesMessage.Text = "Something went wrong, try again."
+				codesMessage.TextColor3 = palette.warning
+			end
 		end,
 		setChaseClearance = function(pixels: number)
 			chaseClearance = pixels
