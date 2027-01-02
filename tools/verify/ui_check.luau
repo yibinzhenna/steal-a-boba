@@ -425,16 +425,16 @@ local gearCatalog = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 local eventCatalog =
 	luau.load(fs.readFile("src/shared/EventCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
 local init = sources["init.client.luau"]
-local function loadNormalizer(source: string)
+local function loadNormalizer(source: string, bobaCatalogOverride: any?, cafeCatalogOverride: any?)
 	local first = assert(string.find(source, "local function matchingField", 1, true), "missing normalizer boundary")
 	local last = assert(string.find(source, "local events:", first, true), "missing wiring boundary")
 	return luau.load(string.sub(source, first, last - 1) .. "\nreturn normalize, normalizeBoba", {
 		environment = {
-			Catalog = catalog,
+			Catalog = bobaCatalogOverride or catalog,
 			Theme = theme,
 			GearCatalog = gearCatalog,
 			EventCatalog = eventCatalog,
-			CafeCatalog = cafeCatalog,
+			CafeCatalog = cafeCatalogOverride or cafeCatalog,
 			BobaLevels = bobaLevels,
 		},
 	})()
@@ -7607,7 +7607,9 @@ local function checkCafe(clientSources: Sources, width: number?, height: number?
 	end
 	checkModalGeometry(body, bounds, true, isPhone(area))
 	assert(
-		buy.Text == "Buy $12M" and not buy.Interactable and status.Text == "Unlock all 10 ground seats first.",
+		buy.Text == "Buy $12M"
+			and not buy.Interactable
+			and status.Text == "Unlock all " .. tostring(catalog.MaxSlots) .. " ground seats first.",
 		"show the ground seat gate"
 	)
 	buy.Activated:Fire()
@@ -7621,6 +7623,18 @@ local function checkCafe(clientSources: Sources, width: number?, height: number?
 	assert(buy.Visible and buy.Interactable, "affordable floor must enable buying")
 	send(buy, "BuySecondFloor", {})
 	assert(state.cash == raw.cash and not state.secondFloor and buy.Visible, "floor purchase must await StateSync")
+	raw.cash = 1
+	sync()
+	local shortfall = query(plant, "Name", "DecorationStatus")
+	assert(
+		not plant.Interactable
+			and shortfall.Text == "Need " .. theme.money(cafeCatalog.Decorations[1].price - raw.cash) .. " more",
+		"unaffordable decoration must show the catalog shortfall"
+	)
+	plant.Activated:Fire()
+	assert(#requests.cafe == 0, "unaffordable decoration must never send")
+	raw.cash = 200000000
+	state = sync()
 	send(plant, "BuyDecoration", { decorationId = "tea_plant" })
 	assert(
 		state.cash == raw.cash
@@ -7638,7 +7652,12 @@ local function checkCafe(clientSources: Sources, width: number?, height: number?
 	assert(#requests.cafe == 0, "owned floor must never send")
 	send(plant, "SetDecorationDisplayed", { decorationId = "tea_plant", displayed = true })
 	assert(
-		#state.displayedDecorations == 0 and summary.Text == "Displayed 0/8   +0% income, max +50%",
+		#state.displayedDecorations == 0
+			and summary.Text
+				== string.format(
+					"Displayed 0/8   +0%% income, max +%.0f%%",
+					catalog.capDecorationBonus(math.huge) * 100
+				),
 		"display must await StateSync"
 	)
 	raw.secondFloor = false
@@ -7649,7 +7668,11 @@ local function checkCafe(clientSources: Sources, width: number?, height: number?
 	raw.displayedDecorations = { "tea_plant", "pearl_lamp", "matcha_fountain", "taro_lantern" }
 	raw.decorationBonus = 0.21
 	state = sync()
-	assert(summary.Text == "Displayed 4/4   +21% income, max +50%", "show displayed count and income bonus")
+	assert(
+		summary.Text
+			== string.format("Displayed 4/4   +21%% income, max +%.0f%%", catalog.capDecorationBonus(math.huge) * 100),
+		"show displayed count and income bonus"
+	)
 	assert(
 		not menuBoard.Interactable and query(menuBoard, "Name", "DecorationStatus").Text == "Owned / Slots full",
 		"show the full slot reason"
@@ -7669,10 +7692,46 @@ local function checkCafe(clientSources: Sources, width: number?, height: number?
 	hud.destroy()
 end
 
+local function checkCafeCatalogCopy(clientSources: Sources)
+	local hud, _, _, newInstance, environment, _, _, modules = startHUD(clientSources, 1280, 720)
+	local catalogVariant = table.clone(catalog)
+	catalogVariant.MaxSlots = 12
+	catalogVariant.capDecorationBonus = function()
+		return 0.75
+	end
+	local cafeCatalogVariant = table.clone(cafeCatalog)
+	cafeCatalogVariant.MaxSlots = 27
+	cafeCatalogVariant.getDisplayLimit = function(secondFloor: boolean)
+		return if secondFloor then 9 else 3
+	end
+	local variantModules = table.clone(modules)
+	variantModules.Catalog = catalogVariant
+	variantModules.CafeCatalog = cafeCatalogVariant
+	local variantEnvironment = table.clone(environment)
+	variantEnvironment.require = function(name: string)
+		return assert(variantModules[name], "missing mock module " .. name)
+	end
+	local modal = luau.load(clientSources["CafeModal.luau"], { environment = variantEnvironment })()
+		.create(newInstance("Frame"), {})
+	local content = query(query(modal.root, "Name", "Body"), "Name", "Content")
+	local status = query(query(content, "Name", "SecondFloor"), "Name", "FloorStatus")
+	local summary = query(content, "Name", "DisplaySummary")
+	local read = loadNormalizer(clientSources["init.client.luau"], catalogVariant, cafeCatalogVariant)
+	local raw = { cash = 200000000, unlockedSlots = 11 }
+	modal.update(read(raw))
+	assert(status.Text == "Unlock all 12 ground seats first.", "Cafe gate copy must use the catalog ground seat count")
+	raw.unlockedSlots = 12
+	modal.update(read(raw))
+	assert(status.Text == "Adds 15 seats and 6 display slots", "Cafe upgrade copy must use the catalog capacity gains")
+	assert(string.find(summary.Text, "max +75%", 1, true), "Cafe summary must use the catalog decoration bonus cap")
+	hud.destroy()
+end
+
 checkCafeNormalization(sources)
 for _, size in { { 1280, 720 }, { 800, 600 }, { 800, 528 }, { 667, 375 }, { 812, 375 }, { 375, 667 } } do
 	checkCafe(sources, size[1], size[2])
 end
+checkCafeCatalogCopy(sources)
 
 checkInventoryNormalization(sources)
 checkInventory(sources)
@@ -7783,6 +7842,41 @@ reject(
 	"maxSlot ~= nil",
 	"missing or bad cafe fields must fall back to safe defaults",
 	checkCafeNormalization
+)
+reject(
+	"CafeModal.luau",
+	"tostring(Catalog.MaxSlots)",
+	'"10"',
+	"Cafe gate copy must use the catalog ground seat count",
+	checkCafeCatalogCopy
+)
+reject(
+	"CafeModal.luau",
+	"CafeCatalog.MaxSlots - Catalog.MaxSlots",
+	"10",
+	"Cafe upgrade copy must use the catalog capacity gains",
+	checkCafeCatalogCopy
+)
+reject(
+	"CafeModal.luau",
+	"CafeCatalog.getDisplayLimit(true) - CafeCatalog.getDisplayLimit(false)",
+	"4",
+	"Cafe upgrade copy must use the catalog capacity gains",
+	checkCafeCatalogCopy
+)
+reject(
+	"CafeModal.luau",
+	"Catalog.capDecorationBonus(math.huge)",
+	"0.5",
+	"Cafe summary must use the catalog decoration bonus cap",
+	checkCafeCatalogCopy
+)
+reject(
+	"CafeModal.luau",
+	'"Need " .. Theme.money(decoration.price - state.cash) .. " more"',
+	'"Need more cash"',
+	"unaffordable decoration must show the catalog shortfall",
+	checkCafe
 )
 reject(
 	"CafeModal.luau",

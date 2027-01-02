@@ -129,17 +129,22 @@ function CafeModal.create(parent: Instance, requests: Requests)
 		setEnabled(buyFloor, canBuy, palette.shop)
 		floorStatus.Text = if state.secondFloor
 			then "Owned"
-			elseif state.unlockedSlots < Catalog.MaxSlots then "Unlock all 10 ground seats first."
+			elseif state.unlockedSlots < Catalog.MaxSlots then "Unlock all "
+				.. tostring(Catalog.MaxSlots)
+				.. " ground seats first."
 			elseif state.cash < cost then "Need " .. Theme.money(cost - state.cash) .. " more"
-			else "Adds 10 seats and 4 display slots"
+			else "Adds " .. tostring(CafeCatalog.MaxSlots - Catalog.MaxSlots) .. " seats and " .. tostring(
+				CafeCatalog.getDisplayLimit(true) - CafeCatalog.getDisplayLimit(false)
+			) .. " display slots"
 
 		local count = #state.displayedDecorations
 		local full = count >= state.decorationSlots
 		summary.Text = string.format(
-			"Displayed %d/%d   +%.0f%% income, max +50%%",
+			"Displayed %d/%d   +%.0f%% income, max +%.0f%%",
 			count,
 			state.decorationSlots,
-			state.decorationBonus * 100
+			state.decorationBonus * 100,
+			Catalog.capDecorationBonus(math.huge) * 100
 		)
 		for index, decoration in CafeCatalog.Decorations do
 			local card = cards[index]
@@ -150,7 +155,7 @@ function CafeModal.create(parent: Instance, requests: Requests)
 				then "Displayed / Hide"
 				elseif owned then (if full then "Owned / Slots full" else "Owned / Display")
 				elseif affordable then "Buy"
-				else "Need more cash"
+				else "Need " .. Theme.money(decoration.price - state.cash) .. " more"
 			setEnabled(
 				card.button,
 				if owned then displayed or not full else affordable,
