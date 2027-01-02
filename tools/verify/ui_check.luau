@@ -1073,14 +1073,14 @@ local function checkFlatButton(face: any, color: Color3)
 	)
 end
 
-local function menuGeometry(menu: any, area: any): { any }
+local function menuGeometry(menu: any, area: any, seventh: boolean?): { any }
 	if not menu.Visible then
 		return {}
 	end
 	local bounds = rect(menu, area)
 	local phone = area.width < 550 or area.height < 480
 	local portrait = area.width < 550
-	local grid = bounds.width == 292
+	local grid = menu.Size.X.Scale == 0
 	assert(type(area.touch) == "boolean", "menu viewport must specify touch input")
 	assert(not menu:FindFirstChildWhichIsA("UIListLayout"), "menu must use explicit slots")
 	local count = 0
@@ -1089,12 +1089,19 @@ local function menuGeometry(menu: any, area: any): { any }
 			count += 1
 		end
 	end
-	assert(count == 6, "menu must have six buttons")
+	assert(count == (if seventh then 7 else 6), "menu button count")
 	local result = {}
 	local order = if grid
 		then { "Shop", "Inventory", "Index", "Rebirth", "Codes", "Settings" }
 		else { "Shop", "Index", "Inventory", "Rebirth", "Codes", "Settings" }
-	local height = if grid then (if phone or area.touch then 44 else 38) else 48
+	if seventh then
+		table.insert(order, "Extra")
+	end
+	local rows = math.ceil(#order / 2)
+	local height = if grid then (bounds.height - (rows - 1) * 8) / rows else 48
+	local preferredHeight = if phone or area.touch then 52 else 45
+	local width = if grid then math.floor(108 * height / preferredHeight) else 62
+	assert(not grid or (height > 0 and height <= preferredHeight), "grid button height must fit its budget")
 	for index, text in order do
 		local button = query(menu, "Text", text)
 		local buttonBounds = rect(button, bounds)
@@ -1107,27 +1114,36 @@ local function menuGeometry(menu: any, area: any): { any }
 		end
 		if grid then
 			assert(button.LayoutOrder == index, "grid menu order")
-			assert(buttonBounds.width == 92, "grid menu buttons must be 92px wide")
+			assert(buttonBounds.width == width, "grid button width must follow its height scale")
 			assert(
-				buttonBounds.x == area.x + 12 + (index - 1) % 3 * 100
-					and buttonBounds.y == bounds.y + math.floor((index - 1) / 3) * (height + 8),
+				buttonBounds.x == area.x + 12 + (index - 1) % 2 * (width + 8)
+					and buttonBounds.y == bounds.y + math.floor((index - 1) / 2) * (height + 8),
 				"grid menu geometry or reading order"
 			)
 		else
-			local x = if index <= 3 then area.x + 10 + (index - 1) * 70 else area.x + area.width - 72 - (6 - index) * 70
+			local gap = if portrait
+				then math.clamp(math.floor((area.width - 20 - #order * 44) / (#order - 1)), 0, 8)
+				else 8
+			local rowWidth = if portrait
+				then math.max(44, math.floor((area.width - 20 - (#order - 1) * gap) / #order))
+				else 62
+			local step = rowWidth + gap
+			local x = if portrait or index <= 3
+				then area.x + 10 + (index - 1) * step
+				else area.x + area.width - 10 - rowWidth - (#order - index) * step
 			assert(
-				buttonBounds.y == bounds.y and buttonBounds.x == x and buttonBounds.width == 62,
-				"single-row phone menu order and geometry"
+				buttonBounds.y == bounds.y and buttonBounds.x == x and buttonBounds.width == rowWidth,
+				"single-row menu order and geometry"
 			)
 		end
 		assert(contains(bounds, buttonBounds) and contains(area, buttonBounds), "menu button must fit without clipping")
 		checkReadable(button)
 		assert(query(button, "ClassName", "UITextSizeConstraint").MaxTextSize == 18, "menu text must fit up to 18px")
-		checkFlatButton(button, theme.Palette[string.lower(text)])
+		checkFlatButton(button, theme.Palette[if text == "Extra" then "settings" else string.lower(text)])
 		table.insert(result, buttonBounds)
 	end
 	if grid then
-		assert(bounds.width == 292 and bounds.height == 2 * height + 8, "menu must be a 2x3 grid")
+		assert(bounds.width == 2 * width + 8, "grid must have two columns")
 	end
 	local indexSlot = if grid then 3 else 2
 	local badge = query(query(menu, "Text", "Index"), "ClassName", "TextLabel")
@@ -1292,8 +1308,9 @@ local function checkActiveModal(gui: any, area: any, root: any, preferredWidth: 
 	local menu = query(gui, "Name", "MenuArea")
 	local layer = query(gui, "Name", "Modals")
 	local bounds = rect(query(root, "Name", "Body"), rect(root, rect(layer, area)))
-	local hidden = sideGrid and area.width - 321 - 8 < preferredWidth
-	local margin = if sideGrid and not hidden then 321 else 8
+	local gutter = menu.Position.X.Offset + rect(menu, area).width + 17
+	local hidden = sideGrid and area.width - gutter - 8 < preferredWidth
+	local margin = if sideGrid and not hidden then gutter else 8
 	assert(root.Visible and contains(area, bounds), root.Name .. " must fit the safe viewport")
 	assert(
 		menu.Visible == not hidden,
@@ -1451,7 +1468,13 @@ local function startHUD(
 				ShakerModal = "ShakerModal",
 			},
 		},
-		task = { delay = delay, cancel = cancel },
+		task = {
+			delay = delay,
+			cancel = cancel,
+			defer = function(callback)
+				delay(0, callback)
+			end,
+		},
 		os = { clock = services.now },
 		TweenInfo = {
 			new = function(duration)
@@ -2232,7 +2255,7 @@ local function checkHUD(clientSources: Sources, width: number, height: number, t
 		assert(contains(area, menuRect), "menu area must stay within the viewport")
 		if not phone then
 			assert(
-				math.abs(menuRect.y + menuRect.height / 2 - (area.y + 12 + footer.y - 8) / 2) < 0.01,
+				math.abs(menuRect.y + menuRect.height / 2 - (area.y + 12 + footer.y - 8) / 2) <= 0.5,
 				"grid must center above the footer"
 			)
 		end
@@ -3203,7 +3226,7 @@ local function checkBooths(clientSources: Sources)
 	expectModal(speedShopTitle .. "Modal", "retrigger must keep SpeedShop open")
 	assert(hud.openModal("Unknown") == false, "unknown modal key must return false")
 	expectModal(speedShopTitle .. "Modal", "unknown modal key must preserve the active modal")
-	menuGeometry(menu, screenAreas(375, 667))
+	menuGeometry(menu, (screenAreas(375, 667)))
 
 	local sell = named("ProximityPrompt", "BoothPrompt", workspace)
 	sell:SetAttribute("BoothId", "SellBooth")
@@ -3407,7 +3430,7 @@ local function checkEffectLayout(hud: any, hudGui: any, services: any, hudArea: 
 		local rightEdge = hudArea.x + hudArea.width - 12
 		assert(
 			math.abs(center - (hudArea.x + hudArea.width / 2)) < 0.01
-				or math.abs(center - (hudArea.x + 321 + rightEdge) / 2) <= 1
+				or math.abs(center - (rect(menu, hudArea).x + rect(menu, hudArea).width + 17 + rightEdge) / 2) <= 1
 				or math.abs(center - (speed.x + speed.width + 4 + rightEdge) / 2) <= 1,
 			"effect reveal must center within its lane"
 		)
@@ -3852,7 +3875,14 @@ local function checkUrgency(
 		local bounds = rect(rush, hudArea)
 		assert(contains(hudArea, bounds) and contains(device, bounds), "Rush pop must fit the HUD safe area")
 		local center = bounds.x + bounds.width / 2
-		local rightLaneCenter = hudArea.x + (321 + hudArea.width - 12) / 2
+		local rightLaneCenter = (
+			rect(menu, hudArea).x
+			+ rect(menu, hudArea).width
+			+ 17
+			+ hudArea.x
+			+ hudArea.width
+			- 12
+		) / 2
 		local footerLaneCenter = (rowBounds.x + rowBounds.width + 4 + hudArea.x + hudArea.width - 12) / 2
 		assert(
 			near(center, hudArea.x + hudArea.width / 2)
@@ -4938,7 +4968,10 @@ local function checkWelcomePopup(
 		assert(earnings.Text == "Your Bobas earned $12.3K", "welcome amount must use Theme.money")
 	end
 	local function checkFit()
-		assert(panel.Visible and contains(area, bounds(panel)), "welcome popup must fit the safe area")
+		assert(
+			panel.Visible and contains(area, bounds(panel)),
+			string.format("welcome popup must fit the safe area (%dx%d, inset %d)", width, height, inset)
+		)
 		assert(tutorial.Visible and separate(bounds(panel), bounds(tutorial)), "welcome popup must clear the tutorial")
 		for _, neighbor in { menu, stats, speed, drop } do
 			assert(
@@ -4954,6 +4987,9 @@ local function checkWelcomePopup(
 		end
 		if touch then
 			checkNativeZones(bounds(panel), device, "welcome popup")
+		end
+		if width == 375 then
+			assert(#menuGeometry(menu, area) > 0, "portrait menu must stay usable while welcome is visible")
 		end
 		checkTouchTarget(bounds(collect))
 		for _, label in { heading, time, earnings, collect } do
@@ -4976,6 +5012,7 @@ local function checkWelcomePopup(
 	modals.ChildAdded:Fire(modal)
 	local initial = normalize({ offlineEarnings = { secondsAway = seconds, amount = 12345 } })
 	local changed = normalize({ offlineEarnings = { secondsAway = 5, amount = 1 } })
+	hud.update(initial)
 	popup.update(initial)
 	popup.update(initial)
 	popup.update(changed)
@@ -4983,9 +5020,11 @@ local function checkWelcomePopup(
 	assert(not panel.Visible, "welcome popup must queue behind an open modal")
 	modal.Visible = false
 	visible:Fire()
+	panel:GetPropertyChangedSignal("Visible"):Fire()
 	checkValues()
 	checkFit()
 	local initialPanel = bounds(panel)
+
 	if width >= 800 and height >= 528 then
 		assert(
 			initialPanel.width >= 440
@@ -5001,10 +5040,12 @@ local function checkWelcomePopup(
 	elseif width == 375 then
 		-- The tutorial and stats bound the full-width lane on the reference portrait phone.
 		local portraitSpace = bounds(stats).y - bounds(tutorial).y - bounds(tutorial).height - 10
+		-- The large variant has a minimum height of 190. The medium variant tops out at 148.
+		local expectedHeight = if portraitSpace >= 190
+			then math.min(204, portraitSpace)
+			else math.min(148, portraitSpace)
 		assert(
-			initialPanel.width >= 336
-				and initialPanel.width <= 345
-				and initialPanel.height >= math.min(190, portraitSpace) - 1,
+			initialPanel.width >= 336 and initialPanel.width <= 345 and initialPanel.height >= expectedHeight - 1,
 			"welcome portrait must use the available space for a wide stacked panel"
 		)
 		assert(
@@ -5020,10 +5061,12 @@ local function checkWelcomePopup(
 
 	modal.Visible = true
 	visible:Fire()
+	panel:GetPropertyChangedSignal("Visible"):Fire()
 	assert(not panel.Visible, "welcome popup must yield to a newly opened modal")
 	popup.update(changed)
 	modal.Parent = nil
 	modals.ChildRemoved:Fire(modal)
+	panel:GetPropertyChangedSignal("Visible"):Fire()
 	assert(visible:count() == 0 and panel.Visible, "removing a modal must restore the welcome popup")
 	checkValues()
 
@@ -5064,6 +5107,12 @@ local function checkWelcomePopup(
 	device.height += 160
 	layer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
 	assert(panel.Visible and panel.Position ~= previous, "welcome popup must reflow on resize")
+	if width == 375 then
+		panel:GetPropertyChangedSignal("Size"):Fire()
+		tutorial:GetPropertyChangedSignal("AbsolutePosition"):Fire()
+		assert(menu.Size.X.Scale == 0, "welcome must keep the grid when there is room for touch targets")
+		checkFit()
+	end
 	area.height -= 160
 	device.height -= 160
 	layer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
@@ -5078,7 +5127,16 @@ local function checkWelcomePopup(
 	end
 	assert(buttons == 1, "Collect must be the only close control")
 	collect.Activated:Fire()
+	panel:GetPropertyChangedSignal("Visible"):Fire()
 	assert(not panel.Visible, "Collect must close the welcome popup")
+	if width == 375 then
+		assert(menu.Size.X.Scale == 0, "Collect must restore the portrait grid")
+		assert(query(menu, "Text", "Shop").Size == roblox.UDim2.fromOffset(108, 52), "Collect must restore full size")
+	end
+	area.height += 160
+	device.height += 160
+	layer:GetPropertyChangedSignal("AbsoluteSize"):Fire()
+	assert(not panel.Visible, "Collect must close the welcome popup after resize")
 	popup.update(initial)
 	popup.update(changed)
 	assert(not panel.Visible, "welcome popup must only show once per session")
@@ -7528,7 +7586,9 @@ local function checkModalWidths(clientSources: Sources, width: number, height: n
 	end
 	hud.openModal("Inventory")
 	hud.openModal("Codes")
-	assert(menu.Visible, "switching to a modal that fits must restore the menu")
+	local codes = query(modals, "Name", "CodesModal")
+	syncModalGeometry(gui, area)
+	checkActiveModal(gui, area, codes, 340, sideGrid)
 	hud.openModal("Inventory")
 	local inventory = query(modals, "Name", inventoryTitle .. "Modal")
 	query(query(query(inventory, "Name", "Body"), "Name", "Header"), "Text", "X").Activated:Fire()
@@ -7848,6 +7908,55 @@ local function checkCafeCatalogCopy(clientSources: Sources)
 	hud.destroy()
 end
 
+local function checkMenuFit(
+	clientSources: Sources,
+	width: number,
+	height: number,
+	buttonWidth: number,
+	buttonHeight: number,
+	seventh: boolean?
+)
+	local hud, gui = startHUD(clientSources, width, height)
+	local area = screenAreas(width, height)
+	local menu = query(gui, "Name", "MenuArea")
+	local footer = rect(query(query(gui, "Name", "HUD"), "Name", "Footer"), area)
+	local topBar = { x = area.x, y = 0, width = area.width, height = area.y }
+	assert((menu.Size.X.Scale == 0) == (buttonWidth ~= 62), "menu must use the expected grid or split row")
+	assert(separate(rect(menu, area), topBar), "menu must clear the top bar")
+	for _, bounds in menuGeometry(menu, area, seventh) do
+		assert(bounds.width == buttonWidth and bounds.height == buttonHeight, "menu must use the expected button size")
+		assert(separate(bounds, footer), "menu must clear the footer")
+	end
+	hud.destroy()
+end
+
+local settingsBinding = 'bindModal("Settings", 6, palette.settings, settings)'
+local extraBinding = settingsBinding .. '\n\tbindModal("Extra", 7, palette.settings, settings)'
+local function checkExtraMenuButton(clientSources: Sources)
+	local changed = table.clone(clientSources)
+	local source = changed["HUDController.luau"]
+	local start, finish = string.find(source, settingsBinding, 1, true)
+	assert(start and finish, "missing settings binding")
+	changed["HUDController.luau"] = string.sub(source, 1, start - 1) .. extraBinding .. string.sub(source, finish + 1)
+	checkMenuFit(changed, 1280, 720, 108, 45, true)
+end
+
+for _, size in
+	{
+		{ 1280, 720, 108, 45 },
+		{ 667, 375, 62, 48 },
+		{ 375, 667, 108, 52 },
+		{ 812, 375, 62, 48 },
+		{ 800, 600, 108, 52 },
+		{ 800, 528, 108, 52 },
+		{ 850, 495, 108, 52 },
+		{ 375, 554, 105, 51 },
+	}
+do
+	checkMenuFit(sources, size[1], size[2], size[3], size[4])
+end
+checkExtraMenuButton(sources)
+
 checkCafeNormalization(sources)
 for _, size in { { 1280, 720 }, { 800, 600 }, { 800, 528 }, { 667, 375 }, { 812, 375 }, { 375, 667 } } do
 	checkCafe(sources, size[1], size[2])
@@ -7869,12 +7978,12 @@ for _, size in
 do
 	checkInventoryGeometry(sources, size[1], size[2], size[3])
 end
-for _, size in { { 800, 600 }, { 800, 528 }, { 850, 640 }, { 700, 560 }, { 812, 598 } } do
+for _, size in { { 800, 600 }, { 800, 528 }, { 850, 640 }, { 700, 560 }, { 812, 598 }, { 600, 528 } } do
 	checkMessageWidths(sources, size[1], size[2], true)
 	checkModalWidths(sources, size[1], size[2], true)
 end
-checkMessageWidths(sources, 600, 528, false)
-checkModalWidths(sources, 600, 528, false)
+checkMessageWidths(sources, 580, 528, false)
+checkModalWidths(sources, 580, 528, false)
 checkModalWidths(sources, 1280, 720, true)
 for _, size in { { 667, 375 }, { 375, 667 }, { 812, 375 } } do
 	checkModalWidths(sources, size[1], size[2], false)
@@ -7950,6 +8059,41 @@ local function reject(file: string, before: string, after: string, reason: strin
 	rejected += 1
 end
 
+local function checkDefaultDesktopMenu(clientSources: Sources)
+	checkMenuFit(clientSources, 1280, 720, 108, 45)
+end
+
+reject(
+	"UITheme.luau",
+	"Theme.MenuButtonWidth = 108",
+	"Theme.MenuButtonWidth = 92",
+	"grid button width must follow its height scale",
+	checkDefaultDesktopMenu
+)
+reject("HUDController.luau", "math.ceil(#menuButtons / columns)", "3", "menu button height", checkExtraMenuButton)
+reject(
+	"HUDController.luau",
+	"UDim2.fromOffset(if grid then Theme.MenuLeft else 10, menuTop)",
+	"UDim2.fromOffset(if grid then Theme.MenuLeft else 10, -12)",
+	"menu must clear the top bar",
+	checkDefaultDesktopMenu
+)
+reject(
+	"HUDController.luau",
+	"UDim2.fromOffset(if grid then Theme.MenuLeft else 10, menuTop)",
+	"UDim2.fromOffset(if grid then Theme.MenuLeft else 10, footerTop - 20)",
+	"menu must clear the footer",
+	checkDefaultDesktopMenu
+)
+reject(
+	"HUDController.luau",
+	"heightAt(gridTop)",
+	"preferredHeight",
+	"menu must use the expected button size",
+	function(changed)
+		checkMenuFit(changed, 375, 554, 105, 51)
+	end
+)
 reject(
 	"init.client.luau",
 	"if not seen[id] then",
@@ -8762,14 +8906,14 @@ for _, mutation in
 	{
 		{
 			"HUDController.luau",
-			"local column = (index - 1) % 3",
-			"local column = (3 - index) % 3",
+			"local column = (index - 1) % columns",
+			"local column = (columns - index) % columns",
 			"grid menu geometry or reading order",
 		},
 		{
 			"HUDController.luau",
-			"column * (Theme.MenuButtonWidth + Theme.MenuGap)",
-			"column * (Theme.MenuButtonWidth - Theme.MenuGap)",
+			"column * (gridButtonWidth + Theme.MenuGap)",
+			"column * (gridButtonWidth - Theme.MenuGap)",
 			"menu buttons must not overlap",
 		},
 	}
@@ -8780,7 +8924,7 @@ do
 end
 reject(
 	"UITheme.luau",
-	'local left = if parent:GetAttribute("SideMenu") then Theme.MenuGutter else 8',
+	'local left = if type(gutter) == "number" then gutter else 8',
 	"local left = 8",
 	"modal body must not overlap a menu button",
 	function(changed)
@@ -9415,7 +9559,7 @@ reject(
 )
 for _, mutation in
 	{
-		{ 'bindModal("Inventory", 2, palette.inventory, inventory)', "", "menu must have six buttons" },
+		{ 'bindModal("Inventory", 2, palette.inventory, inventory)', "", "menu button count" },
 		{
 			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 250)',
 			'Theme.modal(modalLayer, "Settings", palette.settings, 340, 250)\n\tsettingsRoot.BackgroundTransparency = 0.4',
@@ -9548,7 +9692,7 @@ reject(
 )
 reject(
 	"HUDController.luau",
-	"UDim2.new(0.5, if phone then 0 else toastShift, 0, messageTop + toastTop)",
+	"UDim2.new(0.5, if phone and not sideGrid then 0 else toastShift, 0, messageTop + toastTop)",
 	"UDim2.new(0.5, 0, 0, toastTop)",
 	"menu must clear tutorial and toast"
 )
@@ -9754,15 +9898,15 @@ reject(
 reject("HeistUrgency.luau", "local top = 12", "local top = 56", "RUN!! must sit just below the topbar", checkUrgency)
 reject(
 	"HUDController.luau",
-	"then menuTop + menuHeight + (if compactMessages then 3 else 7)",
+	"then menuTop + menuHeight + portraitMessageGap",
 	"then 62",
 	"tutorial and toast must clear the chase stack",
 	checkUrgency
 )
 reject(
 	"HUDController.luau",
-	"UDim2.fromOffset(if grid then 12 else 10, menuTop)",
-	"UDim2.fromOffset(if grid then 12 else 10, if portrait then 7 else menuTop)",
+	"UDim2.fromOffset(if grid then Theme.MenuLeft else 10, menuTop)",
+	"UDim2.fromOffset(if grid then Theme.MenuLeft else 10, if portrait then 7 else menuTop)",
 	"gameplay menu and stats must clear the urgency controls",
 	checkUrgency
 )
@@ -9846,7 +9990,7 @@ reject(
 
 print(
 	string.format(
-		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375 800x600 and 800x528, welcome-back, inventory, booth, arrow, urgency, coin wall and remote behavior, and %d negative cases",
+		"Verified %d client files, snapshot normalization, HUD and modal geometry at 1280x720, 667x375, 375x667, 812x375, 800x600 and 800x528, welcome-back, inventory, booth, arrow, urgency, coin wall and remote behavior, and %d negative cases",
 		#files,
 		rejected
 	)

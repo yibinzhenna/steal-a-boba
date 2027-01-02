@@ -121,13 +121,18 @@ Theme.Font = (Enum.Font :: any).FredokaOne or Enum.Font.GothamBlack
 Theme.MinTouchTarget = 44
 Theme.PhoneWidth = 550
 Theme.PhoneHeight = 480
-Theme.MenuButtonWidth = 92
+Theme.MenuColumns = 2
+Theme.MenuButtonWidth = 108
+Theme.MenuButtonHeight = 45
+Theme.MenuTouchButtonHeight = 52
+Theme.MenuRowHeight = 48
 Theme.MenuGap = 8
-Theme.MenuGridWidth = 3 * Theme.MenuButtonWidth + 2 * Theme.MenuGap
-Theme.MenuGutter = 12 + Theme.MenuGridWidth + 17
+Theme.MenuLeft = 12
+Theme.MenuSideGap = 17
 Theme.BannerHeight = 35
 Theme.ToastHeight = 38
 Theme.MessageGap = 7
+Theme.WelcomePopupGap = 5
 Theme.JumpZone = table.freeze({ width = 112, height = 112 })
 Theme.ThumbstickZone = table.freeze({ widthFraction = 0.4, portraitHeight = 210, landscapeHeight = 126 })
 Theme.BackpackZone = table.freeze({ widthFraction = 0.4, height = 86 })
@@ -557,7 +562,8 @@ function Theme.modal(
 			content.CanvasPosition = Vector2.zero
 			wasPhone = phone
 		end
-		local left = if parent:GetAttribute("SideMenu") then Theme.MenuGutter else 8
+		local gutter = parent:GetAttribute("MenuGutter")
+		local left = if type(gutter) == "number" then gutter else 8
 		local headerHeight = if phone then 52 else 66
 		local bodyWidth = math.max(1, math.min(width, available.X - left - 8))
 		local targetHeight = if phone then math.max(preferredHeight, headerHeight + 10 + 150) else preferredHeight
@@ -571,7 +577,7 @@ function Theme.modal(
 		body.Position = UDim2.fromOffset(math.max(available.X / 2, left + bodyWidth / 2), available.Y / 2)
 	end
 	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
-	parent:GetAttributeChangedSignal("SideMenu"):Connect(resize)
+	parent:GetAttributeChangedSignal("MenuGutter"):Connect(resize)
 	root:GetAttributeChangedSignal("PreferredHeight"):Connect(function()
 		local value = root:GetAttribute("PreferredHeight")
 		preferredHeight = if type(value) == "number" then value else height

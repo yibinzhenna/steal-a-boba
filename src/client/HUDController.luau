@@ -485,6 +485,10 @@ function HUDController.start(deps: Deps)
 	local menuButtons: { TextButton } = {}
 
 	local chaseClearance = 0
+	local welcomeReceived = false
+	local welcomePanel: GuiObject? = nil
+	local welcomeAwaitingFit = false
+	local welcomeShowing = false
 	local function layout()
 		local size = hud.AbsoluteSize
 		local phone = Theme.isPhone(size)
@@ -533,36 +537,85 @@ function HUDController.start(deps: Deps)
 		income.Size = UDim2.new(1, 0, 0, incomeHeight)
 		incomeLimit.MaxTextSize = if portrait then 19 elseif phone then 20 else 24
 		local messageWidth = if phone and not portrait then math.min(410, size.X - 304) else size.X - 24
-		local gridButtonHeight = if phone or touch then Theme.MinTouchTarget else 38
-		local gridHeight = 2 * gridButtonHeight + Theme.MenuGap
+		local columns = Theme.MenuColumns
+		local rows = math.ceil(#menuButtons / columns)
+		local rowGaps = (rows - 1) * Theme.MenuGap
+		local preferredHeight = if phone or touch then Theme.MenuTouchButtonHeight else Theme.MenuButtonHeight
 		local footerTop = size.Y - controlBottom - footerHeight
-		-- Portrait reserves space below the grid for messages and the scrollable modal.
-		-- Landscape uses the split row when the grid would crowd the footer or center controls.
+		local portraitChase = portrait and chaseClearance > 0
+		local bannerHeight = if compactLandscape or portraitChase then 24 else Theme.BannerHeight
+		local toastHeight = if compactLandscape or portraitChase then 29 else Theme.ToastHeight
+		-- Portrait messages stack above the footer while the chase text occupies the top lane.
+		local gridBottom = footerTop - 8 - (if portraitChase then bannerHeight + toastHeight + 9 else 0)
+		local revealTitleHeight = if compactLandscape then 23 else 36
+		local revealCashHeight = if compactLandscape then 14 else 20
+		local revealHeight = revealTitleHeight + revealCashHeight
+		if portrait and reveal.Visible then
+			local dropTop = size.Y
+				- (if touch then controlBottom + Theme.MinTouchTarget else Theme.BackpackZone.height + 46)
+			local rushSpace = if rush.Visible then math.ceil(RUSH_HEIGHT * RUSH_POP_SCALE) + 8 else 0
+			local messageStack = rushSpace
+				+ bannerHeight
+				+ toastHeight
+				+ 2 * Theme.MessageGap
+				+ 10
+				+ math.ceil(revealHeight * REVEAL_POP_SCALE)
+			gridBottom = math.min(gridBottom, dropTop - messageStack - 2)
+		end
 		local topLeft, bottomRight = GuiService:GetGuiInset()
-		local grid = not phone
-			or (portrait and size.X >= Theme.MenuGutter and size.Y >= 540 and footerTop >= 274)
+		local centeredChaseWidth = 336 + math.abs(topLeft.X - bottomRight.X)
+		local columnGaps = (columns - 1) * Theme.MenuGap
+		local gridTop = if portrait then chaseClearance + (if chaseClearance > 0 then 1 else 7) else 7
+		local portraitMessageGap = if portraitChase then 3 else 7
+		local bannerGap = if portraitChase then 2 else 3
+		if portrait and not active then
+			if welcomePanel and welcomeShowing then
+				local tutorialSpace = if banner.Visible then portraitMessageGap + bannerGap + bannerHeight else 0
+				gridBottom = math.min(
+					gridBottom,
+					footerTop - tutorialSpace - welcomePanel.Size.Y.Offset - 2 * Theme.WelcomePopupGap
+				)
+			elseif welcomeAwaitingFit then
+				-- Allow the popup to fit before its rendered height is available.
+				gridBottom = gridTop
+			end
+		end
+		local function heightAt(top: number): number
+			return math.floor((gridBottom - top - rowGaps) / rows)
+		end
+		local gridButtonHeight = math.min(preferredHeight, heightAt(gridTop))
+		if not phone and chaseClearance > 0 then
+			local belowTop = math.max(gridTop, chaseClearance - 3)
+			local belowHeight = math.min(preferredHeight, heightAt(belowTop))
+			local sideWidth = ((size.X - centeredChaseWidth) / 2 - Theme.MenuLeft - columnGaps - 4) / columns
+			local sideHeight = math.floor(sideWidth * preferredHeight / Theme.MenuButtonWidth)
+			gridButtonHeight = math.min(gridButtonHeight, sideHeight)
+			if belowHeight > gridButtonHeight then
+				gridTop = belowTop
+				gridButtonHeight = belowHeight
+			end
+		end
+		gridButtonHeight = math.max(1, gridButtonHeight)
+		local gridButtonWidth = math.floor(Theme.MenuButtonWidth * gridButtonHeight / preferredHeight)
+		local gridWidth = columns * gridButtonWidth + columnGaps
+		local gridHeight = rows * gridButtonHeight + rowGaps
+		local menuEdge = Theme.MenuLeft + gridWidth + Theme.MenuSideGap
+		-- Keep the split row on landscape phones when the grid would crowd the footer or center controls.
+		local touchGridFits = gridButtonHeight >= Theme.MinTouchTarget and gridButtonWidth >= Theme.MinTouchTarget
+		local grid = (not phone and (not touch or touchGridFits))
+			or (portrait and touchGridFits and size.X >= menuEdge)
 			or (
 				compactLandscape
-				and footerTop >= gridHeight + 20
-				and size.X >= 2 * Theme.MenuGutter + 336 + math.abs(topLeft.X - bottomRight.X)
+				and gridButtonHeight == preferredHeight
+				and size.X >= 2 * menuEdge + centeredChaseWidth
 			)
-		local menuTop = if portrait
-			then chaseClearance + (if chaseClearance > 0 then 1 else 7)
-			elseif grid then math.max(7, (12 + footerTop - 8 - gridHeight) / 2)
-			else 7
-		-- On short tablets the centered chase badge can reach the top row of the grid.
-		if
-			not phone
-			and chaseClearance > 0
-			and size.X - math.abs(topLeft.X - bottomRight.X) < 2 * Theme.MenuGutter + 336
-		then
-			menuTop = math.max(menuTop, math.min(chaseClearance - 3, footerTop - gridHeight - 1))
-		end
+		local menuTop = if grid
+			then (if portrait then gridTop else math.max(gridTop, (12 + gridBottom - gridHeight) / 2))
+			else (if portrait then gridTop else 7)
 		local belowGrid = false
-		local menuEdge = Theme.MenuGutter
 		local rightEdge = size.X - MESSAGE_MARGIN
 		-- Reserve room for the Rush pop when deciding whether the stack can sit beside the grid.
-		if not phone and rightEdge - menuEdge < MIN_MESSAGE_WIDTH * RUSH_POP_SCALE + 8 then
+		if grid and not phone and rightEdge - menuEdge < MIN_MESSAGE_WIDTH * RUSH_POP_SCALE + 8 then
 			local stackHeight = math.ceil(RUSH_HEIGHT * RUSH_POP_SCALE)
 				+ Theme.BannerHeight
 				+ Theme.ToastHeight
@@ -577,25 +630,24 @@ function HUDController.start(deps: Deps)
 		local sideGrid = grid and not portrait
 		local preferredWidth = if active then active.root:GetAttribute("PreferredWidth") else nil
 		menuArea.Visible = not sideGrid or type(preferredWidth) ~= "number" or size.X - menuEdge - 8 >= preferredWidth
-		modalLayer:SetAttribute("SideMenu", sideGrid and menuArea.Visible)
+		modalLayer:SetAttribute("MenuGutter", if sideGrid and menuArea.Visible then menuEdge else nil)
 
-		local compactMessages = compactLandscape or (portrait and chaseClearance > 0) or (not phone and not grid)
-		local bannerHeight = if compactMessages then 24 else Theme.BannerHeight
-		local toastHeight = if compactMessages then 29 else Theme.ToastHeight
-		local menuHeight = if grid then gridHeight else 48
-		menuArea.Position = UDim2.fromOffset(if grid then 12 else 10, menuTop)
-		menuArea.Size = if grid
-			then UDim2.fromOffset(Theme.MenuGridWidth, menuHeight)
-			else UDim2.new(1, -20, 0, menuHeight)
+		local compactMessages = compactLandscape or portraitChase or (not phone and not grid)
+		if not phone and not grid then
+			bannerHeight, toastHeight = 24, 29
+		end
+		local menuHeight = if grid then gridHeight else math.max(Theme.MenuRowHeight, Theme.MinTouchTarget)
+		menuArea.Position = UDim2.fromOffset(if grid then Theme.MenuLeft else 10, menuTop)
+		menuArea.Size = if grid then UDim2.fromOffset(gridWidth, menuHeight) else UDim2.new(1, -20, 0, menuHeight)
 		if grid then
 			for index, button in menuButtons do
-				local column = (index - 1) % 3
-				local row = math.floor((index - 1) / 3)
+				local column = (index - 1) % columns
+				local row = math.floor((index - 1) / columns)
 				button.Position = UDim2.fromOffset(
-					column * (Theme.MenuButtonWidth + Theme.MenuGap),
+					column * (gridButtonWidth + Theme.MenuGap),
 					row * (gridButtonHeight + Theme.MenuGap)
 				)
-				button.Size = UDim2.fromOffset(Theme.MenuButtonWidth, gridButtonHeight)
+				button.Size = UDim2.fromOffset(gridButtonWidth, gridButtonHeight)
 			end
 		else
 			local buttonCount = #menuButtons
@@ -615,11 +667,11 @@ function HUDController.start(deps: Deps)
 					then (slot - 1) * step
 					else size.X - 20 - buttonWidth - (buttonCount - slot) * step
 				button.Position = UDim2.fromOffset(x, 0)
-				button.Size = UDim2.fromOffset(buttonWidth, 48)
+				button.Size = UDim2.fromOffset(buttonWidth, menuHeight)
 			end
 		end
 		local messageTop = if portrait
-			then menuTop + menuHeight + (if compactMessages then 3 else 7)
+			then menuTop + menuHeight + portraitMessageGap
 			elseif phone then math.max(chaseClearance, 56)
 			elseif menuArea.Visible and (belowGrid or not grid) then math.max(
 				chaseClearance,
@@ -631,7 +683,7 @@ function HUDController.start(deps: Deps)
 			if sideGrid and menuArea.Visible and top < menuTop + menuHeight + 4 and top + height > menuTop - 9 then
 				left = menuEdge
 			end
-			if not phone and top < footerTop + footerHeight and top + height > footerTop then
+			if (not phone or sideGrid) and top < footerTop + footerHeight and top + height > footerTop then
 				left = math.max(left, 12 + speedRow.Size.X.Offset + 4)
 			end
 			local centeredWidth = math.min(width, size.X - 2 * left)
@@ -677,7 +729,6 @@ function HUDController.start(deps: Deps)
 		if rush.Visible and not compactLandscape then
 			messageTop += math.ceil(rushHeight * RUSH_POP_SCALE) + 8
 		end
-		local bannerGap = if portrait and compactMessages then 2 else 3
 		local messageGap = if portrait and compactMessages then 4 else Theme.MessageGap
 		local bannerTop = messageTop + bannerGap
 		local speedLaneWidth = size.X - 2 * (12 + speedRow.Size.X.Offset + 4)
@@ -688,27 +739,24 @@ function HUDController.start(deps: Deps)
 			return messageWidth
 		end
 		local bannerWidth, bannerShift = messageLane(bannerTop, bannerHeight, size.X * 0.86, MIN_MESSAGE_WIDTH)
-		banner.Size = if phone
+		banner.Size = if phone and not sideGrid
 			then UDim2.fromOffset(landscapeMessageWidth(bannerTop, bannerHeight), bannerHeight)
 			else UDim2.new(bannerWidth / size.X, 0, 0, bannerHeight)
-		banner.Position = UDim2.new(0.5, if phone then 0 else bannerShift, 0, bannerTop)
+		banner.Position = UDim2.new(0.5, if phone and not sideGrid then 0 else bannerShift, 0, bannerTop)
 		local toastTop = if banner.Visible then bannerGap + bannerHeight + messageGap else messageGap
 		local toastAtBottom = compactLandscape and active ~= nil
 		local toastWidth, toastShift = messageLane(messageTop + toastTop, toastHeight, size.X * 0.68, MIN_MESSAGE_WIDTH)
-		toast.Size = if phone
+		toast.Size = if phone and not sideGrid
 			then UDim2.fromOffset(landscapeMessageWidth(toastTop + messageTop, toastHeight), toastHeight)
 			else UDim2.new(toastWidth / size.X, 0, 0, toastHeight)
 		toast.Position = if toastAtBottom
 			then UDim2.new(0.5, 0, 1, -toastHeight - 8)
-			else UDim2.new(0.5, if phone then 0 else toastShift, 0, messageTop + toastTop)
+			else UDim2.new(0.5, if phone and not sideGrid then 0 else toastShift, 0, messageTop + toastTop)
 		local revealTop = messageTop + toastTop
 		if toast.Visible and not toastAtBottom then
 			revealTop += toastHeight + (if compactLandscape then 3 else Theme.MessageGap)
 		end
 		-- Keep the two lines above Drop on short landscape screens.
-		local revealTitleHeight = if compactLandscape then 23 else 36
-		local revealCashHeight = if compactLandscape then 14 else 20
-		local revealHeight = revealTitleHeight + revealCashHeight
 		revealTitle.Size = UDim2.new(1, 0, 0, revealTitleHeight)
 		revealTitle.TextWrapped = not compactLandscape
 		revealCash.Position = UDim2.fromOffset(0, revealTitleHeight)
@@ -939,6 +987,33 @@ function HUDController.start(deps: Deps)
 			displaySetting("cameraShake", enabled)
 		end,
 		update = function(state: Theme.Snapshot)
+			if not welcomeReceived and state.offlineEarnings then
+				welcomeReceived = true
+				local panel = gui:FindFirstChild("WelcomeBackPopup")
+				if panel and panel:IsA("GuiObject") then
+					welcomePanel = panel
+					welcomeAwaitingFit = true
+					panel:GetPropertyChangedSignal("Visible"):Connect(function()
+						welcomeShowing = panel.Visible
+						welcomeAwaitingFit = false
+						if not welcomeShowing then
+							-- Keep a queued popup able to fit when the modal closes.
+							for _, modal in modalLayer:GetChildren() do
+								if modal:IsA("GuiObject") and modal.Visible then
+									welcomeAwaitingFit = true
+									break
+								end
+							end
+						end
+						layout()
+					end)
+					panel:GetPropertyChangedSignal("Size"):Connect(function()
+						if panel.Visible then
+							layout()
+						end
+					end)
+				end
+			end
 			if receivedState and not snapshot.isRushHour and state.isRushHour then
 				rushPending = true
 				if not showingEvent then
