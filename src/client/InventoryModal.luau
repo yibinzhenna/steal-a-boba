@@ -109,7 +109,8 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 	local unlockSeat = action(content, "UnlockSeat", "", palette.rebirth)
 	storeCarried.Visible = false
 	unlockSeat.Visible = false
-	local headerActions = { equipBest, unlockSeat, storeCarried }
+	local cafe = action(content, "Cafe", "Cafe", palette.shop)
+	local headerActions = { equipBest, unlockSeat, storeCarried, cafe }
 
 	local grid = Instance.new("ScrollingFrame")
 	grid.Name = "InventoryGrid"
@@ -355,9 +356,10 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 		table.clear(slots)
 		weakest = nil
 		local occupiedUnlocked = 0
+		local seatCount = if snapshot.secondFloor then snapshot.maxSlot else snapshot.unlockedSlots
 		for _, boba in equipped do
 			slots[boba.uid] = boba.slot
-			if boba.slot > snapshot.unlockedSlots then
+			if boba.slot > seatCount then
 				continue
 			end
 			occupiedUnlocked += 1
@@ -369,8 +371,8 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 				weakest = boba
 			end
 		end
-		equippedCount.Text = string.format("Equipped %d/%d", occupiedUnlocked, snapshot.unlockedSlots)
-		hasFreeSlot = occupiedUnlocked < snapshot.unlockedSlots
+		equippedCount.Text = string.format("Equipped %d/%d", occupiedUnlocked, seatCount)
+		hasFreeSlot = occupiedUnlocked < seatCount
 
 		local function upsert(boba: Theme.OwnedBoba, order: number)
 			local uid = boba.uid
@@ -411,7 +413,7 @@ function InventoryModal.create(parent: Instance, requests: Requests)
 	body:GetPropertyChangedSignal("Size"):Connect(resize)
 	root:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
 	resize()
-	return { root = root, close = close, update = update, resetSell = resetSell }
+	return { root = root, close = close, update = update, resetSell = resetSell, cafe = cafe }
 end
 
 return InventoryModal

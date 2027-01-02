@@ -9,6 +9,7 @@ local UserInputService = game:GetService("UserInputService")
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
 local Theme = require(script.Parent.UITheme)
+local CafeModal = require(script.Parent.CafeModal)
 local GearModal = require(script.Parent.GearModal)
 local IndexModal = require(script.Parent.IndexModal)
 local InventoryModal = require(script.Parent.InventoryModal)
@@ -18,7 +19,7 @@ local ShakerModal = require(script.Parent.ShakerModal)
 local ShopModal = require(script.Parent.ShopModal)
 local palette = Theme.Palette
 
-type Deps = InventoryModal.Requests & {
+type Deps = InventoryModal.Requests & CafeModal.Requests & {
 	playerGui: PlayerGui,
 	initial: Theme.Snapshot,
 	isInSafeZone: () -> boolean,
@@ -324,6 +325,7 @@ function HUDController.start(deps: Deps)
 	local shop: Modal = { root = shopRoot, close = shopClose, update = function() end }
 	local indexModal = IndexModal.create(modalLayer)
 	local inventory = InventoryModal.create(modalLayer, deps)
+	local cafe = CafeModal.create(modalLayer, deps)
 	local rebirth = RebirthModal.create(modalLayer, deps.requestRebirth)
 	local codesRoot, _, codesContent, codesClose = Theme.modal(modalLayer, "Codes", palette.codes, 340, 156)
 	local codesMessage = Theme.label(codesContent, "Codes coming soon!", 26)
@@ -808,6 +810,13 @@ function HUDController.start(deps: Deps)
 	bindModal("Codes", 5, palette.codes, codes)
 	bindModal("Settings", 6, palette.settings, settings)
 	shopDismiss.Activated:Connect(closeModal)
+	modals.Cafe = cafe
+	cafe.close.Activated:Connect(closeModal)
+	inventory.cafe.Activated:Connect(function()
+		if active == inventory then
+			openModal("Cafe")
+		end
+	end)
 	modals.GearShop = gearShop
 	gearShop.close.Activated:Connect(closeModal)
 	modals.SpeedShop = speedShop

@@ -236,7 +236,7 @@ function TutorialArrows.start()
 	local returning = false
 	local baseId: string? = nil
 	local occupied: { [number]: boolean } = {}
-	local unlockedSlots = 0
+	local lastSlot = 0
 	local stopped = false
 
 	local pool: { { part: Part, billboard: BillboardGui, glyph: TextLabel } } = {}
@@ -291,7 +291,7 @@ function TutorialArrows.start()
 			if map then
 				local base = findBaseInstance(map, player, baseId)
 				if base then
-					targetInstance, target = nearestEmptyPedestal(base, characterRoot.Position, occupied, unlockedSlots)
+					targetInstance, target = nearestEmptyPedestal(base, characterRoot.Position, occupied, lastSlot)
 					if not targetInstance then
 						targetInstance, target = findBase(map, player, baseId)
 					end
@@ -404,19 +404,17 @@ function TutorialArrows.start()
 				destroy()
 			elseif not stopped then
 				local nextReturning = snapshot.tutorialStep == "return"
+				local nextLastSlot = if snapshot.secondFloor then snapshot.maxSlot else snapshot.unlockedSlots
 				if
 					returning ~= nextReturning
 					or baseId ~= snapshot.baseId
 					or (
 						nextReturning
-						and (
-							unlockedSlots ~= snapshot.unlockedSlots
-							or occupancyChanged(occupied, snapshot.pedestals, unlockedSlots)
-						)
+						and (lastSlot ~= nextLastSlot or occupancyChanged(occupied, snapshot.pedestals, lastSlot))
 					)
 				then
 					occupied = snapshot.pedestals
-					unlockedSlots = snapshot.unlockedSlots
+					lastSlot = nextLastSlot
 					returning = nextReturning
 					baseId = snapshot.baseId
 					resolve()
