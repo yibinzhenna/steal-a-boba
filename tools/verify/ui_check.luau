@@ -16,6 +16,7 @@ local files = {
 	"RebirthModal.luau",
 	"IndexModal.luau",
 	"InventoryModal.luau",
+	"CafeModal.luau",
 	"ShopModal.luau",
 	"GearModal.luau",
 	"SellModal.luau",
@@ -69,6 +70,11 @@ local inventoryRequests = {
 	UnlockSlot = "requestUnlockSlot",
 	SellStoredBoba = "requestSellStoredBoba",
 }
+local cafeRequests = {
+	BuySecondFloor = "requestBuySecondFloor",
+	BuyDecoration = "requestBuyDecoration",
+	SetDecorationDisplayed = "requestSetDecorationDisplayed",
+}
 local payloadRequests = {
 	SellBoba = "requestSell",
 	ShakeBobas = "requestShake",
@@ -77,6 +83,9 @@ local payloadRequests = {
 	UpdateSetting = "requestSetting",
 }
 for remote, callback in inventoryRequests do
+	payloadRequests[remote] = callback
+end
+for remote, callback in cafeRequests do
 	payloadRequests[remote] = callback
 end
 local inventoryTitle = "INVENTORY"
@@ -410,6 +419,7 @@ do
 	assert(theme.formatSpeed(sample[1]) == sample[2], "speed display must round cleanly and keep integer zeros")
 end
 local catalog = luau.load(fs.readFile("src/shared/BobaCatalog.luau"), { environment = { Color3 = roblox.Color3 } })()
+local cafeCatalog = luau.load(fs.readFile("src/shared/CafeCatalog.luau"))()
 local bobaLevels = luau.load(fs.readFile("src/shared/BobaLevels.luau"))()
 local gearCatalog = luau.load(fs.readFile("src/shared/GearCatalog.luau"))()
 local eventCatalog =
@@ -424,6 +434,7 @@ local function loadNormalizer(source: string)
 			Theme = theme,
 			GearCatalog = gearCatalog,
 			EventCatalog = eventCatalog,
+			CafeCatalog = cafeCatalog,
 			BobaLevels = bobaLevels,
 		},
 	})()
@@ -523,7 +534,7 @@ local inventory = normalize({
 		{ slot = 2, bobaId = "matcha_latte", mutationId = "Diamond" },
 		{ slot = 1, bobaId = "taro_pearl", mutation = "Invalid" },
 		{ slot = 0, bobaId = "matcha_latte" },
-		{ slot = 11, bobaId = "matcha_latte" },
+		{ slot = 21, bobaId = "matcha_latte" },
 		{ slot = 1.5, bobaId = "matcha_latte" },
 		{ slot = "3", bobaId = "matcha_latte" },
 		{ slot = 9, bobaId = "unknown" },
@@ -559,14 +570,14 @@ for _, raw in { { bobaId = "classic_milk_tea" }, { bobaId = "classic_milk_tea", 
 	assert(normalize({ carrying = raw }).carriedBoba.mutation == "Normal", "default carried mutation to Normal")
 end
 local arrayPedestals = normalize({
-	pedestals = { { slot = 4 }, { Slot = 10 }, { slot = 11 }, { slot = 0 }, { slot = 1.5 }, { slot = "6" } },
+	pedestals = { { slot = 4 }, { Slot = 10 }, { slot = 21 }, { slot = 0 }, { slot = 1.5 }, { slot = "6" } },
 }).pedestals
 assert(arrayPedestals[4] and arrayPedestals[10], "pedestal entries must use their numeric slot fields")
 for slot in arrayPedestals do
 	assert(slot == 4 or slot == 10, "pedestal entries must ignore invalid slots and array indices")
 end
 local mappedPedestals = normalize({
-	pedestals = { ["2"] = true, ["7"] = {}, [8] = "classic_milk_tea", ["3"] = false, ["11"] = true },
+	pedestals = { ["2"] = true, ["7"] = {}, [8] = "classic_milk_tea", ["3"] = false, ["21"] = true },
 }).pedestals
 assert(mappedPedestals[2] and mappedPedestals[7] and mappedPedestals[8], "pedestal occupancy maps must normalize")
 for slot in mappedPedestals do
@@ -1268,6 +1279,7 @@ local modalWidths = {
 	{ "GearShop", "GEAR SHOP", 520 },
 	{ "Index", "Index", 630 },
 	{ "Inventory", inventoryTitle, 720 },
+	{ "Cafe", "CAFE UPGRADES", 720 },
 	{ "Rebirth", "REBIRTH", 720 },
 	{ "Codes", "Codes", 340 },
 	{ "Settings", "Settings", 340 },
@@ -1311,6 +1323,7 @@ local function startHUD(
 	local replicated = newInstance("ReplicatedStorage")
 	replicated.Shared = {
 		BobaCatalog = "Catalog",
+		CafeCatalog = "CafeCatalog",
 		BobaLevels = "BobaLevels",
 		GearCatalog = "GearCatalog",
 		EventCatalog = "EventCatalog",
@@ -1411,6 +1424,7 @@ local function startHUD(
 		BobaLevels = bobaLevels,
 		GearCatalog = gearCatalog,
 		EventCatalog = eventCatalog,
+		CafeCatalog = cafeCatalog,
 	}
 	local environment: { [string]: any } = table.clone(roblox)
 	local overrides: { [string]: any } = {
@@ -1428,6 +1442,7 @@ local function startHUD(
 				UITheme = "UITheme",
 				IndexModal = "IndexModal",
 				InventoryModal = "InventoryModal",
+				CafeModal = "CafeModal",
 				RebirthModal = "RebirthModal",
 				ShopModal = "ShopModal",
 				GearModal = "GearModal",
@@ -1455,6 +1470,7 @@ local function startHUD(
 			"GearModal",
 			"SellModal",
 			"InventoryModal",
+			"CafeModal",
 			"ShakerModal",
 			"HUDController",
 			"WeatherController",
@@ -1471,7 +1487,7 @@ local function startHUD(
 	local playerGui = newInstance("PlayerGui")
 	local shakeChanges: { boolean } = {}
 	local soundEnabled = true
-	local requests = { upgrades = 0, rebirths = 0, sells = {}, shakes = {}, gear = {}, inventory = {} }
+	local requests = { upgrades = 0, rebirths = 0, sells = {}, shakes = {}, gear = {}, inventory = {}, cafe = {} }
 	local deps: { [string]: any } = {
 		playerGui = playerGui,
 		initial = empty,
@@ -1520,6 +1536,11 @@ local function startHUD(
 	for remote, callback in inventoryRequests do
 		deps[callback] = function(payload)
 			table.insert(requests.inventory, { remote = remote, payload = payload })
+		end
+	end
+	for remote, callback in cafeRequests do
+		deps[callback] = function(payload)
+			table.insert(requests.cafe, { remote = remote, payload = payload })
 		end
 	end
 	local hud = modules.HUDController.start(deps)
@@ -1671,12 +1692,14 @@ local function checkArrowTrail(clientSources: Sources)
 	for slot = 4, 10 do
 		pedestal(pedestals, slot, vector(15, 0, 30 * slot))
 	end
-	local function carry(occupied: any, baseId: string?, unlockedSlots: number?)
+	local function carry(occupied: any, baseId: string?, unlockedSlots: number?, secondFloor: boolean?)
 		controller.update(normalize({
 			tutorialStep = "return",
 			baseId = baseId,
 			pedestals = occupied,
 			unlockedSlots = unlockedSlots,
+			secondFloor = secondFloor,
+			maxSlot = if secondFloor then 20 else 10,
 		}))
 	end
 	local slot1Occupied = { { slot = 1 } }
@@ -1720,6 +1743,13 @@ local function checkArrowTrail(clientSources: Sources)
 	expectTarget(-24, "return arrows must fall back when only locked seats are empty")
 	carry(allUnlockedOccupied, nil, 5)
 	expectTarget(9, "unlocking a seat must retarget the return arrows immediately")
+	pedestal(pedestals, 11, vector(8, 0, 0))
+	pedestal(pedestals, 20, vector(14, 0, 0))
+	carry(full, nil, 10, true)
+	expectTarget(8, "second-floor arrows must find an empty upper seat")
+	full[11] = { slot = 11 }
+	carry(full, nil, 10, true)
+	expectTarget(14, "second-floor arrows must skip occupied upper seats")
 	pedestals.Parent = nil
 	carry(nil, nil)
 	expectTarget(-24, "a cafe with no SlotAnchors must fall back to CollectZone")
@@ -5169,6 +5199,9 @@ local function checkRemoteBinding(clientSources: Sources)
 					for remote, callback in inventoryRequests do
 						payloadCallbacks[remote] = deps[callback]
 					end
+					for remote, callback in cafeRequests do
+						payloadCallbacks[remote] = deps[callback]
+					end
 					hud = modules.HUDController.start(deps)
 					return {
 						openModal = openModal,
@@ -5325,6 +5358,9 @@ local function checkRemoteBinding(clientSources: Sources)
 			{ "EquipBest", {} },
 			{ "UnlockSlot", { slotIndex = 5 } },
 			{ "SellStoredBoba", { uid = 20 } },
+			{ "BuySecondFloor", {} },
+			{ "BuyDecoration", { decorationId = "tea_plant" } },
+			{ "SetDecorationDisplayed", { decorationId = "tea_plant", displayed = false } },
 		}
 	do
 		local name, payload = request[1], request[2]
@@ -6232,8 +6268,8 @@ local function checkRebirthUI(clientSources: Sources, width: number?, height: nu
 	visibleText(
 		right,
 		if w > h and h == 375
-			then "You keep: shoes, gear, Index\nTrap charges, seats, coin walls"
-			else "You keep: shoes, gear, trap charges, Index, seats and coin walls."
+			then "You keep: shoes, gear, Index\nTrap charges, seats, coin walls\nSecond floor and decorations"
+			else "You keep: shoes, gear, trap charges, Index, seats, coin walls, second floor and decorations."
 	)
 	visibleText(left, "Need $4.9K more")
 	local progress = query(left, "Name", "Progress")
@@ -6953,7 +6989,7 @@ local function checkInventoryNormalization(clientSources: Sources)
 			},
 			{ uid = 4, bobaId = "matcha_latte", level = 25, xp = 9, xpToNext = 2 },
 		},
-		pedestals = { inventoryBoba(5, 5, 11), inventoryBoba(6, 5, 4, "Unknown") },
+		pedestals = { inventoryBoba(5, 5, 21), inventoryBoba(6, 5, 4, "Unknown") },
 		storageCap = 30.5,
 	})
 	assert(
@@ -7310,7 +7346,13 @@ local function checkInventoryGeometry(clientSources: Sources, width: number, hei
 			"unlock must clear the inventory header"
 		)
 	end
+	local cafeBounds = rect(query(content, "Name", "Cafe"), viewport)
+	checkTouchTarget(cafeBounds)
+	for _, name in { "EquippedCount", "StorageCount", "EquipBest", "UnlockSeat", "StoreCarried" } do
+		assert(separate(cafeBounds, rect(query(content, "Name", name), viewport)), "Cafe must clear inventory actions")
+	end
 	local gridBounds = rect(grid, viewport)
+	assert(separate(cafeBounds, gridBounds), "Cafe must clear the inventory grid")
 	local gridLayout = query(grid, "ClassName", "UIGridLayout")
 	local cellSize = gridLayout.CellSize
 	checkTouchTarget({
@@ -7420,6 +7462,218 @@ local function checkMessageWidths(clientSources: Sources, width: number, height:
 	end
 end
 
+local function checkCafeNormalization(clientSources: Sources)
+	local read = loadNormalizer(clientSources["init.client.luau"])
+	for _, input in
+		{
+			{},
+			{
+				secondFloor = "true",
+				secondFloorCost = math.huge,
+				maxSlot = 19,
+				decorationSlots = 4.5,
+				decorationBonus = 0 / 0,
+				ownedDecorations = { invented = true, tea_plant = 1 },
+				displayedDecorations = { "invented", "tea_plant" },
+			},
+		}
+	do
+		local state = read(input)
+		assert(
+			state.secondFloor == false
+				and state.secondFloorCost == 10000000
+				and state.maxSlot == 10
+				and state.decorationSlots == 4
+				and state.decorationBonus == 0,
+			"missing or bad cafe fields must fall back to safe defaults"
+		)
+		assert(next(state.ownedDecorations) == nil and #state.displayedDecorations == 0, "drop invalid ownership")
+	end
+	local state = read({
+		secondFloor = true,
+		secondFloorCost = 9000000,
+		maxSlot = 20,
+		unlockedSlots = 20,
+		decorationSlots = 8,
+		decorationBonus = 0.07,
+		ownedDecorations = { tea_plant = true, menu_board = true, pearl_lamp = false, invented = true },
+		displayedDecorations = {
+			"menu_board",
+			"tea_plant",
+			"tea_plant",
+			"invented",
+			true,
+			"pearl_lamp",
+			wrong = "menu_board",
+		},
+		pedestals = { inventoryBoba(1, 1, 11), inventoryBoba(2, 1, 20), inventoryBoba(3, 1, 21) },
+	})
+	assert(
+		state.secondFloor
+			and state.secondFloorCost == 9000000
+			and state.maxSlot == 20
+			and state.unlockedSlots == 10
+			and state.decorationSlots == 8
+			and state.decorationBonus == 0.07,
+		"preserve valid cafe fields and the ground seat limit"
+	)
+	assert(
+		state.ownedDecorations.tea_plant and state.ownedDecorations.menu_board and not state.ownedDecorations.invented,
+		"ownership must use known decoration ids"
+	)
+	assert(table.concat(state.displayedDecorations, ",") == "menu_board,tea_plant", "filter displayed decoration ids")
+	assert(state.pedestals[11] and state.pedestals[20] and not state.pedestals[21], "keep upper-floor occupancy")
+	assert(#state.pedestalBobas == 2 and state.pedestalBobas[2].slot == 20, "keep upper-floor Boba details")
+	assert(#state.equippedBobas == 2 and state.equippedBobas[2].slot == 20, "keep upper-floor inventory")
+	assert(read({ decorationBonus = 0.6 }).decorationBonus == 0.5, "respect the decoration bonus cap")
+end
+
+local function checkCafe(clientSources: Sources, width: number?, height: number?)
+	local w, h = width or 1280, height or 720
+	local hud, gui, _, _, _, _, requests = startHUD(clientSources, w, h)
+	local area = screenAreas(w, h)
+	local read = loadNormalizer(clientSources["init.client.luau"])
+	local layer = query(gui, "Name", "Modals")
+	local inventory = query(layer, "Name", "INVENTORYModal")
+	local root = query(layer, "Name", "CAFE UPGRADESModal")
+	local body = query(root, "Name", "Body")
+	local content = query(body, "Name", "Content")
+	local floor = query(content, "Name", "SecondFloor")
+	local buy = query(floor, "Name", "BuySecondFloor")
+	local status = query(floor, "Name", "FloorStatus")
+	local summary = query(content, "Name", "DisplaySummary")
+	local plant = query(content, "Name", "tea_plant")
+	local menuBoard = query(content, "Name", "menu_board")
+	local raw: { [string]: any } = { cash = 200000000, unlockedSlots = 9, secondFloorCost = 12000000 }
+	local function sync()
+		local state = read(raw)
+		hud.update(state)
+		return state
+	end
+	local function send(button: any, remote: string, expected: { [string]: any })
+		button.Activated:Fire()
+		local call = table.remove(requests.cafe)
+		assert(call and call.remote == remote and #requests.cafe == 0, "expected exactly one " .. remote)
+		for key, value in call.payload do
+			assert(expected[key] == value, "unexpected Cafe payload key or value " .. key)
+		end
+		for key, value in expected do
+			assert(call.payload[key] == value, "missing Cafe payload key or value " .. key)
+		end
+	end
+	sync()
+	assert(hud.openModal("Inventory"), "Cafe entry requires Inventory")
+	query(query(query(inventory, "Name", "Body"), "Name", "Content"), "Name", "Cafe").Activated:Fire()
+	assert(root.Visible and not inventory.Visible and root.BackgroundTransparency == 1, "Cafe must replace Inventory")
+	syncModalGeometry(gui, area)
+	local bounds = rect(body, rect(root, rect(layer, area)))
+	assert(contains(area, bounds), "Cafe must fit within the safe area")
+	local viewport = rect(content, bounds)
+	local inner = {
+		x = viewport.x + 4,
+		y = viewport.y + 4,
+		width = viewport.width - 8 - content.ScrollBarThickness,
+		height = viewport.height - 8,
+	}
+	assert(content.ScrollingEnabled == (w < h), "only portrait Cafe may scroll")
+	local boxes = { rect(floor, inner), rect(summary, inner) }
+	for _, decoration in cafeCatalog.Decorations do
+		local card = query(content, "Name", decoration.id)
+		local cardBounds = rect(card, inner)
+		assert(
+			query(card, "Name", "DecorationName").Text == decoration.name
+				and query(card, "Name", "PriceAndBonus").Text
+					== string.format("%s  +%.0f%%", theme.money(decoration.price), decoration.bonus * 100),
+			"every decoration must show its catalog name, price and bonus"
+		)
+		for _, box in boxes do
+			assert(separate(box, cardBounds), "Cafe cards must not overlap")
+		end
+		table.insert(boxes, cardBounds)
+	end
+	for _, box in boxes do
+		assert(box.x >= inner.x and box.x + box.width <= inner.x + inner.width + 0.01, "Cafe must fit horizontally")
+		assert(
+			w < h or contains(inner, box),
+			"landscape Cafe must fit without scrolling "
+				.. w
+				.. "x"
+				.. h
+				.. " window "
+				.. inner.height
+				.. " bottom "
+				.. (box.y + box.height - inner.y)
+		)
+	end
+	checkModalGeometry(body, bounds, true, isPhone(area))
+	assert(
+		buy.Text == "Buy $12M" and not buy.Interactable and status.Text == "Unlock all 10 ground seats first.",
+		"show the ground seat gate"
+	)
+	buy.Activated:Fire()
+	assert(#requests.cafe == 0, "locked floor must never send")
+	raw.unlockedSlots = 10
+	raw.cash = 11000000
+	sync()
+	assert(not buy.Interactable and status.Text == "Need $1M more", "show the floor cash shortfall")
+	raw.cash = 200000000
+	local state = sync()
+	assert(buy.Visible and buy.Interactable, "affordable floor must enable buying")
+	send(buy, "BuySecondFloor", {})
+	assert(state.cash == raw.cash and not state.secondFloor and buy.Visible, "floor purchase must await StateSync")
+	send(plant, "BuyDecoration", { decorationId = "tea_plant" })
+	assert(
+		state.cash == raw.cash
+			and next(state.ownedDecorations) == nil
+			and query(plant, "Name", "DecorationStatus").Text == "Buy",
+		"decoration purchase must await StateSync"
+	)
+	raw.secondFloor = true
+	raw.maxSlot = 20
+	raw.decorationSlots = 8
+	raw.ownedDecorations = { tea_plant = true }
+	state = sync()
+	assert(not buy.Visible and not buy.Interactable and status.Text == "Owned", "show the owned floor state")
+	buy.Activated:Fire()
+	assert(#requests.cafe == 0, "owned floor must never send")
+	send(plant, "SetDecorationDisplayed", { decorationId = "tea_plant", displayed = true })
+	assert(
+		#state.displayedDecorations == 0 and summary.Text == "Displayed 0/8   +0% income, max +50%",
+		"display must await StateSync"
+	)
+	raw.secondFloor = false
+	raw.maxSlot = 10
+	raw.decorationSlots = 4
+	raw.ownedDecorations =
+		{ tea_plant = true, menu_board = true, pearl_lamp = true, matcha_fountain = true, taro_lantern = true }
+	raw.displayedDecorations = { "tea_plant", "pearl_lamp", "matcha_fountain", "taro_lantern" }
+	raw.decorationBonus = 0.21
+	state = sync()
+	assert(summary.Text == "Displayed 4/4   +21% income, max +50%", "show displayed count and income bonus")
+	assert(
+		not menuBoard.Interactable and query(menuBoard, "Name", "DecorationStatus").Text == "Owned / Slots full",
+		"show the full slot reason"
+	)
+	menuBoard.Activated:Fire()
+	assert(#requests.cafe == 0 and plant.Interactable, "full slots must block Display and allow Hide")
+	send(plant, "SetDecorationDisplayed", { decorationId = "tea_plant", displayed = false })
+	assert(
+		#state.displayedDecorations == 4 and query(plant, "Name", "DecorationStatus").Text == "Displayed / Hide",
+		"hide must await StateSync"
+	)
+	query(query(body, "Name", "Header"), "Text", "X").Activated:Fire()
+	assert(
+		not root.Visible and query(gui, "Name", "MenuArea").Visible,
+		"Cafe X must close the modal and restore the menu"
+	)
+	hud.destroy()
+end
+
+checkCafeNormalization(sources)
+for _, size in { { 1280, 720 }, { 800, 600 }, { 800, 528 }, { 667, 375 }, { 812, 375 }, { 375, 667 } } do
+	checkCafe(sources, size[1], size[2])
+end
+
 checkInventoryNormalization(sources)
 checkInventory(sources)
 for _, size in
@@ -7515,6 +7769,84 @@ local function reject(file: string, before: string, after: string, reason: strin
 	)
 	rejected += 1
 end
+
+reject(
+	"init.client.luau",
+	"if not seen[id] then",
+	"if true then",
+	"filter displayed decoration ids",
+	checkCafeNormalization
+)
+reject(
+	"init.client.luau",
+	"maxSlot == CafeCatalog.MaxSlots",
+	"maxSlot ~= nil",
+	"missing or bad cafe fields must fall back to safe defaults",
+	checkCafeNormalization
+)
+reject(
+	"CafeModal.luau",
+	"state.unlockedSlots >= Catalog.MaxSlots",
+	"state.unlockedSlots >= Catalog.StartingSlots",
+	"show the ground seat gate",
+	checkCafe
+)
+reject(
+	"CafeModal.luau",
+	"displayed = table.find(state.displayedDecorations, decoration.id) == nil",
+	"displayed = true",
+	"unexpected Cafe payload key or value displayed",
+	checkCafe
+)
+reject(
+	"CafeModal.luau",
+	'if full then "Owned / Slots full"',
+	'if full then "Owned"',
+	"show the full slot reason",
+	checkCafe
+)
+reject(
+	"CafeModal.luau",
+	"requests.requestBuyDecoration({ decorationId = decoration.id })",
+	"state.cash -= decoration.price\n\t\t\t\trequests.requestBuyDecoration({ decorationId = decoration.id })",
+	"decoration purchase must await StateSync",
+	checkCafe
+)
+reject(
+	"CafeModal.luau",
+	"local cardHeight = if compact then 46 else 72",
+	"local cardHeight = 72",
+	"landscape Cafe must fit without scrolling",
+	function(changed)
+		checkCafe(changed, 812, 375)
+	end
+)
+reject(
+	"InventoryModal.luau",
+	"local top = if twoRows then",
+	"cafe.Position = equipBest.Position\n\t\tlocal top = if twoRows then",
+	"Cafe must clear inventory actions",
+	function(changed)
+		checkInventoryGeometry(changed, 375, 667)
+	end
+)
+
+reject(
+	"TutorialArrows.luau",
+	"if snapshot.secondFloor then snapshot.maxSlot else snapshot.unlockedSlots",
+	"snapshot.unlockedSlots",
+	"second-floor arrows must find an empty upper seat",
+	checkArrowTrail
+)
+reject(
+	"RebirthModal.luau",
+	"Second floor and decorations",
+	"Second floor",
+	"Second floor and decorations",
+	function(changed)
+		checkRebirthUI(changed, 667, 375)
+	end
+)
 
 for _, regression in
 	{
@@ -7806,12 +8138,12 @@ for _, regression in
 		},
 		{ "slotIndex = weakest.slot", "slotIndex = 2", "unexpected inventory payload key or value slotIndex" },
 		{
-			'string.format("Equipped %d/%d", occupiedUnlocked, snapshot.unlockedSlots)',
+			'string.format("Equipped %d/%d", occupiedUnlocked, seatCount)',
 			'string.format("Equipped %d/%d", occupiedUnlocked, 10)',
 			"equipped count must use the unlocked seat count",
 		},
 		{
-			"hasFreeSlot = occupiedUnlocked < snapshot.unlockedSlots",
+			"hasFreeSlot = occupiedUnlocked < seatCount",
 			"hasFreeSlot = occupiedUnlocked < 10",
 			"full unlocked seats must offer Swap while locked seats remain",
 		},
@@ -8660,17 +8992,17 @@ for _, mutation in
 			"pedestal trail must use the PromptPoint part position",
 		},
 		{
-			"nearestEmptyPedestal(base, characterRoot.Position, occupied, unlockedSlots)",
-			'nearestEmptyPedestal(base.Parent:FindFirstChild("Base_2") or base, characterRoot.Position, occupied, unlockedSlots)',
+			"nearestEmptyPedestal(base, characterRoot.Position, occupied, lastSlot)",
+			'nearestEmptyPedestal(base.Parent:FindFirstChild("Base_2") or base, characterRoot.Position, occupied, lastSlot)',
 			"return must target the nearest empty pedestal in the assigned cafe",
 		},
 		{
-			"or occupancyChanged(occupied, snapshot.pedestals, unlockedSlots)",
+			"or occupancyChanged(occupied, snapshot.pedestals, lastSlot)",
 			"",
 			"string-keyed occupancy changes must retarget the trail synchronously",
 		},
 		{
-			"nearestEmptyPedestal(base, characterRoot.Position, occupied, unlockedSlots)",
+			"nearestEmptyPedestal(base, characterRoot.Position, occupied, lastSlot)",
 			"nearestEmptyPedestal(base, characterRoot.Position, occupied, 10)",
 			"return arrows must skip locked seats",
 		},

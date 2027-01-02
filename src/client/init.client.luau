@@ -4,6 +4,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
+local CafeCatalog = require(ReplicatedStorage.Shared.CafeCatalog)
 local Catalog = require(ReplicatedStorage.Shared.BobaCatalog)
 local BobaLevels = require(ReplicatedStorage.Shared.BobaLevels)
 local EventCatalog = require(ReplicatedStorage.Shared.EventCatalog)
@@ -129,7 +130,7 @@ local function normalizePedestals(raw: { [any]: any }): { [number]: boolean }
 			(value == true or type(value) == "table" or type(value) == "string")
 			and type(slot) == "number"
 			and slot >= 1
-			and slot <= 10
+			and slot <= CafeCatalog.MaxSlots
 			and slot % 1 == 0
 		then
 			occupied[slot] = true
@@ -164,7 +165,11 @@ local function normalizePedestalBobas(raw: { [any]: any }): { Theme.PedestalBoba
 			continue
 		end
 		local slot = rawget(entry, "slot")
-		if type(slot) ~= "number" or not (slot >= 1 and slot <= 10 and slot % 1 == 0) or seen[slot] then
+		if
+			type(slot) ~= "number"
+			or not (slot >= 1 and slot <= CafeCatalog.MaxSlots and slot % 1 == 0)
+			or seen[slot]
+		then
 			continue
 		end
 		local boba = normalizeBoba(entry)
@@ -215,7 +220,7 @@ local function normalizeInventory(pedestals: { [any]: any }, storage: { [any]: a
 			continue
 		end
 		local slot = numberField(entry, "slot")
-		if not slot or slot < 1 or slot > 10 or slot % 1 ~= 0 or slots[slot] then
+		if not slot or slot < 1 or slot > CafeCatalog.MaxSlots or slot % 1 ~= 0 or slots[slot] then
 			continue
 		end
 		local boba = normalizeOwnedBoba(entry, seen)
@@ -367,7 +372,43 @@ local function normalize(payload: unknown): Theme.Snapshot
 	local event = EventCatalog.getEvent(rawget(data, "activeEvent"))
 	local indexIncomeBonus = rawget(data, "indexIncomeBonus")
 
+	local ownedDecorations: { [string]: boolean } = {}
+	local rawOwned = tableField(data, "ownedDecorations") or {}
+	for _, decoration in CafeCatalog.Decorations do
+		if rawget(rawOwned, decoration.id) == true then
+			ownedDecorations[decoration.id] = true
+		end
+	end
+	local rawDisplayed = tableField(data, "displayedDecorations") or {}
+	local positions: { number } = {}
+	for key, id in next, rawDisplayed do
+		if type(key) == "number" and key >= 1 and key % 1 == 0 and type(id) == "string" and ownedDecorations[id] then
+			table.insert(positions, key)
+		end
+	end
+	table.sort(positions)
+	local displayedDecorations: { string } = {}
+	local seen: { [string]: boolean } = {}
+	for _, key in positions do
+		local id = rawDisplayed[key]
+		if not seen[id] then
+			seen[id] = true
+			table.insert(displayedDecorations, id)
+		end
+	end
+	local maxSlot = rawget(data, "maxSlot")
+	local decorationSlots = rawget(data, "decorationSlots")
+
 	return {
+		secondFloor = rawget(data, "secondFloor") == true,
+		secondFloorCost = numberField(data, "secondFloorCost") or CafeCatalog.SecondFloorCost,
+		maxSlot = if maxSlot == CafeCatalog.MaxSlots then CafeCatalog.MaxSlots else Catalog.MaxSlots,
+		ownedDecorations = ownedDecorations,
+		displayedDecorations = displayedDecorations,
+		decorationSlots = if decorationSlots == CafeCatalog.getDisplayLimit(true)
+			then CafeCatalog.getDisplayLimit(true)
+			else CafeCatalog.getDisplayLimit(false),
+		decorationBonus = math.min(numberField(data, "decorationBonus") or 0, 0.5),
 		offlineEarnings = normalizeOfflineEarnings(data),
 		cash = numberField(data, "cash", "Cash") or 0,
 		cashPerSecond = numberField(data, "cashPerSecond", "incomePerSecond", "CashPerSecond") or 0,
@@ -521,6 +562,21 @@ local hud = HUDController.start({
 	requestRebirth = function()
 		if events.Rebirth then
 			events.Rebirth:FireServer()
+		end
+	end,
+	requestBuySecondFloor = function(payload)
+		if events.BuySecondFloor then
+			events.BuySecondFloor:FireServer(payload)
+		end
+	end,
+	requestBuyDecoration = function(payload)
+		if events.BuyDecoration then
+			events.BuyDecoration:FireServer(payload)
+		end
+	end,
+	requestSetDecorationDisplayed = function(payload)
+		if events.SetDecorationDisplayed then
+			events.SetDecorationDisplayed:FireServer(payload)
 		end
 	end,
 	requestBuyGear = function(payload)

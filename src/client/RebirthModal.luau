@@ -143,9 +143,9 @@ function RebirthModal.create(parent: Instance, requestRebirth: () -> ())
 		end
 		place(resets, 16 * resetCount + 4)
 		keep.Text = if compact
-			then "You keep: shoes, gear, Index\nTrap charges, seats, coin walls"
-			else "You keep: shoes, gear, trap charges, Index, seats and coin walls."
-		place(keep, if compact then 36 else 40)
+			then "You keep: shoes, gear, Index\nTrap charges, seats, coin walls\nSecond floor and decorations"
+			else "You keep: shoes, gear, trap charges, Index, seats, coin walls, second floor and decorations."
+		place(keep, if compact then 52 else 56)
 		local rightHeight = math.max(0, y - gap)
 		right.Visible = rightHeight > 0
 		right.Position = if wide then UDim2.new(0.6, 6, 0, 0) else UDim2.fromOffset(0, leftHeight + gap)

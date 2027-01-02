@@ -34,6 +34,13 @@ export type RebirthPreview = {
 }
 
 export type Snapshot = {
+	secondFloor: boolean,
+	secondFloorCost: number,
+	maxSlot: number,
+	ownedDecorations: { [string]: boolean },
+	displayedDecorations: { string },
+	decorationSlots: number,
+	decorationBonus: number,
 	offlineEarnings: OfflineEarnings?,
 	cash: number,
 	cashPerSecond: number,
